@@ -1,0 +1,1397 @@
+{
+  "schema": "cva-dayline.release.v1",
+  "version": "1.0.0",
+  "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
+  "files": [
+    {
+      "path": ".agents/plugins/marketplace.json",
+      "sha256": "24bb0aae1b1a5138d0736393ae5be24d59d743bc4a461f918d503e1f701c319f",
+      "bytes": 375
+    },
+    {
+      "path": ".agents/skills/cva-dayline/SKILL.md",
+      "sha256": "f3f6c495c4d3902ae548bc6382178d14cb275521f3c6b31db36ae24e2c38e851",
+      "bytes": 8589
+    },
+    {
+      "path": ".claude-plugin/marketplace.json",
+      "sha256": "1166da5411a72f36a1856749de9b8a8b06c0bf9905387870dca2973fd1864e93",
+      "bytes": 557
+    },
+    {
+      "path": ".claude-plugin/plugin.json",
+      "sha256": "37f0a5884913abb6a3f5287c89bf7c5cc15b12e8ba82da16f0eebd860e71394b",
+      "bytes": 703
+    },
+    {
+      "path": ".codex-plugin/plugin.json",
+      "sha256": "86d7b7c38a05a4ecbec725f30046162241e17844eba96498c7ef2b902a98b2ee",
+      "bytes": 1565
+    },
+    {
+      "path": ".gitattributes",
+      "sha256": "5db2bc8a6539b865460befb7ebbe4fc954d635006d0d6dbbdd6627b437f17479",
+      "bytes": 221
+    },
+    {
+      "path": ".gitignore",
+      "sha256": "d9b903b533bd2f938385014c1aae4dbdb2d4d115db9c5c5c90795d5a3647b786",
+      "bytes": 185
+    },
+    {
+      "path": "CHANGELOG.md",
+      "sha256": "977eb6e056d58bbf34b0e663c190bcc1837cf550ba0f628ec19696419f550b8a",
+      "bytes": 1931
+    },
+    {
+      "path": "docs/assets/chzzk-logo-ko.png",
+      "sha256": "c3c220f6353321a357c1f5c73e2d9e6e70594804506c51c0c4e5a67ff36e50ed",
+      "bytes": 29912
+    },
+    {
+      "path": "docs/assets/cva-logo.svg",
+      "sha256": "a0343c6cafb975d89e0caeb0d5a73a945b74c7f1e9697538c1a33404cca95658",
+      "bytes": 39845
+    },
+    {
+      "path": "docs/assets/readme-hero.svg",
+      "sha256": "ad7384c65ad298d499ccd8032c78401c58570ef05ed4aae78bced4c547280ba4",
+      "bytes": 4651
+    },
+    {
+      "path": "docs/assets/youtube-logo-dark.png",
+      "sha256": "1bc961a4149125ae68018ca083f25abf254bd689606c1aac9354eff750384ac1",
+      "bytes": 19117
+    },
+    {
+      "path": "docs/assets/youtube-logo.png",
+      "sha256": "9d9674fdc18083dad15563ef34773ec5337db21aa4ce75c45977a894784d728f",
+      "bytes": 19896
+    },
+    {
+      "path": "docs/llm-guides/ANTIGRAVITY_SETUP.md",
+      "sha256": "d0f644030e33c7a41e975d118f789e8f2177f3787d8c87ca5d0721d05eb6f4f2",
+      "bytes": 1477
+    },
+    {
+      "path": "docs/llm-guides/CLAUDE_CODE_SETUP.md",
+      "sha256": "61b408b733ceb7d14d12cf31cea3857ca3b5527206a9a0bccb7a1ad5f138fb71",
+      "bytes": 1755
+    },
+    {
+      "path": "docs/llm-guides/CODEX_SETUP.md",
+      "sha256": "84d8b192e053bccd98f5bc054feeae6b8976034c8778d20f8e2eab1b0325d771",
+      "bytes": 2454
+    },
+    {
+      "path": "docs/llm-guides/GEMINI_CLI_SETUP.md",
+      "sha256": "fc22debd8df07830f55f5491cb8ce4e19247ba22144343238a72e30872cff232",
+      "bytes": 1428
+    },
+    {
+      "path": "gemini-extension.json",
+      "sha256": "9a9df8f14041c45f456615907fbc3ea48d4f9920511f7227c4856f8c23f87abc",
+      "bytes": 307
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "a478ccb039bee206e77699773539cb3758c84924a1c50e5daf91124ca53ebbe7",
+      "bytes": 3773
+    },
+    {
+      "path": "plugin.json",
+      "sha256": "ad23544ffcc51a4620c04f5776d22e9a6b46a81306c74233029979abcc5ac8ff",
+      "bytes": 1047
+    },
+    {
+      "path": "PRIVACY.md",
+      "sha256": "fa033a85677ed4839c7081fd22067c1ffd0bf1f3d2346cfc29c89371a0cd4c08",
+      "bytes": 869
+    },
+    {
+      "path": "prompts/activity-curation-prompt.md",
+      "sha256": "f5c48304a0a1303f4a06a943bbe3d41426e9d68d163003871c1fe33a56a07316",
+      "bytes": 5709
+    },
+    {
+      "path": "prompts/scoring-profile-prompt.md",
+      "sha256": "5d898cdd2ea1fcf08f73b221a3aaaad0250508c73089a5d14b1fa6b85aa413a3",
+      "bytes": 3394
+    },
+    {
+      "path": "prompts/vodmatch-llm-assist-prompt.md",
+      "sha256": "97d37141351dcd5aa26531cd5c72d26d6db5d4685775d1c08191a5e4534a4141",
+      "bytes": 4839
+    },
+    {
+      "path": "README.md",
+      "sha256": "2e1cfc2e5791cc419bd14298e9f62625a1ae97c16b01790e6ffbe77ec881aa1b",
+      "bytes": 14974
+    },
+    {
+      "path": "rules/AGENTS.md",
+      "sha256": "b8ecc3646d26ebb9f9f16362e26cddfb95a8bc64f96de56441a53b12874bd6a4",
+      "bytes": 2599
+    },
+    {
+      "path": "rules/GEMINI.md",
+      "sha256": "0c665accf094a3ab919f8e10ed6703b894edf3e3c3f10c8a1fed1580b8770bba",
+      "bytes": 1545
+    },
+    {
+      "path": "runtime/bin/cva-dayline.mjs",
+      "sha256": "46dcfab1e311aa92190f6f96edd26bd32b72052870e7a9b4d4c6a0504d673ed5",
+      "bytes": 14462
+    },
+    {
+      "path": "runtime/engine/adaptive-scoring.mjs",
+      "sha256": "826db666e9ff5d364a9c8884f37497402af1baadce93ce7a56393a8f4db0e29e",
+      "bytes": 47116
+    },
+    {
+      "path": "runtime/engine/archive.mjs",
+      "sha256": "cef317f8815d05038f5d3c9d85488dbe43a480ffd37724c8ce743b41b854710c",
+      "bytes": 165652
+    },
+    {
+      "path": "runtime/engine/dayline-collector-provider.mjs",
+      "sha256": "104ba70073010b785804bbf479e41ba64514ad1c5993a1aa6774af20222f23b8",
+      "bytes": 13206
+    },
+    {
+      "path": "runtime/engine/discovery-store.mjs",
+      "sha256": "7b7f09ddc8ac5bc51fa4a10c44eabc2538214c603252c996c427efbcc1cca7d9",
+      "bytes": 25502
+    },
+    {
+      "path": "runtime/engine/model.mjs",
+      "sha256": "a7d4cab10bfff8e2eff31babb9cd8dce00e20ce0d7e79b468dc16366a56dc201",
+      "bytes": 770
+    },
+    {
+      "path": "runtime/engine/period-api.mjs",
+      "sha256": "97aad5e742d7173cf3d75114fe332650eb457545c471c484cced6cffcbcd9933",
+      "bytes": 189455
+    },
+    {
+      "path": "runtime/migrations/0001_schedule.sql",
+      "sha256": "3055713725c2dcc7e04f3e96894ec3500b31f51bcc70745d7effc11d8a6f2a3a",
+      "bytes": 1129
+    },
+    {
+      "path": "runtime/migrations/0002_broadcast_records.sql",
+      "sha256": "f00fcf81074b5247ee1ff6b8dca5f8ab67f9e4026f76148519856f0046200de1",
+      "bytes": 409
+    },
+    {
+      "path": "runtime/migrations/0003_visuals.sql",
+      "sha256": "52fe9a1246d19cb1a916bd560ac2a542bd2cb17703419e909adb56bb1513464e",
+      "bytes": 260
+    },
+    {
+      "path": "runtime/migrations/0004_content_history.sql",
+      "sha256": "fab190781fc37c5c08cdc46b2504697ab33e9f7029bb29a39c5cae6cef205d65",
+      "bytes": 161
+    },
+    {
+      "path": "runtime/migrations/0005_recovered_content_history.sql",
+      "sha256": "55cb1d298b6cd58bec5afaadbf0846b8d3c32175942df90cf7aaf9b04654984b",
+      "bytes": 22632
+    },
+    {
+      "path": "runtime/migrations/0006_encrypted_upload.sql",
+      "sha256": "d55bf1f10ebbf8c9eaca3f1ee80c27cb2647c819ac5d9ae91a08b991c625068e",
+      "bytes": 288
+    },
+    {
+      "path": "runtime/migrations/0007_tentative_notifications.sql",
+      "sha256": "640262ac9e56f4c5ce2f961ce53bc4eae377b1a851dabff57550cfa80117ca26",
+      "bytes": 213
+    },
+    {
+      "path": "runtime/migrations/0008_collaboration.sql",
+      "sha256": "1f1f4e7ee3a43c819415f21664ef3554a0c69bceb0450363f91580273f391f95",
+      "bytes": 10129
+    },
+    {
+      "path": "runtime/migrations/0009_collaboration_recruitment.sql",
+      "sha256": "d8873e61e3c6668aa369d83353ca5c8742ee2039102504f7e6c9332b137a317b",
+      "bytes": 4333
+    },
+    {
+      "path": "runtime/migrations/0010_collaboration_rooms.sql",
+      "sha256": "2a87fb729d155269972179542fef4ec5097bea8dace27949c131ee907aa3d561",
+      "bytes": 6224
+    },
+    {
+      "path": "runtime/migrations/0011_collaboration_lifecycle.sql",
+      "sha256": "475f6598773019355478f2de0bc38fd9700e3e2cf903258cd8b9348afd0e9b8c",
+      "bytes": 11338
+    },
+    {
+      "path": "runtime/migrations/0012_collaboration_purge.sql",
+      "sha256": "7128cea729e2dd33508df57af5945fc4906f423ba87b0e132cb93a64712db428",
+      "bytes": 5404
+    },
+    {
+      "path": "runtime/migrations/0013_collaboration_dayline.sql",
+      "sha256": "be8c9ebbda75862966ac56f4c8c3678584d75898dc6e0859dbe17ceeea0e4021",
+      "bytes": 4795
+    },
+    {
+      "path": "runtime/migrations/0014_live_observations.sql",
+      "sha256": "fdcfb6834e9991af93dc05b9eea748ecf0c403570e18fcb715e8ec49b05b968b",
+      "bytes": 548
+    },
+    {
+      "path": "runtime/migrations/0015_live_game_public.sql",
+      "sha256": "70f213c8793e03e852252b1d908cdcd0cb63e80d020a56458e589c7214230184",
+      "bytes": 2162
+    },
+    {
+      "path": "runtime/migrations/0016_dayline_archive.sql",
+      "sha256": "ef0acbc36f4104813f2304f135badfcc33ea09db8c2dc2e8340ee658862ec5c9",
+      "bytes": 1629
+    },
+    {
+      "path": "runtime/migrations/0017_game_artwork.sql",
+      "sha256": "6591e93c7e1e60d5e9c1374def708749c60e1796a2ac4b828f19783b3cabae4f",
+      "bytes": 171
+    },
+    {
+      "path": "runtime/migrations/0018_dayline_annual_discovery.sql",
+      "sha256": "9d7867b4e6050b584dae77bda89d046a9f72e37f388917a7ca6223e1ed5adb44",
+      "bytes": 5438
+    },
+    {
+      "path": "runtime/migrations/0019_dayline_perf_indexes.sql",
+      "sha256": "9a9ead7136b781389a5338402968113aa4e118adf459ff6ceec52c92a3f8a2b9",
+      "bytes": 844
+    },
+    {
+      "path": "runtime/migrations/0020_dayline_scene_approval_sanitization.sql",
+      "sha256": "3d112b84a0e60ec8302149b80a8b5dae43cf6aa3eb77ce8c1051a8cd227e28ff",
+      "bytes": 3349
+    },
+    {
+      "path": "runtime/migrations/0021_dayline_api_snapshots.sql",
+      "sha256": "b71c174ee75a76f521902acc38254f4fa0358cedb0220f22f36aaed6d8699071",
+      "bytes": 341
+    },
+    {
+      "path": "runtime/package.json",
+      "sha256": "c7a5d1e356c5b024c1ffd585e9dc13c97e8cd415f3991d4ff8c68e6c749c5518",
+      "bytes": 435
+    },
+    {
+      "path": "runtime/prompts/activity-curation-prompt.md",
+      "sha256": "f5c48304a0a1303f4a06a943bbe3d41426e9d68d163003871c1fe33a56a07316",
+      "bytes": 5709
+    },
+    {
+      "path": "runtime/prompts/scoring-profile-prompt.md",
+      "sha256": "5d898cdd2ea1fcf08f73b221a3aaaad0250508c73089a5d14b1fa6b85aa413a3",
+      "bytes": 3394
+    },
+    {
+      "path": "runtime/prompts/vodmatch-llm-assist-prompt.md",
+      "sha256": "97d37141351dcd5aa26531cd5c72d26d6db5d4685775d1c08191a5e4534a4141",
+      "bytes": 4839
+    },
+    {
+      "path": "runtime/src/activity-extractor.mjs",
+      "sha256": "6779f1ffc1febf23bc96234ba043b49f05273e37b4ca254d322acfac4ec475a6",
+      "bytes": 37517
+    },
+    {
+      "path": "runtime/src/chzzk-sync.mjs",
+      "sha256": "4c3524f84e0d5886db790200344695fc1d568082187f4965eef11b925fdd9679",
+      "bytes": 44797
+    },
+    {
+      "path": "runtime/src/curate.mjs",
+      "sha256": "db0cbd62ac1a5756c82d3c050263b883b4ebcef76b25a9a0da274b27c8420749",
+      "bytes": 24984
+    },
+    {
+      "path": "runtime/src/daemon.mjs",
+      "sha256": "ddf65a9a501cdcc0f527367d492990afa59194023ef8ab7417252e7ed798fb96",
+      "bytes": 5120
+    },
+    {
+      "path": "runtime/src/deps.mjs",
+      "sha256": "55c14cb03e830da3398f02812187ca0850393cf5a5b0cad87ddc45b585a9ee12",
+      "bytes": 3122
+    },
+    {
+      "path": "runtime/src/export-static.mjs",
+      "sha256": "2f1ed736274957321a10b5c6c790470df163db4e430fc9a6613e3ddfd5c9f3b6",
+      "bytes": 22215
+    },
+    {
+      "path": "runtime/src/index.mjs",
+      "sha256": "011cdcaff58eb2a53759b1a4686b43bb777f74f45d4563dc6e4d7bf90038f677",
+      "bytes": 3188
+    },
+    {
+      "path": "runtime/src/init.mjs",
+      "sha256": "026f9040549d859aa010aa820fd382c68f485d65dc5957b827a6ec04d5ceee11",
+      "bytes": 34533
+    },
+    {
+      "path": "runtime/src/live-stats-import.mjs",
+      "sha256": "5da7126b8063c260fcfcc5e3caa0e5b17089e9b9fbb2fd59b9c0a018f9329d92",
+      "bytes": 12722
+    },
+    {
+      "path": "runtime/src/live-stats-sync.mjs",
+      "sha256": "48c11ed8e7086574bb5337fb2cd3cb58365fee27c285ae104903ba4f83a2774b",
+      "bytes": 15020
+    },
+    {
+      "path": "runtime/src/loki-bridge.mjs",
+      "sha256": "04c193f4418fabf01bb330c17a5464ec2f3bf53c5bb845589ce1f76f47b3c386",
+      "bytes": 7841
+    },
+    {
+      "path": "runtime/src/publish-pages.mjs",
+      "sha256": "1713bf8967fccea7c662e281f0eb86191ff8905d146b295d124cfdc96454bc94",
+      "bytes": 7970
+    },
+    {
+      "path": "runtime/src/score-profile.mjs",
+      "sha256": "72d9e552077f8a1d45e73a7e9c5aa7b8a61ad96ff1e54342813187d65ace800a",
+      "bytes": 7531
+    },
+    {
+      "path": "runtime/src/server.mjs",
+      "sha256": "9af0ca3dbe8f870fac8212b019ebf339840cb5df0d518ca4d25e0285baa500e6",
+      "bytes": 20528
+    },
+    {
+      "path": "runtime/src/service-templates.mjs",
+      "sha256": "cb5e179dc2bba5ed8cdd967f4f34975d62265572effbbea60cf23c1d1d95a196",
+      "bytes": 6648
+    },
+    {
+      "path": "runtime/src/setup.mjs",
+      "sha256": "882fb756d0e8949249691309168d66c15d27d4ffa9998978cb91d02437afba5a",
+      "bytes": 1731
+    },
+    {
+      "path": "runtime/src/store.mjs",
+      "sha256": "ad372224bf4ea03bd6458c9030b3db76317bd4a088d7b068d47cc9215b8fe210",
+      "bytes": 11524
+    },
+    {
+      "path": "runtime/src/sync.mjs",
+      "sha256": "e31f1dec994ef61550acbf743e3ffaf7eb8ea8734ecf64ab30697b9db28214c4",
+      "bytes": 36068
+    },
+    {
+      "path": "runtime/src/vodmatch-assist.mjs",
+      "sha256": "8493f31a8edaae825e1831590ddb7aabab4e0afd0d5f61eb9482d3f1c9d380f6",
+      "bytes": 40773
+    },
+    {
+      "path": "runtime/src/vodmatch-lite.mjs",
+      "sha256": "aa86b8eaf13a0d3640b5a08693147e7a07dae279e69a8affce515cf267455722",
+      "bytes": 59398
+    },
+    {
+      "path": "runtime/src/vodmatch-vtt.mjs",
+      "sha256": "f7218809a18b3b9c58b71affcad47885d5a4a4003bcd62ccf468c39531df1db8",
+      "bytes": 55473
+    },
+    {
+      "path": "runtime/src/youtube-key-setup.mjs",
+      "sha256": "0a892b5db3fefe6bc6f172e3a7b8614db7979e8781e84fe56694e5ba4e498ae3",
+      "bytes": 16142
+    },
+    {
+      "path": "runtime/src/ytdlp-bootstrap.mjs",
+      "sha256": "02a97522768fffb369c98904fe035a36a6e5d2752ff1aa177525c289a8254168",
+      "bytes": 23910
+    },
+    {
+      "path": "runtime/viewer/app.js",
+      "sha256": "431e599b1e1ad049a3d29f1696be8ce560c39a35605dddac0531d0e3c878e23e",
+      "bytes": 22666
+    },
+    {
+      "path": "runtime/viewer/archive-client.js",
+      "sha256": "f7eeb507446706ee9115896fc50d0c7faaa789b1d1c612bab6020554c917cb0d",
+      "bytes": 6826
+    },
+    {
+      "path": "runtime/viewer/assets/ad.svg",
+      "sha256": "91fafaf8c147b8c04bf651321ae906d5f3888bba55aa4ed2c968a54a65eb4124",
+      "bytes": 511
+    },
+    {
+      "path": "runtime/viewer/assets/aniimo.jpg",
+      "sha256": "94dd87953a456747f8bb67b76b6ada0436f8c31d834d157ca708cb1b7084f402",
+      "bytes": 42057
+    },
+    {
+      "path": "runtime/viewer/assets/aniimo.webp",
+      "sha256": "7854b51245fb8fe8f4404460f3099fedfefec2ad913dc492c2b9ba3eb09b4043",
+      "bytes": 18562
+    },
+    {
+      "path": "runtime/viewer/assets/banana.jpg",
+      "sha256": "1f25da36ceb9ab27751e494d667bba87ee4f1bc0b66edb3ec663a2ae6b18b77e",
+      "bytes": 80856
+    },
+    {
+      "path": "runtime/viewer/assets/banana.webp",
+      "sha256": "27036da6b13a2d691d976e706c98d9da0d9f6a8e00f1489e95aaf95cd57ce0dc",
+      "bytes": 35054
+    },
+    {
+      "path": "runtime/viewer/assets/baseball.svg",
+      "sha256": "d5192305f1ffdb1607cafae8c61dce86c6355a95b581861a7d2092a92d9bc5d1",
+      "bytes": 449
+    },
+    {
+      "path": "runtime/viewer/assets/bills.jpg",
+      "sha256": "e9b6d6e4237dbcc5bc40b5e6f6466b786263e047614e6e4e18808fb3fae08639",
+      "bytes": 35832
+    },
+    {
+      "path": "runtime/viewer/assets/bills.webp",
+      "sha256": "dd904c7579f053c116e5daaeaad7e28aea8ab5d74e5962babcec7807f4b3be0a",
+      "bytes": 13516
+    },
+    {
+      "path": "runtime/viewer/assets/cards.svg",
+      "sha256": "75d90f332f2bdb3f5b7f8a1e906dc403415aa1a61d99694035b352c8b22e8d4d",
+      "bytes": 612
+    },
+    {
+      "path": "runtime/viewer/assets/chzzk-icon.png",
+      "sha256": "5602327e993d10b8b99966194dc87d8c84cc8a7a99769484ce81b6af977ffda2",
+      "bytes": 14616
+    },
+    {
+      "path": "runtime/viewer/assets/cva-logo.svg",
+      "sha256": "499d7559f980fd50e97d1f9ef781e22788a21230a1c58066f32671c9619cf0d6",
+      "bytes": 462
+    },
+    {
+      "path": "runtime/viewer/assets/dayline-symbol.svg",
+      "sha256": "574796cb20178c076c32729dfb2254720d39d406a6685a114020a3530c6a64cd",
+      "bytes": 571
+    },
+    {
+      "path": "runtime/viewer/assets/dbd.jpg",
+      "sha256": "07c16d378b8a126fc84635d5a1d9de42d90776a3dab1a2f4250f90987301e2fe",
+      "bytes": 43506
+    },
+    {
+      "path": "runtime/viewer/assets/dbd.webp",
+      "sha256": "fff863a0246e086650fe15c4a0b71479090cbc91a22b888002e3444b4bbe729f",
+      "bytes": 20538
+    },
+    {
+      "path": "runtime/viewer/assets/difficult.jpg",
+      "sha256": "c1fa3c01658a225f1c62c8f2c97e53dfe20d089e7d049f35fd89eb0df9d4bae1",
+      "bytes": 40340
+    },
+    {
+      "path": "runtime/viewer/assets/difficult.webp",
+      "sha256": "076ab81e4696da79d3ac7db1977c5a9b460d9c98edff36c820de223286836b5f",
+      "bytes": 16186
+    },
+    {
+      "path": "runtime/viewer/assets/dumbbuild.jpg",
+      "sha256": "b62a73f2d161c0dce40bc4a235f84eb698f0013aaa6701455d05a56846df5e61",
+      "bytes": 58662
+    },
+    {
+      "path": "runtime/viewer/assets/dumbbuild.webp",
+      "sha256": "db8a0d20d8f8adbe415ec42a747187cafbc6856ca48be2ba01dd6dab95e4d84b",
+      "bytes": 24336
+    },
+    {
+      "path": "runtime/viewer/assets/eva.jpg",
+      "sha256": "d4f0fcea80039187b14630a8ec6de2adbbc64897e084bb6d9bfa290a950766e7",
+      "bytes": 64842
+    },
+    {
+      "path": "runtime/viewer/assets/eva.webp",
+      "sha256": "e52f67405e08ef57b164062c38e9f577c31edc44bd10d39076ac60d1cb5426ba",
+      "bytes": 11402
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/fonts.css",
+      "sha256": "7e406e2de8cb808162257a69204e5fdd845478eb26e28195495eb49e765b6548",
+      "bytes": 52997
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PRETENDARD-LICENSE.md",
+      "sha256": "2a973a259140f9c16158182fe4d23f2ac62f0b5cb3e53d0d7032eda18f4a52bf",
+      "bytes": 5062
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.0.woff2",
+      "sha256": "8713e83342c3f5ed316bf22bf50a3d991a5b5dd16c0c45c54a6ad81f62be7df3",
+      "bytes": 34568
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.1.woff2",
+      "sha256": "b1c51b35964614cf67d44166752af0c6cf3a2a4a50daf304af2a7327611242ae",
+      "bytes": 32044
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.10.woff2",
+      "sha256": "544f73152519f43c01aeda9489554a82e907019010795aab2fabc990a4e91f5a",
+      "bytes": 33032
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.11.woff2",
+      "sha256": "52f3cb7bf5d9feeadbe77902217113ea49b89a9bc0f135748e5ad599f322549f",
+      "bytes": 37400
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.12.woff2",
+      "sha256": "ba87086a06c38a8eba037034c54756415b5eee8bd386866adf79ccae5e63213d",
+      "bytes": 37940
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.13.woff2",
+      "sha256": "f9473c59d65080b75327d6b5f8ea53a3e2c417542d609fd1f12b0e084079e0b2",
+      "bytes": 35708
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.14.woff2",
+      "sha256": "dbf5fc513294d1942090faa226a53e882c8a72bebc1c701399b47cf7566c11ec",
+      "bytes": 36512
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.15.woff2",
+      "sha256": "d043fdd0fb1d707a57ddec602d3c9c5dd230fe1e8921ae1a6a3d0f6f5c504d6a",
+      "bytes": 35668
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.16.woff2",
+      "sha256": "f9da3e1e2f6ab97babdaaaf67f74308a3c4cb75a7c0e70efab295aaa62ecde67",
+      "bytes": 37916
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.17.woff2",
+      "sha256": "62a20965ab703ba906359c01e56ac49cb28651e5e23efc4777412ef775e949dd",
+      "bytes": 34940
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.18.woff2",
+      "sha256": "253726dfde6320f522bd7e7895df56e02312b677abb609c17ecbbb7952ce68cf",
+      "bytes": 41600
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.19.woff2",
+      "sha256": "0c005e3239d3f44ede30e7464171c93d8f4063b1279bb4805508c256ebe83929",
+      "bytes": 42328
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.2.woff2",
+      "sha256": "ddc9557de55b6534fb6802da96e03ca334449474eae71ec1a1eefa9b3fa40fd3",
+      "bytes": 43920
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.20.woff2",
+      "sha256": "06a4d6ce1c3e1c277239f490df8f17002cd6524b33a2d1e105b0ed16b2e061a1",
+      "bytes": 36128
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.21.woff2",
+      "sha256": "30d4f324dc4e480890682086d9873e4e6ea53617d5cc1526509ac4322b0abcc7",
+      "bytes": 37268
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.22.woff2",
+      "sha256": "5712a4ee03e83532b8c3efeeefcbf2dd105beea873f735a6373dab370c9d38e2",
+      "bytes": 38680
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.23.woff2",
+      "sha256": "bf5e603a72bcbd65ef80522c722caca2df7399dbc6dbd14c3b428f2c4571abdb",
+      "bytes": 40284
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.24.woff2",
+      "sha256": "d0cecc926613d63ef9e82b990f5a7dc721f87360bb5047fb53623b9a24e4be01",
+      "bytes": 32300
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.25.woff2",
+      "sha256": "4b520857cb0e6272a3582a504f7706e530f0f9718a82fec1c7b9cd13fd57f261",
+      "bytes": 42032
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.26.woff2",
+      "sha256": "608a2c01bc4ebe327b68fadf6b78dd842a912582950d16d56c2696594bd4242d",
+      "bytes": 40324
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.27.woff2",
+      "sha256": "8dcc8a46af7069935ab1209094bb8e1c890f854bfce377711bdcc99516e228ef",
+      "bytes": 35424
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.28.woff2",
+      "sha256": "484aaea385bf22d20a06a50c74202275a7a245446451c80ea1da7a96111f494e",
+      "bytes": 38468
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.29.woff2",
+      "sha256": "5481a19ad6067630f96a54432fa76a77943c1234bbd37537fba9aeea54710c9f",
+      "bytes": 39288
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.3.woff2",
+      "sha256": "3af919db7b7432ae34a0ea725f5dbbe4b80f6b351a349437339a07760ae02a62",
+      "bytes": 40648
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.30.woff2",
+      "sha256": "c1ed2a2f2927a3ccef124b6763147e12feb497157edc26752cba38646085d888",
+      "bytes": 38448
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.31.woff2",
+      "sha256": "95bd711a06b3a13b23b44d1b9aa49dc36e759a5ff1989a239fd6af3d750f8fef",
+      "bytes": 41892
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.32.woff2",
+      "sha256": "a2fb59661363e8f3ce21e344f6cd0c85fe7901b9e910d10a6f805a13c0c2d261",
+      "bytes": 40216
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.33.woff2",
+      "sha256": "ec28ff655691820931a57f7b6960922a0f3b7f655fe062c2fd11de86d6893269",
+      "bytes": 34916
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.34.woff2",
+      "sha256": "bdaffbd5c9fed912fb2d92866f2476953c6075a1c396817011b158fa146ef29f",
+      "bytes": 34720
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.35.woff2",
+      "sha256": "2f3c1deae8147772bf706b561701ee9a3ba7459436e9fad45c8102066e90f802",
+      "bytes": 35352
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.36.woff2",
+      "sha256": "d4e7580fb6bd8db8ac2daf2df3a41082b608476b9e4d8867756b28fb941bc6f8",
+      "bytes": 34688
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.37.woff2",
+      "sha256": "e5e19247f5eb141d5ee84994518a3f2fe7f2e4d2978e7451988b8fae73ac52a5",
+      "bytes": 27916
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.38.woff2",
+      "sha256": "17226de7caa3a041d9deb369db637a8480afa5ee9eeb8e5f8169a28ff54f57bd",
+      "bytes": 34808
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.39.woff2",
+      "sha256": "647e3532e8e5b2f5271c85eca2d909f32ae4791a17911cf66a635e8f6f4726c0",
+      "bytes": 34256
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.4.woff2",
+      "sha256": "993fcd2747f4d21f17b4a60bf5528d1c31825ca6a29ed942280bfba47825bedc",
+      "bytes": 35156
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.40.woff2",
+      "sha256": "12fb5a30e92ed1397b25125c9b75449f24b3b164ed28455968e8eefefd0cae0a",
+      "bytes": 29840
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.41.woff2",
+      "sha256": "41d390d3f3201a3714fb37f968f132ee78892d382655b64eb94688046fa97e35",
+      "bytes": 33188
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.42.woff2",
+      "sha256": "3e347fc722ea29c4c3347b204a139c4e76fe68884bde24159b25b8e0988bd8b5",
+      "bytes": 34608
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.43.woff2",
+      "sha256": "97a8be68deee3f724890b64cea61a4f59b2886a1d9f39604e24adec371c457a3",
+      "bytes": 30384
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.44.woff2",
+      "sha256": "8bd3bdcc7481b9a61bb570ab14ad1801b5f8a13df3f61d9bf2625bdad28e2a3b",
+      "bytes": 32136
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.45.woff2",
+      "sha256": "dff46d20074b8f3d9eeb05f7bea4ba0746d7d9887f8ec2dcb2280cadd2889ff7",
+      "bytes": 34664
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.46.woff2",
+      "sha256": "c443e627e1bc68e004d028eeeef57fad78e6b996ff03adfccc4ab05d551b82e4",
+      "bytes": 36540
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.47.woff2",
+      "sha256": "f242e40d23d0aac4583574da52d460b2a804f31d5f7aa435e5dc58ceaab35ac2",
+      "bytes": 35720
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.48.woff2",
+      "sha256": "e3dde5ed049d0a2a07050aca649ce4a1a1d7659b30b7871fa1d1bef1fec4da16",
+      "bytes": 37776
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.49.woff2",
+      "sha256": "5bbf61d013a4a9362841671cc56096a356377773d8b92dcb7ce71c89e3ce23da",
+      "bytes": 36052
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.5.woff2",
+      "sha256": "a4ad435d7abd68580606a20397920be734d9d49f1c420829a6493084e855912f",
+      "bytes": 33624
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.50.woff2",
+      "sha256": "f3bb8007d522f3d67cf6930ed417b0b911189eaaff08a5ab41eed790d18b6bb0",
+      "bytes": 33228
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.51.woff2",
+      "sha256": "530c8e2d2a5e01cc5bfacc40a947f2b3162ee084a718f3f938e5f084b3458462",
+      "bytes": 36024
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.52.woff2",
+      "sha256": "93f30e304a97b867e21f8e8a6dbc86df6047e7d1f2d34818261c381e859e1ded",
+      "bytes": 34356
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.53.woff2",
+      "sha256": "d0fe78c3e77b3f2b9ad3ceae3cfcd539b5f39a948af850b7912942cfbf7feefc",
+      "bytes": 34572
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.54.woff2",
+      "sha256": "37ed0b796e61205cabe4e20590d8800106a9a646d8a6f9e1da38581e637c3b80",
+      "bytes": 33344
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.55.woff2",
+      "sha256": "4b170f37c7be9dfa2ca332ce97e35dc02da7cb43531d7e2907d733f291b09222",
+      "bytes": 34184
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.56.woff2",
+      "sha256": "0f3624847670e49b273c0d638d0c1385a7178c8e38c70f9cd4afc1971880d279",
+      "bytes": 35184
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.57.woff2",
+      "sha256": "7c6aa4751ceb44a9a4af9c0ed80a7e95bc89d334a89231996ed84634093e128b",
+      "bytes": 35960
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.58.woff2",
+      "sha256": "cff4a57ea5e9c11218c9a0ca1380a5d6fb8fa7e9d13499038a7b4df12d0e4331",
+      "bytes": 41564
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.59.woff2",
+      "sha256": "4ae337e8895ac35b02a749e19d2b49ccb46ecdfabd09c51433c5eed206221579",
+      "bytes": 38972
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.6.woff2",
+      "sha256": "48b5ad9306b00b620b6d4acb3b8ba697cac7b271ee20da2f6351ba7c1406afa3",
+      "bytes": 33968
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.60.woff2",
+      "sha256": "4f6724848817f8a893c21686fd3c666492176cc453a82f2a1c7fad3170bbd13c",
+      "bytes": 37776
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.61.woff2",
+      "sha256": "0f36628cfb62fb7c6e4c26c0cac303d07578640c0328cd8cce9dbeaa2290af23",
+      "bytes": 35640
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.62.woff2",
+      "sha256": "1a2f8d760e6bfeb7f8611db8df550260145a7d48e8a4336016b21d699502c90f",
+      "bytes": 34876
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.63.woff2",
+      "sha256": "cced20f4434401b2088f1b6e414eaa193779e1575afb51ea43301066e9fec95a",
+      "bytes": 28816
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.64.woff2",
+      "sha256": "4d73796ddeaf1d1584f701f3d3761d091160cd78fd2ef05255f605c747e63ad7",
+      "bytes": 8264
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.65.woff2",
+      "sha256": "3bea94ae7ab0adfe697bcbf7a4366da48ae4518ff9ec9bc798ba2e0a271376fa",
+      "bytes": 11108
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.66.woff2",
+      "sha256": "73d60e9ad890a3b2674fe1fe7daf869708d7af6f4e93e364b19bb0a8bffde8d5",
+      "bytes": 8252
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.67.woff2",
+      "sha256": "24e38abacceaba8979f58c6b06bf0b56e915c32921b08be439befa016268abf5",
+      "bytes": 21840
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.68.woff2",
+      "sha256": "a0f33cbfd1a49928487778b69574191ea9f636581860aa8d299156c470a6d0f5",
+      "bytes": 16340
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.69.woff2",
+      "sha256": "c9aa76582f8ffb946f59639a265ca988a6a794e6d6e2582e9aedad18e6bc4adb",
+      "bytes": 34784
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.7.woff2",
+      "sha256": "0edd124bf5f5fee66118c25ce0f7257c701169603817b0ea385707043151bd9c",
+      "bytes": 31912
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.70.woff2",
+      "sha256": "8bccc361d2d7ad5c3891a7914505ffd0ed89cf0bd9a5f1f6c320f85af54cb041",
+      "bytes": 27548
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.71.woff2",
+      "sha256": "78ca0ca3a02fb86ff29c68e80c50555c29aa522f37f286e7ab5b3cd8fb0b2a51",
+      "bytes": 28324
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.72.woff2",
+      "sha256": "a2df48a0029fb84736c5570930e1e0f33af665bd1ec18b5930c7ee1077317e22",
+      "bytes": 19508
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.73.woff2",
+      "sha256": "fe4874885e6450739e9067af520b94cc5f60e56c36538b6db3df3aa7a37baf42",
+      "bytes": 18336
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.74.woff2",
+      "sha256": "b935b4839e30b68835341cb7c195ec2653d5df502281a14574af1593f03e63ff",
+      "bytes": 22392
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.75.woff2",
+      "sha256": "07f0ddae65c844dfe5d294087749e19b05e95cfd904b20df3501b040f1a5f61e",
+      "bytes": 19996
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.76.woff2",
+      "sha256": "20ccaae02a27753fe5f5b2cc0e6bb7ee3f4c5b61b6bf91cccc515334e97213ac",
+      "bytes": 24924
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.77.woff2",
+      "sha256": "9ab92ab7b4e3770a6f3a17ed34b0a26df5a0faf2c4f8e2d2685b36cf248ff751",
+      "bytes": 26044
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.78.woff2",
+      "sha256": "67f065415552e8c66da5e60fc67a891ec1ba74bfb9370078261bbf9a718a182f",
+      "bytes": 26548
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.79.woff2",
+      "sha256": "0bbdf492d859723843e118154b24573abdd62e781cb3827378e5dc65eeb8e0e9",
+      "bytes": 26224
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.8.woff2",
+      "sha256": "0fcc3858ccf1bfae9d1a13852583f7273e8a9bcb32b6f42fa47fe19d3041905c",
+      "bytes": 36696
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.80.woff2",
+      "sha256": "3802ad32c6c1bfa889c1019bd22d265c19392a6d52bbbd38e3a6fb99fdb0cf8f",
+      "bytes": 28796
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.81.woff2",
+      "sha256": "f0ae631ec332bbaf686a493d126ff56a8ac0c6284bdbb7542cef8fedd946fa66",
+      "bytes": 26300
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.82.woff2",
+      "sha256": "493e29967aa59d0f5326ae95fe163ca6e0ce9d95610838cc07a1f543a4a2e289",
+      "bytes": 26500
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.83.woff2",
+      "sha256": "f8f1fe652aaf3c759d78f37e48afe1c58c1d335e9261c5be2a2d90ff5bbfb9cc",
+      "bytes": 26964
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.84.woff2",
+      "sha256": "d28ace2d199ca5c6304a6191f4233e28ddb225d341d6e0b41db040e9447c2cc9",
+      "bytes": 24492
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.85.woff2",
+      "sha256": "757b9fc85ad85a1024fcacc04a9b688ace2db7af393e9ddc3b5dd2ba605b5a9b",
+      "bytes": 25104
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.86.woff2",
+      "sha256": "3e680901e55f16848b58d16d25870596495a6a073d9e3127fe481583ac4439b6",
+      "bytes": 25716
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.87.woff2",
+      "sha256": "04ca8277cfe3d27235573956255b0211575504cb695cdeab644c583df774e257",
+      "bytes": 24664
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.88.woff2",
+      "sha256": "192abc4c6ad933f53d809d8a46ee6237ae71e766bf66199fdce4678841fe12d7",
+      "bytes": 25640
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.89.woff2",
+      "sha256": "44634e793e0d50fcdf803a2ad513d8bf0482d9adccbbd4ef534325cae9b2ee01",
+      "bytes": 21864
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.9.woff2",
+      "sha256": "523e91cb7665f4a87767e3b0b5099753decba1bd33e3ce7733b92f71001da9a5",
+      "bytes": 34012
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.90.woff2",
+      "sha256": "ed2d605d80cbe4f2c1df801852f7a1d8ad5e1a4972b26d8fee93427317f32f09",
+      "bytes": 20852
+    },
+    {
+      "path": "runtime/viewer/assets/fonts/pretendard-subset/PretendardVariable.subset.91.woff2",
+      "sha256": "fc9fcd1bea9c8f43f97136a1e89bfa6e34db85f820f86538288647b4c24c5b06",
+      "bytes": 37996
+    },
+    {
+      "path": "runtime/viewer/assets/football.svg",
+      "sha256": "b211f4b5664099ed508a228283a73e53da288fb93644d35fa55dbea92c6b90b4",
+      "bytes": 564
+    },
+    {
+      "path": "runtime/viewer/assets/game.svg",
+      "sha256": "bbc929cc241fb8ac32f2a6bde607cbcc62e46e3011671b65863bb44c0d40f670",
+      "bytes": 567
+    },
+    {
+      "path": "runtime/viewer/assets/goose.jpg",
+      "sha256": "865ec49f4d66f732101ac3358fa7bf9e3113b35493e32cbd1406c6d48ac02dcc",
+      "bytes": 52521
+    },
+    {
+      "path": "runtime/viewer/assets/goose.webp",
+      "sha256": "58c022c2bb880b55233070ecfc6264850ac3152adc1307364d086d2ffac7cfd1",
+      "bytes": 25134
+    },
+    {
+      "path": "runtime/viewer/assets/lck.webp",
+      "sha256": "fb3c457c82562dfd0194a25979468ffabc18cc4e8bb25569aa4064f0b835bfc9",
+      "bytes": 5724
+    },
+    {
+      "path": "runtime/viewer/assets/lol.jpg",
+      "sha256": "a066f096ecf9f6600667d95f17b29e2439d6f96b7dd258582bcc3af1a459745f",
+      "bytes": 17320
+    },
+    {
+      "path": "runtime/viewer/assets/maple.png",
+      "sha256": "b52910293fc3d8c7e289834a20428ee72cd7c6cb25492efabebeeba2006a2bad",
+      "bytes": 2116
+    },
+    {
+      "path": "runtime/viewer/assets/oncehuman.jpg",
+      "sha256": "735cade3a546a01d25852eaa781bda9ede77d21405a36c777d57c1e8ec465775",
+      "bytes": 32003
+    },
+    {
+      "path": "runtime/viewer/assets/oncehuman.webp",
+      "sha256": "b79c2db6597ca09bcbc694c80ca12327c7e9cf6b73b86e16257b488a8af1d00a",
+      "bytes": 10140
+    },
+    {
+      "path": "runtime/viewer/assets/overwatch.webp",
+      "sha256": "97716a1a65b06fc7e16d6bbef9f89fd941aa32a1af496dd2f95c67707ee8fa04",
+      "bytes": 48194
+    },
+    {
+      "path": "runtime/viewer/assets/Pretendard-OFL.txt",
+      "sha256": "edce344e6b7567776e16cd6fad1be8c3c005938918510767865c6c2318f8aadf",
+      "bytes": 4510
+    },
+    {
+      "path": "runtime/viewer/assets/sports.svg",
+      "sha256": "36417bb2a976f9902a1b8e66790a31d986701acfdd6d3df568c5ad4596994dfc",
+      "bytes": 517
+    },
+    {
+      "path": "runtime/viewer/assets/starcraft.webp",
+      "sha256": "2a72fc539e9900dc42eb55e1388f3f063680ccd777db170f44a85fbd03b23206",
+      "bytes": 41720
+    },
+    {
+      "path": "runtime/viewer/assets/wanderburg.jpg",
+      "sha256": "8f2b13244701f4824497de8df338ff1b21fc3ab0e6bac94da70405b3da8f4abd",
+      "bytes": 60959
+    },
+    {
+      "path": "runtime/viewer/assets/wanderburg.webp",
+      "sha256": "a69bfcda045a66ba2e892910111df4a27f96c80869af7c42422bf12b7a1f7b34",
+      "bytes": 29110
+    },
+    {
+      "path": "runtime/viewer/assets/waves.jpg",
+      "sha256": "f790539f81d7d17582c76927b579856b754c7795e58220c74a07049721ad4500",
+      "bytes": 57614
+    },
+    {
+      "path": "runtime/viewer/assets/waves.webp",
+      "sha256": "ac130890e367d0d81344e7ae5b976b08704634529cd401814d9b30f1ddf6c06a",
+      "bytes": 28222
+    },
+    {
+      "path": "runtime/viewer/assets/worlds.webp",
+      "sha256": "d8908b5283520d84a7fd48225c17b96dca275a7253c8cec4c708102ffa92ac26",
+      "bytes": 10248
+    },
+    {
+      "path": "runtime/viewer/assets/yacht.jpg",
+      "sha256": "c02087f2c4c7b5730e96d7f3ec57f7b5eee7d389e390197de108cf55afbf4588",
+      "bytes": 50293
+    },
+    {
+      "path": "runtime/viewer/assets/yacht.webp",
+      "sha256": "5c41415ba38facc7912a18516f6c5ab4981a20b1d84a867cfbd17b1004a09db2",
+      "bytes": 23418
+    },
+    {
+      "path": "runtime/viewer/assets/youtube-icon.png",
+      "sha256": "d0264e8e58d90d3be1aae1a4d036393f4d6829ad186e8722950f87c367bef195",
+      "bytes": 3369
+    },
+    {
+      "path": "runtime/viewer/calendar.bundle.min.js",
+      "sha256": "ac2ffd9aee8e601f536ec422586fe512d38b13a439f46d85595a90eca88c3e9c",
+      "bytes": 186966
+    },
+    {
+      "path": "runtime/viewer/card-contrast.js",
+      "sha256": "59e30ad7ce9455e100bc54c25269664cf46e9cd858817700760ea8a01ffe33ad",
+      "bytes": 9458
+    },
+    {
+      "path": "runtime/viewer/card-contrast.LICENSE.txt",
+      "sha256": "ec1719dda6c416abc7ac1bcd22e22db8783ad3b4d7a42a018fa6e78abfe93c08",
+      "bytes": 1119
+    },
+    {
+      "path": "runtime/viewer/category-aliases.js",
+      "sha256": "d3f579aa7ef00a59c6ac04debe3b0cef09881ee7a750d894cfad934e226bfa40",
+      "bytes": 31333
+    },
+    {
+      "path": "runtime/viewer/channel-pack/browser-pack.js",
+      "sha256": "c0d3bf684db010d72e8f7f59cd2b727edb82bc6ae5bc412ad739f07b931b06a2",
+      "bytes": 1344
+    },
+    {
+      "path": "runtime/viewer/channel-pack/curation-overrides.json",
+      "sha256": "609b0270c380969286ce2be72aad387758e8169c221f93c3bb14a4b352c5e65c",
+      "bytes": 25
+    },
+    {
+      "path": "runtime/viewer/channel-pack/index.js",
+      "sha256": "883bd692368fb39975a0def1839b34fe915a4a8d894ddc34d42e6d4680092665",
+      "bytes": 15670
+    },
+    {
+      "path": "runtime/viewer/channel-pack/pack-data.js",
+      "sha256": "5a10cfd984e32d97ed671fd6e74e4a880d1a9de987dccfec4bd8ec0744327e29",
+      "bytes": 1374
+    },
+    {
+      "path": "runtime/viewer/channel-pack/scoring-profile.json",
+      "sha256": "7177ae7e3a00ddb77063ca11255e882269753e05a7f792938e9d0bb0d51cff37",
+      "bytes": 448
+    },
+    {
+      "path": "runtime/viewer/channel-pack/streamer.config.json",
+      "sha256": "59ff856c3a78456c69f24ec3be4ac50d88cbc318019bab85a79e74047fc4d961",
+      "bytes": 1217
+    },
+    {
+      "path": "runtime/viewer/channel-pack/taxonomy.json",
+      "sha256": "609b0270c380969286ce2be72aad387758e8169c221f93c3bb14a4b352c5e65c",
+      "bytes": 25
+    },
+    {
+      "path": "runtime/viewer/content.js",
+      "sha256": "d17490f42906a72aa92b9a10e690d97c67ded3ad0e257abcc32b90bd9103674f",
+      "bytes": 16628
+    },
+    {
+      "path": "runtime/viewer/dayline-data-source.js",
+      "sha256": "2d23d1eb487d3007fd6d68e32fc69fbbe7a799646c41c523606eab82337c073d",
+      "bytes": 70906
+    },
+    {
+      "path": "runtime/viewer/dayline-data-source.mjs",
+      "sha256": "4882f13ff7c059cebc249778e73e5eb9f1152448977da735d8c4def4b7ef1c63",
+      "bytes": 404
+    },
+    {
+      "path": "runtime/viewer/dayline-install.css",
+      "sha256": "0e08a604fb7b9eb54b19533343b8cc36283760eb3dc4ca4c0f5ebb3a5fc5a3a4",
+      "bytes": 3551
+    },
+    {
+      "path": "runtime/viewer/dayline-install.js",
+      "sha256": "06bad3f6db8c8245d3e5a77ce8fba262e9810012e47b2c84e647411cb378d8eb",
+      "bytes": 2892
+    },
+    {
+      "path": "runtime/viewer/dayline-light.css",
+      "sha256": "833e5fa42008f50d15d0a80a3852050c84184d66abeb0ae7c01ca75ff635d04e",
+      "bytes": 16279
+    },
+    {
+      "path": "runtime/viewer/dayline.css",
+      "sha256": "1b7b406cb990f435b690e8342bae7e6b4ff9330c766d212a33bf5d0d6aaec35f",
+      "bytes": 95268
+    },
+    {
+      "path": "runtime/viewer/dayline.js",
+      "sha256": "7e48476a9f67e657f4e24f144fe826c285300010ff3cf4e20581b478b861aead",
+      "bytes": 80404
+    },
+    {
+      "path": "runtime/viewer/editorial.css",
+      "sha256": "78f119f43a7c027982bac9d06dd6ffc2c726743bb59e950f2be803b75dc7c88c",
+      "bytes": 42779
+    },
+    {
+      "path": "runtime/viewer/index.html",
+      "sha256": "f4a0d573124f2ec2528f81e0e79198a4c29aca1d687f3e3ec2ecadb42af0330f",
+      "bytes": 13512
+    },
+    {
+      "path": "runtime/viewer/links.js",
+      "sha256": "0b7cdfaf0db0155d9cbc4e13f1e84c1f95dc927e3b7141b968a82beef8e418d6",
+      "bytes": 5510
+    },
+    {
+      "path": "runtime/viewer/manifest.webmanifest",
+      "sha256": "3157c63a45eac4a2c2d119e06cea1826fb4d193b6b81c4de261f35aba53d512b",
+      "bytes": 320
+    },
+    {
+      "path": "runtime/viewer/operations.js",
+      "sha256": "1d5348966aa1f58e0a7ebfd3c7d64bb400587a1208b34fcf1f72afcbd3da1617",
+      "bytes": 13468
+    },
+    {
+      "path": "runtime/viewer/period/app.js",
+      "sha256": "f3e1547d21b42da2e6e6e11492ac4c8af9b50bcf914453a34454667409176326",
+      "bytes": 266939
+    },
+    {
+      "path": "runtime/viewer/period/assets/cva-color.svg",
+      "sha256": "e54ce36293f898b06e49945b3db306d11ea9a1cee60cf8579638bc61564fdbb8",
+      "bytes": 481
+    },
+    {
+      "path": "runtime/viewer/period/assets/cva-logo.svg",
+      "sha256": "499d7559f980fd50e97d1f9ef781e22788a21230a1c58066f32671c9619cf0d6",
+      "bytes": 462
+    },
+    {
+      "path": "runtime/viewer/period/assets/dayline-symbol.svg",
+      "sha256": "574796cb20178c076c32729dfb2254720d39d406a6685a114020a3530c6a64cd",
+      "bytes": 571
+    },
+    {
+      "path": "runtime/viewer/period/assets/fonts/PRETENDARD-LICENSE.md",
+      "sha256": "bf724a579d8d93d1666c6b60afad7f8d5d71cc2112171fa030170cd14d4a350a",
+      "bytes": 5064
+    },
+    {
+      "path": "runtime/viewer/period/atlas.css",
+      "sha256": "2d82f85345227bc842e0706e4e37bbfd6a68c5decad53352fdee2acd6d9f662a",
+      "bytes": 28106
+    },
+    {
+      "path": "runtime/viewer/period/boot-fetch.js",
+      "sha256": "b96cc68fb863503fb55f58aa6d1a94a0e81f1fa3e8c62bc14e02f09f2a301525",
+      "bytes": 9066
+    },
+    {
+      "path": "runtime/viewer/period/core.js",
+      "sha256": "53cb6b7ed4badc705ca4edf57daf8c6db85c8f346a21f3554d9f2e3ad3e38d68",
+      "bytes": 5666
+    },
+    {
+      "path": "runtime/viewer/period/display-copy.js",
+      "sha256": "34d3f4e05f735e8a9ac16a07cc4438fa1b7a7f78c14182fd486bcf74f1145499",
+      "bytes": 7611
+    },
+    {
+      "path": "runtime/viewer/period/heatmap.js",
+      "sha256": "35d6354da676c587d444d711a76b80cb0261c8f1e1c08e08f70e67acb32d2b74",
+      "bytes": 17289
+    },
+    {
+      "path": "runtime/viewer/period/index.html",
+      "sha256": "aff78766e86f50e1ff654bc59b525e112b7a3d58928701100e99e9fa91e73bee",
+      "bytes": 35503
+    },
+    {
+      "path": "runtime/viewer/period/period.bundle.min.js",
+      "sha256": "b7183cdd4630e894dfbebfc58733d4386649be37a93748a4dc1a75ce847de85c",
+      "bytes": 401226
+    },
+    {
+      "path": "runtime/viewer/period/response-score.js",
+      "sha256": "c50f870a3440654872c1053269b60d88f9b28eb9067601f77868081fc68018c1",
+      "bytes": 83827
+    },
+    {
+      "path": "runtime/viewer/period/styles.css",
+      "sha256": "cefc3f9fa78c2894fce15d2957b50b9632bd22bd2302ffac8fe47c220f303b39",
+      "bytes": 107024
+    },
+    {
+      "path": "runtime/viewer/period/theme-init.js",
+      "sha256": "c83a052b5c2af2147a8b7ee3bf0f992c6bb12e517f770df8cce3848ffa0ac862",
+      "bytes": 1522
+    },
+    {
+      "path": "runtime/viewer/period/view-model.js",
+      "sha256": "c9579e167980ada454f4b03e73557e2b0b3ef4e3d6445bbfc5f5364ecd646de3",
+      "bytes": 213517
+    },
+    {
+      "path": "runtime/viewer/period/watch-focus.css",
+      "sha256": "cf44059f7354febeb5ce78b9cc9f62823b80b34db212632cf2755bbea4268ef8",
+      "bytes": 103984
+    },
+    {
+      "path": "runtime/viewer/plan-view.js",
+      "sha256": "9ef611e05838bd839d8f06364d5c917982d0f0598b59cf52ddc0d5db6c6fec6c",
+      "bytes": 7031
+    },
+    {
+      "path": "runtime/viewer/polish.css",
+      "sha256": "b0a04315ef526eab0d2f27a969fd689701a1dd20c5918a01f212559b83c22757",
+      "bytes": 22230
+    },
+    {
+      "path": "runtime/viewer/records.js",
+      "sha256": "3a7f8f1a53cbe06e6e4c0a60a11106083a99feea02c6aeaba8a3ff78ffa5bb88",
+      "bytes": 7261
+    },
+    {
+      "path": "runtime/viewer/render.js",
+      "sha256": "5a348bd811dc4d7da8a464fca763612f24d00b2954c7a2f13e98358a6ea18b24",
+      "bytes": 43707
+    },
+    {
+      "path": "runtime/viewer/schedule-model.js",
+      "sha256": "153ea956b78f959849bbfb021a06225caaca0f8c9419249872cbfb16e8bfbe32",
+      "bytes": 4896
+    },
+    {
+      "path": "runtime/viewer/style.css",
+      "sha256": "196ed0e38fc3cdecedc4013781b155c114876ce606683f2c30dec439adb4722b",
+      "bytes": 37599
+    },
+    {
+      "path": "runtime/viewer/sw.js",
+      "sha256": "9ea19d056425e8659ffac163f28686fc72fbc6cd9bf1a590d90749a05408b015",
+      "bytes": 1344
+    },
+    {
+      "path": "runtime/viewer/theme.js",
+      "sha256": "0c8d2ac08bd64fd44d4e9d928d318fa9d7853bbf3951c6491bda6c685490090e",
+      "bytes": 2993
+    },
+    {
+      "path": "runtime/viewer/timeline/index.html",
+      "sha256": "3c57888f5cde1911893eee8834274b8f59854a41631bd8b0d120eede1c3ea7cd",
+      "bytes": 21373
+    },
+    {
+      "path": "runtime/viewer/timeline/timeline.bundle.min.js",
+      "sha256": "3856a4375de8bb542f81dabf57567d2ee69e0383b4e0b15db6c8dbcd0ad0e670",
+      "bytes": 314606
+    },
+    {
+      "path": "runtime/viewer/timeline/timeline.css",
+      "sha256": "569fe1c8be431255333b42872d5cb9bf4884670964c0467c324d63a38bca9596",
+      "bytes": 74679
+    },
+    {
+      "path": "runtime/viewer/timeline/timeline.js",
+      "sha256": "01e67d1e8634ae6717131fcb5d7d12e2184c8e7b1770968dfbb46aa578e0708c",
+      "bytes": 181841
+    },
+    {
+      "path": "runtime/viewer/visual-props.css",
+      "sha256": "d4690d86fac7d060e13446edbb9b9c2b786783d935d9d033fd033c764a7f9eae",
+      "bytes": 1167
+    },
+    {
+      "path": "runtime/viewer/visual-props.LICENSE.txt",
+      "sha256": "46ec290c85631cc6b4284068ed37db644440168b53cb964d83743a75f433cbf6",
+      "bytes": 1089
+    },
+    {
+      "path": "SECURITY.md",
+      "sha256": "810fd38c82186c44342458f61e039e35adccbba9805b7ab63e092feec25d9917",
+      "bytes": 915
+    },
+    {
+      "path": "skills/cva-dayline/SKILL.md",
+      "sha256": "f3f6c495c4d3902ae548bc6382178d14cb275521f3c6b31db36ae24e2c38e851",
+      "bytes": 8589
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "sha256": "b21c63e69a92e84129f84aa49da705292838d70724256574376f1718d6fd0a14",
+      "bytes": 6441
+    },
+    {
+      "path": "verify_release.py",
+      "sha256": "bc87928cfc3ad9340ee496dd42ffc782f34bcc7b9ee97c15578d4fb0033210b7",
+      "bytes": 3966
+    }
+  ]
+}

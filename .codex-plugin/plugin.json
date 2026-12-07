@@ -1,0 +1,34 @@
+{
+  "name": "cva-dayline",
+  "version": "1.0.0",
+  "description": "스트리머 이름·치지직·유튜브 채널만으로 127.0.0.1:18791 방송 달력·검색·기간탐색·타임라인 로컬 서버와 CVA-Loki 연계·GitHub/Cloudflare Pages 정적 배포를 구축하는 Source-Available 도구입니다.",
+  "author": {
+    "name": "TTaem CVA contributors"
+  },
+  "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
+  "keywords": [
+    "dayline",
+    "chzzk",
+    "youtube",
+    "schedule",
+    "archive",
+    "timeline",
+    "loki"
+  ],
+  "skills": "./skills/",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "CVA-Dayline",
+    "shortDescription": "스트리머 방송 달력·기간탐색·타임라인 원터치 구축",
+    "longDescription": "스트리머 이름, 치지직 채널, 유튜브 채널만 입력하면 127.0.0.1:18791 루프백 웹 앱·절전 복구 동기화 데몬·엄격 검증 VODMatch-lite·CVA-Loki 요약 브리지·GitHub/Cloudflare Pages 정적 내보내기를 원터치로 구성합니다. Source-Available 1.1 라이선스(수익화 스트리머 본인 채널 무료 사용 허용)를 따릅니다.",
+    "developerName": "TTaem CVA contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "CVA-Dayline으로 이 스트리머의 방송 달력·기간탐색·타임라인 워크스페이스를 초기화하고 127.0.0.1:18791 서버 및 정적 배포 번들을 생성해줘."
+    ]
+  }
+}

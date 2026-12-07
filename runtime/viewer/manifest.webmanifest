@@ -1,0 +1,15 @@
+{
+  "name": "Creator 일정표",
+  "short_name": "Creator 일정",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fff9f0",
+  "theme_color": "#ffb44b",
+  "icons": [{
+    "src": "./assets/cva-logo.svg",
+    "sizes": "any",
+    "type": "image/svg+xml",
+    "purpose": "any"
+  }]
+}

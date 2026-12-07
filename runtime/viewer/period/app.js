@@ -1,0 +1,3935 @@
+/* Read-only DAYLINE viewer. Approved source-host images; no keys, remote scripts, raw chat or live collection. */
+(function () {
+  "use strict";
+  const D = window.DAYLINE_CORE, V = window.DAYLINE_VIEW, H = window.DAYLINE_HEATMAP;
+  const displayCopy=window.DAYLINE_DISPLAY_COPY||{};
+  const mediaContext={protocol:location.protocol,origin:location.origin,pathname:location.pathname,failedImageUrls:new Set()};
+  const displayThumbnail=(b,scene)=>V.thumbnailFor(b,scene,mediaContext);
+  const preferredBroadcastMedia=(b,explicitScene=false)=>(!b||explicitScene||!V.preferredBroadcastMedia)?null:V.preferredBroadcastMedia(b,mediaContext);
+  const preferredBroadcastThumbUrl=(b,explicitScene=false)=>preferredBroadcastMedia(b,explicitScene)?.thumbUrl||null;
+  const $ = id => document.getElementById(id), nf = new Intl.NumberFormat("ko-KR");
+  const tf = new Intl.DateTimeFormat("ko-KR", {dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Seoul"});
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const button = (cls, label, action) => { const n = el("button",cls,label); n.type="button"; n.addEventListener("click",action); return n; };
+  const dateLabel = time => { const d=new Date(time); return `${d.getUTCMonth()+1}.${d.getUTCDate()}`; };
+  const dateLong = time => D.iso(time).replaceAll("-", ".");
+  const observed = value => D.validTimestamp(value) ? tf.format(new Date(value))+" KST" : "자료 없음";
+  const compactSeconds = value => {
+    if (!Number.isFinite(value) || value < 0) return "";
+    const n = Math.floor(value), h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60), s = n % 60;
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+  };
+  const stripChannelPrefix = text => {
+    const raw = String(text || "").trim();
+    const cleaned = raw
+      .trim()
+      .replace(/^【\s*[^】]+\s*】\s*[-–—]?\s*/g, "")
+      .replace(/\s*٩?\([^)]*\)۶\s*$/g, "")
+      .trim();
+    return cleaned || raw;
+  };
+  const seekSec = V.seekSec;
+  function icon(name, cls="") { const s=document.createElementNS("http://www.w3.org/2000/svg","svg"); s.setAttribute("class","icon "+cls); s.setAttribute("aria-hidden","true"); const u=document.createElementNS(s.namespaceURI,"use"); u.setAttribute("href","#i-"+name); s.append(u); return s; }
+  function link(url,label,cls="") { const safe=D.externalUrl(typeof url === "object" ? url?.url : url); if (!safe) return null; const a=el("a",cls,label); a.href=safe; a.target="_blank"; a.rel="noopener noreferrer"; return a; }
+  function crop(frame, thumbnail) {
+    frame.classList.add("frame-crop");
+    frame.classList.remove("has-crop");
+    for (const p of ["--frame-width","--frame-left","--frame-top"]) frame.style.removeProperty(p);
+    const r=thumbnail?.displayCrop;
+    if (r && [r.x,r.y,r.width,r.height,r.sourceWidth,r.sourceHeight].every(Number.isFinite) && r.width>0 && r.height>0 && r.sourceWidth>0 && r.sourceHeight>0) {
+      const boxRatio = 16 / 9;
+      let nw = r.width, nh = r.height;
+      if (nw / nh > boxRatio) {
+        nh = Math.min(r.height, r.sourceHeight);
+        nw = nh * boxRatio;
+        if (nw > r.sourceWidth) { nw = r.sourceWidth; nh = nw / boxRatio; }
+      } else {
+        nw = Math.min(r.width, r.sourceWidth);
+        nh = nw / boxRatio;
+        if (nh > r.sourceHeight) { nh = r.sourceHeight; nw = nh * boxRatio; }
+      }
+      const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+      const nx = Math.max(0, Math.min(r.sourceWidth - nw, cx - nw / 2));
+      const ny = Math.max(0, Math.min(r.sourceHeight - nh, cy - nh / 2));
+      frame.classList.add("has-crop");
+      frame.style.setProperty("--frame-width", (r.sourceWidth / nw * 100) + "%");
+      frame.style.setProperty("--frame-left", (-nx / nw * 100) + "%");
+      frame.style.setProperty("--frame-top", (-ny / nh * 100) + "%");
+    }
+  }
+  function imageFrame(thumbnail, cls, alt, fallbackThumbnail = null, opts = null) {
+    const path=V.imagePath(thumbnail,mediaContext);
+    const activeThumb = path ? thumbnail : (fallbackThumbnail && V.imagePath(fallbackThumbnail, mediaContext) ? fallbackThumbnail : null);
+    const activePath = activeThumb ? V.imagePath(activeThumb, mediaContext) : null;
+    if (!activePath) return null;
+    const compactPath = V.compactThumbUrl ? V.compactThumbUrl(activePath, opts?.variant || "card") : activePath;
+    const srcset = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(activePath) : "";
+    const frame=el("span",cls), img=el("img"); crop(frame, activeThumb);
+    img.src=compactPath; img.alt=alt; img.loading="lazy"; img.decoding="async"; img.width=1280; img.height=720; img.referrerPolicy="no-referrer";
+    if (srcset) { img.srcset = srcset; img.sizes = opts?.sizes || "(max-width: 720px) 112px, 144px"; }
+    img.addEventListener("error",()=>{
+      const failed = img.getAttribute("src");
+      if (failed === compactPath && compactPath !== activePath) {
+        img.removeAttribute("srcset");
+        img.src = activePath;
+        return;
+      }
+      if (failed) mediaContext.failedImageUrls.add(failed);
+      if (compactPath !== activePath) mediaContext.failedImageUrls.add(activePath);
+      const fbPath = fallbackThumbnail ? V.imagePath(fallbackThumbnail, mediaContext) : null;
+      if (fbPath && fbPath !== failed) {
+        const fbCompact = V.compactThumbUrl ? V.compactThumbUrl(fbPath, opts?.variant || "card") : fbPath;
+        crop(frame, fallbackThumbnail);
+        img.removeAttribute("srcset");
+        img.src = fbCompact;
+        return;
+      }
+      frame.closest(".broadcast-entry")?.classList.remove("has-row-thumb");
+      frame.closest(".broadcast-row")?.classList.remove("has-thumb");
+      frame.remove();
+    });
+    frame.append(img); return frame;
+  }
+  function ytThumbFrame(ytUrl, cls, alt, chzzkThumbObj, fallbackThumbObj, width, height, onEmpty) {
+    if (!ytUrl || mediaContext.failedImageUrls.has(ytUrl)) return null;
+    const compactUrl = V.compactThumbUrl ? V.compactThumbUrl(ytUrl, "card") : ytUrl;
+    const srcset = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(ytUrl) : "";
+    const box = el("span", cls), img = el("img");
+    img.src = compactUrl; img.alt = alt || ""; img.loading = "lazy"; img.decoding = "async";
+    img.width = width || 160; img.height = height || 90; img.referrerPolicy = "no-referrer";
+    if (srcset) { img.srcset = srcset; img.sizes = "(max-width: 720px) 112px, 160px"; }
+    img.addEventListener("error", () => {
+      mediaContext.failedImageUrls.add(ytUrl);
+      const fb = imageFrame(chzzkThumbObj, cls, alt, fallbackThumbObj);
+      if (fb) {
+        for (const extra of [...box.children]) {
+          if (extra !== img) fb.append(extra);
+        }
+        box.replaceWith(fb);
+      } else {
+        box.remove();
+        onEmpty?.();
+      }
+    });
+    box.append(img);
+    return box;
+  }
+  async function loadScriptData() {
+    await new Promise((resolve, reject) => {
+      const script = el("script");
+      script.src = "data.js";
+      script.onload = resolve;
+      script.onerror = () => reject(new Error("data.js 파일을 찾을 수 없습니다. ZIP 전체를 압축 해제해 주세요."));
+      document.head.append(script);
+    });
+    return window.DAYLINE_REPORT_DATA;
+  }
+  async function load() {
+    let data = window.DAYLINE_REPORT_DATA;
+    let liveApi = false;
+    const ds = window.DaylineDataSource?.createDataSource ? window.DaylineDataSource.createDataSource() : null;
+    const isCanonicalPeriodRoute = /(?:^|\/)period\/(?:index\.html)?$/.test(location.pathname || "");
+    if (!data) {
+      if (location.protocol === "file:") {
+        data = await loadScriptData();
+      } else if (ds && ds.mode === "static-json") {
+        data = await ds.fetchPeriod({ search: location.search, isTimeline: false });
+        liveApi = true;
+      } else if (isCanonicalPeriodRoute) {
+        if (ds) {
+          try {
+            data = await ds.fetchPeriod({ search: location.search, isTimeline: false });
+            liveApi = true;
+          } catch {}
+        }
+        if (!data) {
+          const fallback = await fetch("data.json", { cache: "no-store" }).catch(() => null);
+          if (!fallback || !fallback.ok) throw new Error("방송 자료를 불러오지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.");
+          data = await fallback.json();
+        }
+      } else {
+        const response = await fetch("data.json", { cache: "no-store" }).catch(() => null);
+        if (response && response.ok) {
+          data = await response.json();
+        } else if (ds) {
+          data = await ds.fetchPeriod({ months: 12, isTimeline: false }).catch(() => null);
+          if (!data) throw new Error("방송 자료를 불러오지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.");
+          liveApi = true;
+        } else {
+          throw new Error("방송 자료를 불러오지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.");
+        }
+      }
+    }
+    const query = new URLSearchParams(location.search);
+    const hasExplicitWindow = query.has("months") || query.has("viewStart") || query.has("from") || query.has("month");
+    if(data.mode==="evidence-limited"&&!data.refresh&&query.get("dataset")==="fixture"){
+      await new Promise((resolve,reject)=>{
+        const script=el("script");
+        script.src="examples/fixture/data.js";
+        script.onload=resolve;
+        script.onerror=()=>reject(new Error("검증용 자료 파일을 찾을 수 없습니다."));
+        document.head.append(script);
+      });
+      if(window.DAYLINE_REPORT_DATA?.mode!=="fixture")throw new Error("검증용 자료 형식이 올바르지 않습니다.");
+      return {data:window.DAYLINE_REPORT_DATA, bundledFixture:true, liveApi:false};
+    }
+    if (!hasExplicitWindow && data && data.mode !== "fixture") {
+      data = { ...data, defaultMonths: 12 };
+    }
+    return {data, bundledFixture:false, liveApi};
+  }
+  function init(data, bundledFixture, liveApi = false) {
+    const errors=D.validate(data); if (errors.length) throw new Error(errors.join("\n"));
+    const model=V.normalize(data), heat=H.prepare(data), sourceMap=new Map((data.sources||[]).map(s=>[s.id,s]));
+    const stripPrefix = s => String(s || "").replace(/^【\s*[^】]+\s*】\s*[-–—]?\s*/, "").trim();
+    const isPlaceholderCopyTitle = s => /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보)$/.test(stripPrefix(s));
+    const viewerCopyCache = new Map();
+    const rawViewerCopy = b => {
+      if (b?.id && viewerCopyCache.has(b.id)) return viewerCopyCache.get(b.id);
+      const base = displayCopy.broadcastText
+        ? displayCopy.broadcastText(b, { mode: data.mode })
+        : { title: V.title(b), watchLead: b.whyWatch || b.whatHappened || "", reason: b.whatHappened || "", tag: "" };
+      let resolved = base;
+      if (base && !base.isWutheringStory) {
+        const preferredTitle = V.resolveBroadcastCardTitle
+          ? V.resolveBroadcastCardTitle(b, base)
+          : base.title;
+        const resolvedTitle = stripPrefix(preferredTitle);
+        if (resolvedTitle && resolvedTitle !== base.title) {
+          resolved = { ...base, title: resolvedTitle };
+        } else if (isPlaceholderCopyTitle(base.title)) {
+          const dTitle = stripPrefix(b?.displayTitle);
+          const vTitle = stripPrefix(b?.links?.vod?.title);
+          const chTitle = Array.isArray(b?.contentChanges) ? b.contentChanges.map(ch => stripPrefix(ch?.title)).find(t => t && !isPlaceholderCopyTitle(t)) : "";
+          const best = (dTitle && !isPlaceholderCopyTitle(dTitle) && dTitle) || (vTitle && !isPlaceholderCopyTitle(vTitle) && vTitle) || chTitle || (b?.broadcastDate ? `${b.broadcastDate.replaceAll("-", ".")} 방송` : base.title);
+          resolved = { ...base, title: best };
+        }
+      }
+      if (b?.id) viewerCopyCache.set(b.id, resolved);
+      return resolved;
+    };
+    const viewerCopy = b => V.contextualBroadcastCopy
+      ? V.contextualBroadcastCopy(b, rawViewerCopy(b), state, model.eventMap)
+      : rawViewerCopy(b);
+    let viewerSearchTextReady = false;
+    function ensureViewerSearchText() {
+      if (viewerSearchTextReady) return;
+      viewerSearchTextReady = true;
+      for (const b of model.broadcasts) {
+        const copy = rawViewerCopy(b);
+        b.viewerSearchText = [copy.title, copy.watchLead, copy.searchTerms, copy.tag, ...(b.contentSegments || []).map(s => s.title), ...V.scenes(b).flatMap(s => [s.title, s.whyWatch || s.why])].filter(Boolean).join(" ");
+      }
+    }
+    const scopedChartCache = new Map();
+    const compactNf = new Intl.NumberFormat("ko-KR", { notation: "compact", maximumFractionDigits: 1 });
+    const heatCellPool = new Map();
+    let currentDayMap = new Map(), activeHeatFocusCell = null, cachedEdits = null, cachedShorts = null;
+    const snapshotCohortSize=model.broadcasts.reduce((mx,b)=>Math.max(mx,b.responseScore?.cohortSize||0),0);
+    const snapshotScores=new Map(model.broadcasts.filter(b=>b.responseScore&&Number.isFinite(b.responseScore.value)).map(b=>[b.id,{value:b.responseScore.value,cohortSize:snapshotCohortSize,version:"response-snapshot-v1"}]));
+    const hasFullScore=()=>snapshotScores.size>0||model.scoreAudit.results.size>0;
+    const scores=snapshotScores.size>0?snapshotScores:(model.scoreAudit.results.size>0?model.scoreAudit.results:model.discovery.results);
+    const categoryCharts=new Map([["",{heat,reaction:H.reactionModel(heat,scores)}]]);
+    function chartsFor(category) {
+      if(!categoryCharts.has(category)){
+        const filtered=H.prepare({...data,broadcasts:data.broadcasts.filter(b=>V.hasCategory(b,category))});
+        categoryCharts.set(category,{heat:filtered,reaction:H.reactionModel(filtered,scores)});
+      }
+      return categoryCharts.get(category);
+    }
+    const scoreBasis="종합 점수";
+    const isUsefulProse = V.isUsableWatchProse;
+    const cleanServerText = value => String(value || "").replace(/\s*서버 운영/g, "").trim();
+    const cleanBroadcastWhy = (value, compareTitle = "") => {
+      const t = cleanServerText(value)
+        .replace(/^(?:조회\s*[\d.,]+(?:만|천)?\+?회?(?:\s*기록)?\s*[·|/-]\s*)+/g, "")
+        .replace(/\s*\(\s*조회\s*[\d.,]+(?:만|천)?\+?회?\s*\)/g, "")
+        .replace(/\s*\([^()]*\d+\s*(?:시간|분)[^()]*방송\)/g, "")
+        .replace(/(?:\s*[·|/-]\s*조회\s*[\d.,]+(?:만|천)?\+?회?)+$/g, "")
+        .replace(/[\d.,]+(?:만|천)?\s*회\s*이상\s*다시\s*본\s*/g, "")
+        .replace(/\(\s*\)/g, "")
+        .trim();
+      if (!t || /\d+\s*(?:시간|분)(?:\s*\d+\s*분)?\s*방송\.?$/.test(t)) return "";
+      if (compareTitle && stripChannelPrefix(t) === stripChannelPrefix(compareTitle)) return "";
+      return t;
+    };
+    const formatViews = n => {
+      if (!Number.isFinite(n) || n <= 0) return "";
+      if (n >= 10000) {
+        const man = Math.round(n / 1000) / 10;
+        return `조회 ${String(man).replace(/\.0$/, "")}만회`;
+      }
+      return `조회 ${nf.format(n)}회`;
+    };
+    const formatLikesMeta = (views, likes) => {
+      if (!Number.isFinite(likes) || likes <= 0) return "";
+      const lkTxt = likes >= 10000 ? `${(likes / 10000).toFixed(1).replace(/\.0$/, "")}만` : nf.format(likes);
+      const ratioPct = views >= 50000 ? (likes / views) * 100 : 0;
+      const expPct = (V.expectedEditLikeRate ? V.expectedEditLikeRate(views) : 0.0094) * 100;
+      return ratioPct >= Math.max(1.02, expPct * 1.22) ? `좋아요 ${lkTxt} (${ratioPct.toFixed(1)}%)` : `좋아요 ${lkTxt}`;
+    };
+    const pureReplayViews = b => V.broadcastPureViews ? V.broadcastPureViews(b) : 0;
+    const replayViewsBreakdown = b => V.broadcastReplayViewBreakdown
+      ? V.broadcastReplayViewBreakdown(b)
+      : { chzzkViews: null, ytReplayViews: null, hasBoth: false, effectiveViews: pureReplayViews(b), combinedRawViews: pureReplayViews(b) };
+    const replayViewsTooltip = b => {
+      const bd = replayViewsBreakdown(b);
+      if (bd.hasBoth) {
+        return `치지직 다시보기 ${nf.format(bd.chzzkViews)}회 + YouTube 다시보기 ${nf.format(bd.ytReplayViews)}회`;
+      }
+      if (bd.ytReplayViews != null && bd.ytReplayViews > 0 && !bd.chzzkViews) {
+        return "YouTube 다시보기 조회수";
+      }
+      return "";
+    };
+    const maxBroadcastViews = b => {
+      const pure = pureReplayViews(b);
+      if (pure > 0) return pure;
+      const vals = [
+        b?.metrics?.editViews?.value,
+        ...(b?.links?.edits || []).filter(e => e.attribution === "single-broadcast-verified").map(e => e.metrics?.views?.value)
+      ].filter(v => Number.isFinite(v) && v >= 0);
+      return vals.length ? Math.max(...vals) : 0;
+    };
+    const makeMetaChip = (label, cls = "", href = null, ariaLabel = "", titleAttr = "") => {
+      if (!label) return null;
+      if (href) {
+        const a = link(href, label, `meta-chip ${cls}`.trim());
+        if (a && ariaLabel) a.setAttribute("aria-label", ariaLabel);
+        if (a && titleAttr) a.title = titleAttr;
+        return a;
+      }
+      const span = el("span", `meta-chip ${cls}`.trim(), label);
+      if (titleAttr) span.title = titleAttr;
+      return span;
+    };
+    const formatPeakChip = peak => {
+      if (!Number.isFinite(peak) || peak < 3000) return "";
+      if (peak >= 10000) return `최고 동접 ${String(Math.round(peak / 1000) / 10).replace(/\.0$/, "")}만명`;
+      return `최고 동접 ${nf.format(peak)}명`;
+    };
+    const buildMetricChips = ({ views = 0, viewsTitle = "", peak = 0, likes = 0, editsCount = 0, hasLoki = false } = {}) => {
+      const chips = [];
+      const viewsTxt = formatViews(views);
+      if (viewsTxt) chips.push(makeMetaChip(viewsTxt, views >= 300000 ? "is-views is-views-high" : "is-views", null, "", viewsTitle));
+      const peakTxt = formatPeakChip(peak);
+      if (peakTxt) chips.push(makeMetaChip(peakTxt, "is-peak"));
+      if (Number.isFinite(likes) && likes > 0) {
+        const likesTxt = formatLikesMeta(views, likes);
+        const ratioPct = views >= 50000 ? (likes / views) * 100 : 0;
+        const expPct = (V.expectedEditLikeRate ? V.expectedEditLikeRate(views) : 0.0094) * 100;
+        const highRatio = ratioPct >= Math.max(1.02, expPct * 1.22);
+        if (likesTxt) chips.push(makeMetaChip(likesTxt, highRatio ? "is-like is-conviction" : "is-like"));
+      }
+      if (editsCount > 0) chips.push(makeMetaChip(`편집 ${editsCount}편`, "is-edits"));
+      if (hasLoki) chips.push(makeMetaChip("AI 요약", "is-loki"));
+      return chips.filter(Boolean);
+    };
+    const extractSegmentFlow = b => {
+      const raw = Array.isArray(b?.contentChanges) ? b.contentChanges : [];
+      const out = [];
+      for (const ch of raw) {
+        const rawTitle = stripChannelPrefix(ch?.title || "");
+        if (!rawTitle || isPlaceholderCopyTitle(rawTitle)) continue;
+        const seenFlowTitles = out._seenTitles || (out._seenTitles = new Set());
+        if (seenFlowTitles.has(rawTitle)) continue;
+        seenFlowTitles.add(rawTitle);
+        const ts = typeof ch?.startOffsetSec === "number" ? compactSeconds(ch.startOffsetSec) : "";
+        out.push({ title: rawTitle, label: ts ? `${ts} ${rawTitle}` : rawTitle });
+        if (out.length >= 6) break;
+      }
+      return out;
+    };
+    const editHookText = (e, primaryBroadcast = null) => {
+      const curated = displayCopy.editText ? displayCopy.editText(e)?.hook : "";
+      if (curated) return cleanBroadcastWhy(curated, stripChannelPrefix(e?.title));
+      const cleanHint = isUsefulProse(e?.topicHint)
+        ? cleanBroadcastWhy(e.topicHint, stripChannelPrefix(e?.title))
+        : "";
+      if (cleanHint && !/시간\s*(?:\d+\s*분\s*)?방송/.test(cleanHint)) return cleanHint;
+      if (/하이라이트|핫클립/.test(e?.title || "")) {
+        const count = e?.relatedBroadcasts?.length || 0;
+        if (count > 1) return `연결된 원방송 ${count}회차 주요 장면 모음`;
+        if (primaryBroadcast) return `원방송 · ${dateLabel(primaryBroadcast.time)} ${stripChannelPrefix(viewerCopy(primaryBroadcast).title)}`;
+        return "주간·월간 방송 핫클립 모음";
+      }
+      if (primaryBroadcast) {
+        return `원방송 · ${dateLabel(primaryBroadcast.time)} ${stripChannelPrefix(viewerCopy(primaryBroadcast).title)}`;
+      }
+      return "";
+    };
+    const scoreOfBroadcast=b=>{const val=scores.get(b.id)?.value;if(Number.isFinite(val))return Math.round(val);if(b.hasUnifiedSignal&&Number.isFinite(b.unifiedRecommendationScore))return Math.round(b.unifiedRecommendationScore);return b.hasReactionSignal&&Number.isFinite(b.recommendationScore)?Math.round(b.recommendationScore):null;};
+    const archiveByDate=new Map();
+    for(const record of data.cvaArchiveDateRecords||[]){
+      if(!archiveByDate.has(record.date))archiveByDate.set(record.date,[]);
+      archiveByDate.get(record.date).push(record);
+    }
+    let searchHistoryOpen=false, unifiedReplayOnly=false, unifiedVisibleLimit=64, lastUnifiedShown=0, focusedEditVideoId="", focusedStandaloneEdit=null, lastRelaxedFilter=null, serverPillsExpanded=false, collabPillsExpanded=false, gamePillsExpanded=false;
+    let state=V.stateFromQuery(data,location.search), win, rows=[], mapWidth=0, returnControl=null, returnContext=null, groupReturn=null, dialogReturn=null, lastUnifiedItems=[];
+    const preferredBroadcastMedia=(b,explicitScene=false)=>(!b||explicitScene||!V.preferredBroadcastMedia)?null:V.preferredBroadcastMedia(b,{...mediaContext,activeCategory:state?.category||""});
+    const preferredBroadcastThumbUrl=(b,explicitScene=false)=>preferredBroadcastMedia(b,explicitScene)?.thumbUrl||null;
+    let mapKeyKind=state.videoKind==="youtube_edit"?"youtube":(state.videoKind==="youtube_short"?"shorts":"all");
+    let quickKindMode=state.videoKind==="youtube_edit"?"youtube":(state.videoKind==="youtube_short"?"shorts":"all");
+    function applyVideoVersionMode(mode, shouldUpdate = true) {
+      const nextMode = (mode === "youtube" || mode === "replay" || mode === "shorts") ? mode : "all";
+      state.videoKind = nextMode === "youtube" ? "youtube_edit" : (nextMode === "shorts" ? "youtube_short" : "");
+      unifiedReplayOnly = nextMode === "replay";
+      mapKeyKind = nextMode;
+      quickKindMode = nextMode;
+      unifiedVisibleLimit = 64;
+      state.explicitSelected = false;
+      state.focusedVideo = "";
+      focusedStandaloneEdit = null;
+      if (shouldUpdate) update(true);
+    }
+    function ensureVersionModeFitsScope(candidateState) {
+      if (candidateState.videoKind !== "youtube_edit" && candidateState.videoKind !== "youtube_short" && !unifiedReplayOnly) return candidateState;
+      const nextWin = V.windowFor(model, candidateState);
+      const nextRows = V.visible(nextWin.candidates, candidateState, data, model.eventMap);
+      const nextRowIds = new Set(nextRows.map(b => b.id));
+      const isShortMode = candidateState.videoKind === "youtube_short";
+      const editRes = V.filterScopedEdits(
+        isShortMode ? collectedShorts() : collectedEdits(),
+        model,
+        candidateState,
+        nextWin,
+        { unifiedReplayOnly: false, activeRowIds: nextRowIds, ...(isShortMode ? { targetVideoKind: "youtube_short", isShortCohort: true } : {}) }
+      );
+      const nextEdits = V.useAllEditsInScope(candidateState) ? editRes.scopedAll : (editRes.scopedKeys || editRes.scopedAll);
+      if ((!V.hasCustomEditWeight(candidateState) && (candidateState.videoKind === "youtube_edit" || isShortMode) && nextEdits.length === 0 && nextRows.length > 0)
+        || (unifiedReplayOnly && nextRows.length === 0 && nextEdits.length > 0)) {
+        unifiedReplayOnly = false;
+        mapKeyKind = "all";
+        quickKindMode = "all";
+        return { ...candidateState, videoKind: "" };
+      }
+      return candidateState;
+    }
+    let explicitSceneSelected = Boolean(state.scene && new URLSearchParams(location.search).has("scene"));
+    const ACTIVITY_KIND_LABELS={server:"서버",tournament:"대회",collab:"합방",event:"활동"};
+    const openCombos=[];
+    const closeAllCombos=(except=null)=>{ for(const close of openCombos)close(except); };
+    function setupCombo({boxId,triggerId,clearId,popoverId,searchId,listId,tabsId,emptyLabel,getItems,onSelect}){
+      const box=$(boxId),trigger=$(triggerId),clearBtn=$(clearId),popover=$(popoverId),searchInput=$(searchId),listbox=$(listId),tabsEl=tabsId?$(tabsId):null;
+      let activeKind="",activeIdx=-1,visibleEntries=[],currentVal="",suppressTriggerClickUntil=0,cachedItems=null;
+      const kindBtns=[];
+      if(tabsEl){
+        for(const [k,label]of [["","전체"],["server","서버"],["tournament","대회"],["collab","합방"]]){
+          const b=button("filter-combo-tab",label,()=>{activeKind=k;for(const x of kindBtns)x.setAttribute("aria-pressed",String(x===b));render();searchInput.focus();});
+          b.setAttribute("aria-pressed",String(k===""));kindBtns.push(b);tabsEl.append(b);
+        }
+      }
+      function choose(val,viaKey=false){if(viaKey)suppressTriggerClickUntil=performance.now()+250;setOpen(false);onSelect(val);if(viaKey)requestAnimationFrame(()=>trigger.focus({preventScroll:true}));}
+      function render(){
+        listbox.replaceChildren();activeIdx=-1;visibleEntries=[];
+        const q=searchInput.value.trim().toLowerCase();
+        if(!q){
+          const allLi=el("li","filter-combo-opt");allLi.setAttribute("role","option");allLi.setAttribute("aria-selected",String(!currentVal));
+          allLi.append(el("span","filter-combo-opt-label",emptyLabel));
+          allLi.addEventListener("click",()=>choose("",false));
+          listbox.append(allLi);visibleEntries.push({node:allLi,choose:(viaKey=false)=>choose("",viaKey)});
+        }
+        const items=(cachedItems||getItems()).filter(item=>{
+          if(activeKind&&item.kind!==activeKind)return false;
+          if(!q)return true;
+          return `${item.label} ${item.value} ${item.keywords||""} ${item.meta||""}`.toLowerCase().includes(q);
+        });
+        for(const item of items){
+          const li=el("li","filter-combo-opt");li.setAttribute("role","option");li.setAttribute("aria-selected",String(currentVal===item.value));
+          li.append(el("span","filter-combo-opt-label",item.label));
+          if(item.meta)li.append(el("span","filter-combo-opt-meta",item.meta));
+          li.addEventListener("click",()=>choose(item.value,false));
+          listbox.append(li);visibleEntries.push({node:li,choose:(viaKey=false)=>choose(item.value,viaKey)});
+        }
+        if(!visibleEntries.length)listbox.append(el("li","filter-combo-empty","일치하는 항목이 없습니다."));
+      }
+      function setOpen(next){
+        if(next)closeAllCombos(box);
+        popover.hidden=!next;trigger.setAttribute("aria-expanded",String(next));
+        if(next){cachedItems=getItems();searchInput.value="";render();searchInput.focus({preventScroll:true});}
+      }
+      openCombos.push(except=>{if(except!==box&&!popover.hidden)setOpen(false);});
+      trigger.addEventListener("click",e=>{e.stopPropagation();if(performance.now()<suppressTriggerClickUntil)return;setOpen(popover.hidden);});
+      clearBtn.addEventListener("click",e=>{e.stopPropagation();choose("",false);});
+      searchInput.addEventListener("input",render);
+      searchInput.addEventListener("keydown",e=>{
+        if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setOpen(false);trigger.focus();return;}
+        if(e.key==="ArrowDown"){e.preventDefault();if(visibleEntries.length){activeIdx=(activeIdx+1)%visibleEntries.length;visibleEntries.forEach((x,i)=>x.node.classList.toggle("is-active",i===activeIdx));visibleEntries[activeIdx].node.scrollIntoView({block:"nearest"});}return;}
+        if(e.key==="ArrowUp"){e.preventDefault();if(visibleEntries.length){activeIdx=(activeIdx-1+visibleEntries.length)%visibleEntries.length;visibleEntries.forEach((x,i)=>x.node.classList.toggle("is-active",i===activeIdx));visibleEntries[activeIdx].node.scrollIntoView({block:"nearest"});}return;}
+        if(e.key==="Enter"){e.preventDefault();e.stopPropagation();if(activeIdx>=0&&visibleEntries[activeIdx])visibleEntries[activeIdx].choose(true);else if(visibleEntries.length)visibleEntries[0].choose(true);}
+      });
+      return {
+        sync(val,display){
+          currentVal=val||"";
+          trigger.textContent=currentVal?(display||currentVal):emptyLabel;
+          trigger.classList.toggle("has-value",Boolean(currentVal));
+          clearBtn.hidden=!currentVal;
+        },
+        contains:target=>box?.contains(target),
+        close:()=>setOpen(false)
+      };
+    }
+    const displayCategoryName = cat => cat === "더 게임 오브 라이프 포 닌텐도 스위치" ? "인생게임" : V.categoryLabel(cat);
+    const categoryCombo=setupCombo({
+      boxId:"category-combobox",triggerId:"category-filter",clearId:"category-clear",popoverId:"category-popover",searchId:"category-search",listId:"category-options",
+      emptyLabel:"모든 게임·카테고리",
+      getItems:()=>{
+        const allEdits = collectedActiveVideos();
+        const curWin = win || V.windowFor(model, state);
+        const facets = V.categoryFacetCounts(data, model, allEdits, curWin, state, { unifiedReplayOnly });
+        const rankedCats = V.rankCategoriesByPopularity(model.categories, model, allEdits, facets);
+        return rankedCats.map(({ cat })=>{
+          const aliases=V.categoryNames?.get(cat)||[];
+          const fc=facets.get(cat)||{windowCount:model.categoryCounts?.[cat]||0,annualCount:model.categoryCounts?.[cat]||0,isPartial:false};
+          const meta=fc.isPartial ? `현재 ${fc.windowCount}편 · 1년 ${fc.annualCount}편` : (fc.annualCount ? `${fc.annualCount}편` : "0편");
+          return {value:cat,label:displayCategoryName(cat),keywords:[cat,displayCategoryName(cat),...aliases].join(" "),meta};
+        });
+      },
+      onSelect:val=>{
+        lastRelaxedFilter=null;cancelGestures();state={...state,category:val,explicitSelected:false,focusedVideo:""};explicitSceneSelected=false;state=ensureVersionModeFitsScope(state);update(true);
+        announce((state.category?displayCategoryName(state.category):"모든 게임·카테고리")+" · "+rows.length+"편");
+      }
+    });
+    const eventCombo=setupCombo({
+      boxId:"event-combobox",triggerId:"event-filter",clearId:"event-clear",popoverId:"event-popover",searchId:"event-search",listId:"event-options",tabsId:"event-kind-tabs",
+      emptyLabel:"모든 활동",
+      getItems:()=>V.rankActivitiesByPopularity(model.events, model, collectedActiveVideos())
+        .filter(({ ev: e }) => !e.isSuppressedMicroCollab || state.event === e.id)
+        .map(({ ev: e, totalCount })=>{
+        const kindCode=e.activityType||"event";
+        const kindLabel=ACTIVITY_KIND_LABELS[kindCode]||e.kind||"활동";
+        return {value:e.id,label:cleanServerText(e.title.split(" · ")[0]),kind:kindCode,keywords:`${cleanServerText(e.title)} ${kindLabel} ${(e.aliases||[]).map(cleanServerText).join(" ")}`,meta:[kindLabel,totalCount?`${totalCount}편`:""].filter(Boolean).join(" · ")};
+      }),
+      onSelect:val=>{
+        lastRelaxedFilter=null;
+        if(state.event===val)state.event="";
+        setEvent(val);
+      }
+    });
+    document.addEventListener("click",e=>{if(!categoryCombo.contains(e.target))categoryCombo.close();if(!eventCombo.contains(e.target))eventCombo.close();});
+    let mapButtons=[], heatButtons=new Map(), heatFocus="", response=null, resizeHandle, zoomFrame, queuedZoom;
+    let gestureTimer, gestureOpen=false, drag=null, overviewDrag=null, suppressClickUntil=0;
+    const pointers=new Map();
+    const scroller=$("map-scroller"), panel=$("selection-panel"), dialog=$("info-dialog");
+    const reduced=()=>window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const relationSelector="[data-relation-source]";
+    let relationHover=null,relationInput="pointer",relationPointer=null,hadActiveRelation=false;
+    const splitIds=value=>(value||"").split("|").filter(Boolean);
+    function relationData(node,broadcastIds=[],eventIds=[],source=false,sceneIds=[]) {
+      node.dataset.relationBroadcastIds=broadcastIds.join("|");node.dataset.relationEventIds=eventIds.join("|");node.dataset.relationSceneIds=sceneIds.join("|");
+      if(source)node.dataset.relationSource="true";
+      return node;
+    }
+    function paintRelations() {
+      if(relationHover&&(!relationHover.isConnected||!relationHover.getClientRects().length))relationHover=null;
+      const focused=document.activeElement,keyboard=focused?.matches?.(":focus-visible")?focused.closest(relationSelector):null;
+      const source=relationInput==="keyboard"?keyboard:relationHover;
+      const has=!!source;
+      if(!has&&!hadActiveRelation)return;
+      hadActiveRelation=has;
+      const relation=has?V.relationFor(model.catalog,{broadcastIds:splitIds(source?.dataset.relationBroadcastIds),eventIds:splitIds(source?.dataset.relationEventIds)}):{broadcastIds:[],eventIds:[],activitySource:false};
+      const ids=new Set(relation.broadcastIds),events=new Set(relation.eventIds),scenes=new Set(splitIds(source?.dataset.relationSceneIds));
+      for(const node of document.querySelectorAll("[data-relation-broadcast-ids],[data-relation-event-ids]")){
+        const ownIds=splitIds(node.dataset.relationBroadcastIds),ownEvents=splitIds(node.dataset.relationEventIds);
+        const eventMatch=ownEvents.some(id=>events.has(id)),ownScenes=splitIds(node.dataset.relationSceneIds),sceneMatch=!scenes.size||!ownScenes.length||ownScenes.some(id=>scenes.has(id));
+        const mark=node.matches(".activity-circle,.activity-range");
+        const related=has&&sceneMatch&&(mark&&relation.activitySource?eventMatch:ownIds.some(id=>ids.has(id))||eventMatch&&node.classList.contains("activity-anchor"));
+        node.classList.toggle("is-related",related);node.classList.toggle("is-relation-source",node===source);
+        if(node.matches(".atlas-point,.atlas-bubble"))node.classList.toggle("is-peek",node===source);
+      }
+      if($("map-canvas"))$("map-canvas").classList.toggle("has-relation",has);
+    }
+    function relationNode(target){return target instanceof Element?target.closest(relationSelector):null;}
+    document.addEventListener("pointerover",e=>{if(e.pointerType==="touch")return;const next=relationNode(e.target);if(next===relationHover)return;relationHover=next;paintRelations();});
+    document.addEventListener("pointerout",e=>{if(e.pointerType==="touch")return;const next=relationNode(e.relatedTarget);if(next===relationHover)return;relationHover=next;paintRelations();});
+    document.addEventListener("pointermove",e=>{if(e.pointerType==="touch")return;const moved=!relationPointer||Math.abs(e.clientX-relationPointer.x)+Math.abs(e.clientY-relationPointer.y)>1;relationPointer={x:e.clientX,y:e.clientY};if(moved&&relationInput!=="pointer"){relationInput="pointer";relationHover=relationNode(e.target);paintRelations();}});
+    document.addEventListener("keydown",e=>{if(!["Shift","Control","Alt","Meta"].includes(e.key)){relationInput="keyboard";paintRelations();}});
+    document.addEventListener("focusin",()=>{if(document.activeElement?.matches?.(":focus-visible"))relationInput="keyboard";paintRelations();});
+    document.addEventListener("focusout",()=>queueMicrotask(paintRelations));
+    window.addEventListener("blur",()=>{relationHover=null;relationInput="pointer";paintRelations();});
+    function announce(text) { $("announcer").textContent=text; }
+    function save(mode="replace") {
+      try { const u=new URL(location.href); const qs=V.queryFromState(state); u.search=qs.toString(); history[mode==="push"?"pushState":"replaceState"]({dayline:true},"",u); } catch { /* file: history support differs; controls still work */ }
+    }
+    function publicSource(source) {
+      const safe=D.externalUrl(source?.url);if(!safe)return null;
+      const url=new URL(safe);
+      // API payloads and machine receipts remain in the evidence files, not the reading flow.
+      if(/(^|\/)api(\/|$)/.test(url.pathname)||url.hostname.startsWith("api."))return null;
+      let title=source.title;
+      if(url.hostname==="chzzk.naver.com"&&url.pathname.startsWith("/video/"))title="치지직 다시보기";
+      else if(url.hostname==="ttaem.com"&&/^\/vods\/[^/]+\/report/.test(url.pathname))title="방송 내용과 장면";
+      else if(url.hostname==="chhez.org")title="방송 제목·시청자 기록 · chhez.org";
+      if(!title||/^(?:source|observation|snapshot|receipt)[:_-]/i.test(title))return null;
+      return {url:safe,title};
+    }
+    function sourceLinks(ids, target) {
+      const list=el("ul","source-list"),seen=new Set([...target.querySelectorAll("a[href]")].map(a=>a.href));
+      for(const id of [...new Set(ids||[])]){const s=publicSource(sourceMap.get(id));if(!s||seen.has(s.url))continue;seen.add(s.url);const li=el("li"),a=link(s.url,s.title);if(a){li.append(a);list.append(li);}}
+      if(list.children.length)target.append(list);
+    }
+    function openDialog(title, content, trigger) { dialog.classList.toggle("discovery-dialog",content.classList.contains("discovery-chooser")); if(!dialog.open)dialogReturn=focusKey(trigger||document.activeElement); $("dialog-title").textContent=title; $("dialog-body").replaceChildren(content); if (typeof dialog.showModal === "function") {if(!dialog.open)dialog.showModal();} else { dialog.setAttribute("open",""); dialog.setAttribute("role","dialog"); dialog.setAttribute("aria-modal","true"); $("report").inert=true; } dialog.scrollTop=0;$("dialog-body").scrollTop=0;$("dialog-close").focus({preventScroll:true}); }
+    function closeDialog() { if(typeof dialog.close === "function") dialog.close(); else {dialog.removeAttribute("open"); $("report").inert=false;} }
+    function restoreDialog() { $("report").inert=false; focusTarget(dialogReturn)?.focus({preventScroll:true}); }
+    dialog.addEventListener("close",restoreDialog);
+    $("dialog-close").addEventListener("click",()=>{ closeDialog(); if(typeof dialog.close!=="function")restoreDialog(); });
+    dialog.addEventListener("click",e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect(); if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDialog();}});
+    dialog.addEventListener("keydown",e=>{
+      if(e.key==="Escape" && typeof dialog.showModal!=="function"){e.preventDefault();closeDialog();restoreDialog();}
+      if(e.key!=="Tab")return; const f=[...dialog.querySelectorAll('button,a[href],input,select,summary,[tabindex="0"]')].filter(n=>!n.disabled&&!n.hidden&&n.getClientRects().length>0);
+      const first=f[0],last=f.at(-1); if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
+    });
+    function metricLabel(key) {
+      return {peakViewers:"기록된 최고 동시 시청자",averageViewers:"기록된 평균 동시 시청자",vodViews:"치지직 다시보기 조회",vodLikes:"치지직 다시보기 좋아요",editViews:"관련 편집 영상 조회",editLikes:"관련 편집 영상 좋아요",chatPeak:"채팅이 가장 몰린 구간",chatTotal:"기록된 채팅 수"}[key]||"시청 반응";
+    }
+    function metricProvider(m) {
+      const name=String(m.provider||m.source||m.platform||"");
+      if(/chhez/i.test(name))return "chhez.org";
+      if(/inbangmo|인방모/i.test(name))return "인방모";
+      if(/youtube/i.test(name))return "YouTube";
+      if(/chzzk|치지직/i.test(name))return "치지직";
+      return "방송 기록";
+    }
+    function metricNote(m) {return `${metricProvider(m)} · ${observed(m.observedAt)} 확인`;}
+    function videoEvidence(video, text) {
+      const detail=el("details","viewer-detail");detail.append(el("summary","",text));
+      for(const [name,label,unit] of [["views","조회","회"],["likes","좋아요","개"]]){
+        const m=video.metrics?.[name];if(!Number.isFinite(m?.value))continue;
+        detail.append(el("p","",label+" "+nf.format(m.value)+unit),el("p","small-note",m.observedAt?observed(m.observedAt)+" 확인":m.observedDate?m.observedDate+" 확인":"확인 시각이 남아 있지 않습니다."));
+      }
+      if(video.matchStatus==="date_only")detail.append(el("p","small-note","같은 날 방송 기록과 연결된 영상입니다. 정확한 시작 초 동기화는 확인 중입니다."));
+      else if(video.matchStatus==="multi_broadcast")detail.append(el("p","small-note","여러 방송이 포함된 영상으로 단일 방송 점수에는 합산하지 않습니다."));
+      else if(video.matchStatus!=="verified"&&video.matchStatus!=="verified_broadcast")detail.append(el("p","small-note","어느 원방송에서 나온 영상인지는 아직 확인 중입니다."));
+      else if(video.verificationScope==="published-relation")detail.append(el("p","small-note","이 방송과 구간·관계가 연결된 편집 영상입니다. 영상 전체가 이 방송 하나로 만들어졌는지는 구간별로 확인합니다."));
+      detail.append(el("p","small-note","조회수와 좋아요는 이 YouTube 영상 전체에 쌓인 수치입니다."));
+      const a=link(video,"YouTube에서 보기");if(a)detail.append(a);return detail;
+    }
+    function metricDetails(b, parent) {
+      const list=el("div","all-metrics");
+      for(const [key,,unit] of V.metricTypes){
+        const m=V.metricForDisplay(b,key);if(!V.knownMetric(key,m))continue;
+        const row=el("div"),label=el("span","",metricLabel(key)),value=el("strong","",nf.format(m.value)+" "+unit);
+        row.append(label,value);list.append(row);
+        const note=el("p","small-note",metricNote(m));list.append(note);
+        if(key==="peakViewers"||key==="averageViewers")list.append(el("p","small-note","기록이 남은 구간의 수치로, 방송 전체를 빠짐없이 측정한 값은 아닐 수 있습니다."));
+        if(key==="chatPeak")list.append(el("p","small-note",`${m.windowSeconds%60===0?m.windowSeconds/60+"분":m.windowSeconds+"초"} 동안의 채팅 수입니다. `+(Number.isFinite(m.offsetSeconds)?"방송 시작 후 "+D.seconds(m.offsetSeconds)+" 구간입니다.":"해당 구간의 정확한 시작과 끝은 확인되지 않았습니다.")));
+      }
+      if(list.children.length)parent.append(list);else parent.append(el("p","small-note","이 방송의 시청자·조회 수치는 아직 확인하지 못했습니다."));
+    }
+    function curationSourceLabel(src) {
+      if (src === "llm_blind") return "장면·서사 LLM 발굴 (정량 순위 밖 추가 발견)";
+      if (src === "hybrid") return "정량 반응 + 장면·서사 LLM 공동 선정";
+      if (src === "manager") return "핵심 활동·관리자 선정";
+      return "정량 반응 지표 기반 선정";
+    }
+    function showEvidence() {
+      const b=model.broadcastMap.get(state.selected);if(!b)return;
+      const copy=viewerCopy(b),body=el("div","viewer-reason");
+      body.append(el("h3","",copy.title),el("p","viewer-summary",copy.reason||copy.watchLead));
+      if (b.isKey) body.append(el("p","small-note","선정 경로 · "+curationSourceLabel(b.curationSource)));
+      const sources=el("section","viewer-facts");sources.append(el("h3","","직접 확인하기"));
+      if(b.links?.vod?.matchStatus==="verified"){const a=link(b.links.vod,"치지직 다시보기");if(a)sources.append(a);}sourceLinks(b.sourceIds,sources);
+      if(sources.querySelector("a"))body.append(sources);
+      const facts=el("details","viewer-detail");facts.append(el("summary","","방송 정보와 시청 반응"),el("p","","방송 시작 · "+observed(b.startedAt)),el("p","small-note","방송 원제 · "+b.title));
+      if(Number.isFinite(b.durationSeconds)&&b.durationSeconds>0)facts.append(el("p","small-note","전체 길이 · "+D.seconds(b.durationSeconds)));
+      metricDetails(b,facts);
+      if(b.responseScore){
+        const momentNote = Number(b.responseScore.tier1MomentScore) > 0 ? ` · 장면/서사 단서 ${nf.format(b.responseScore.tier1MomentScore)}점` : "";
+        facts.append(el("p","small-note",`반응 점수 ${nf.format(b.responseScore.value)}점${momentNote} · 비교 가능 ${b.responseScore.cohortSize}편 코호트(${b.responseScore.comparisonGroup||"기본 코호트"}) 기준입니다.`));
+      }
+      else if(b.discoveryScore){const d=b.discoveryScore;facts.append(el("p","small-note",`동접·다시보기 비교 ${nf.format(d.value)}점 · ${d.cohortSize}편 안에서 비교한 값입니다. 전체 지표를 합친 점수는 아닙니다.`),el("p","small-note",`공개 후 ${d.ageDays[0]}일 이상 ${d.ageDays[1]}일 미만에 확인한 누적 조회를 사용했습니다. 모든 방송을 공개 후 정확히 같은 날 측정한 것은 아닙니다.`));}
+      body.append(facts);
+      const videos=[];
+      for(const [key,label] of [["youtubeReplays","YouTube 전체 다시보기"],["edits","YouTube 편집 영상"]])for(const video of b.links?.[key]||[])if(video.matchStatus!=="held")videos.push(videoEvidence(video,label+" · "+video.title));
+      if(videos.length){body.append(el("h3","","함께 볼 영상"),...videos);}
+      openDialog(b.isKey?"이 방송을 고른 이유":"방송 내용과 출처",body,$("selection-evidence"));
+    }
+    function resolveSelectionThumb(b, scene, targetInfo = null) {
+      if (!b) return null;
+      const info = targetInfo || V.resolveTargetVideo(b, state);
+      const activeYtTarget = (info.kind === "youtube_full_replay" || info.kind === "youtube_edit") ? info.primary : null;
+      const prefMedia = preferredBroadcastMedia(b, Boolean(scene && explicitSceneSelected));
+      const rawTargetYt = V.youtubeThumbUrl(activeYtTarget);
+      const validTargetYt = rawTargetYt && !mediaContext.failedImageUrls.has(rawTargetYt) ? rawTargetYt : null;
+      const ytUrl = validTargetYt || prefMedia?.thumbUrl || null;
+      const ytSourceKind = validTargetYt ? info.kind : (prefMedia?.sourceKind || null);
+      const ytVideo = validTargetYt ? activeYtTarget : (prefMedia?.video || null);
+      const t = displayThumbnail(b, scene) || (scene ? displayThumbnail(b, null) : null) || b.thumbnail || b.vodThumbnail;
+      return {
+        activeYtTarget,
+        ytUrl,
+        ytSourceKind,
+        ytVideo,
+        chzzkThumb: t,
+        path: ytUrl || V.imagePath(t, mediaContext)
+      };
+    }
+    function showImageEvidence() {
+      if (focusedStandaloneEdit) {
+        const ytThumb = V.youtubeThumbUrl(focusedStandaloneEdit);
+        if (!ytThumb) return;
+        const body = el("div", "viewer-reason");
+        body.append(el("p", "viewer-summary", "이 YouTube 편집 영상의 공개 대표 미리보기 이미지입니다."));
+        const actions = el("div", "info-actions");
+        const watchLink = link(focusedStandaloneEdit.url, "YouTube에서 보기");
+        const imgLink = link(ytThumb, "이미지 출처");
+        if (watchLink) actions.append(watchLink);
+        if (imgLink) actions.append(imgLink);
+        body.append(actions);
+        openDialog("YouTube 썸네일 출처", body, $("image-info"));
+        return;
+      }
+      const b=model.broadcastMap.get(state.selected),scene=V.scenes(b).find(s=>s.id===state.scene);
+      const mediaInfo=resolveSelectionThumb(b,scene);
+      if(mediaInfo?.ytUrl){
+        const body=el("div","viewer-reason");
+        const desc=mediaInfo.ytSourceKind==="youtube_edit"
+          ? "이 방송과 연결된 단일 방송 YouTube 편집 영상의 공개 대표 미리보기 이미지입니다."
+          : "이 방송과 연결된 YouTube 풀 다시보기의 공개 대표 미리보기 이미지입니다.";
+        body.append(el("p","viewer-summary",desc));
+        const actions=el("div","info-actions");
+        const srcWatch=link(mediaInfo.ytVideo?.url||scene?.url||b?.links?.vod,"원본 영상에서 보기");
+        const imageSource=link(mediaInfo.ytUrl,"이미지 출처");
+        if(srcWatch)actions.append(srcWatch);if(imageSource)actions.append(imageSource);body.append(actions);
+        openDialog("YouTube 썸네일 출처",body,$("image-info"));
+        return;
+      }
+      const t=mediaInfo?.chzzkThumb||b?.thumbnail;if(!t)return;
+      const body=el("div","viewer-reason"),thumbTs=t.timestampSeconds??t.offsetSeconds;
+      body.append(el("p","viewer-summary",t.imageType==="synthetic-test-pattern"?"화면 확인용 예시 이미지입니다. 실제 방송 장면이 아닙니다.":(Number.isFinite(thumbTs)?`${data.channel?.name||"방송"}의 원본 영상에서 ${D.seconds(thumbTs)}에 보이는 장면입니다.`:"이 방송의 공개 다시보기(또는 연결 영상) 대표 미리보기 이미지입니다.")));
+      if(scene&&Number.isFinite(thumbTs)&&scene.offsetSeconds!==thumbTs)body.append(el("p","small-note","장면 보기 링크는 "+D.seconds(scene.offsetSeconds)+"부터 연결합니다. 이미지가 찍힌 시각과는 다릅니다."));
+      const actions=el("div","info-actions"),original=link(scene?.url||b.links?.vod,"원본 방송에서 보기"),imageSource=link(t.sourceUrl,"이미지 출처");
+      if(original)actions.append(original);if(imageSource)actions.append(imageSource);body.append(actions);
+      openDialog("이미지 출처",body,$("image-info"));
+    }
+
+    function dateSettings() {
+      const body=el("form"),label=el("label","","이 날짜까지 보기 · 한국 시간"),input=el("input");input.id="end-date";input.type="date";input.required=true;input.value=win.period.endDate;input.max=data.defaultEndDate;input.min=win.domain.startDate;label.htmlFor=input.id;
+      body.append(label,input,el("p","small-note","자료 기준일은 "+data.defaultEndDate+"입니다. 현재 확대 정도를 유지하며 이동합니다."));
+      const submit=el("button","primary-button","이 날짜로 이동");submit.type="submit";body.append(submit);
+      body.addEventListener("submit",e=>{e.preventDefault();const end=D.day(input.value)+D.DAY;if(!Number.isFinite(end)||end>win.domain.endExclusive||end<=win.domain.start)return;cancelGestures();state=V.panViewport(data,state,end-state.viewEnd);closeDialog();update(true);});
+      openDialog("날짜로 이동",body,$("date-button"));
+    }
+    function selectionMethod(event) {
+      const s=data.selectionSummary;
+      const body=el("div","viewer-reason");body.append(el("p","viewer-summary","방송의 내용과 활동에서 맡은 역할, 실제 시청 반응(동접·다시보기·편집본)과 장면을 함께 살펴 골랐습니다."));
+      if(s){
+        const llmCount=(s.curationSourceCounts?.llm_blind||0)+(s.curationSourceCounts?.hybrid||0);
+        body.append(el("p","",`핵심 ${nf.format(s.keyBroadcastCount)}편 구성: 정량 반응 상위 ${nf.format(s.curationSourceCounts?.quantitative||0)}편 + 블라인드 LLM 장면·서사 발굴 ${nf.format(llmCount)}편(이 중 ${nf.format(s.curationSourceCounts?.llm_blind||0)}편은 정량 순위 밖에서 추가 발굴)`));
+        body.append(el("p","small-note",`실측 반영 코호트: 치지직 동접 ${nf.format(s.peakViewersCohortCount)}편 · 치지직 VOD 조회 ${nf.format(s.chzzkVodViewsCohortCount)}편 · 장면/서사 단서 ${nf.format(s.tier1MomentScoredCount)}편 · YouTube 풀 다시보기 ${nf.format(s.replayObservedCount)}편 · YouTube 편집본 관측 ${nf.format(s.editObservedCount)}편 · VODMatch 시점 검증 편집본 ${nf.format(s.vodmatchVerifiedEditCount)}편(${nf.format(s.vodmatchVerifiedIntervalCount)}개 구간).`));
+        body.append(el("p","small-note","여러 방송이 섞인 YouTube 합본 편집본이나 날짜만 일치하는 영상의 조회·좋아요는 단일 방송 점수에 임의로 합산하지 않고, 검증된 단일 방송 코호트와 분리해 기록합니다."));
+      }else{
+        body.append(el("p","","서버 첫 참여와 마지막날, 대회의 주요 경기, 합방처럼 서로 다른 볼거리를 담았습니다. 조회나 시청자 수가 높다는 이유만으로 같은 내용의 방송을 반복해서 넣지는 않습니다."));
+        body.append(el("p","small-note",hasFullScore()?"조건을 맞춰 비교할 수 있는 방송에는 여러 반응 지표를 함께 참고합니다.":`현재 수치 비교에는 ${model.discovery.results.size}편의 동시 시청자와 치지직 다시보기 조회를 비교했습니다.`));
+      }
+      body.append(el("p","small-note","비핵심 일반 방송도 게임·활동 필터, 검색, 기록 찾기 왕복에서 모두 찾을 수 있습니다."));
+      openDialog("방송을 고르는 기준",body,event?.currentTarget||$("about-button"));
+    }
+    function graphAbout(event) {
+      const s=data.selectionSummary;
+      const body=el("div","viewer-reason");
+      const guide=$("map-guide").cloneNode(true);guide.hidden=false;guide.className="viewer-map-guide";guide.removeAttribute("id");for(const n of guide.querySelectorAll("[id]"))n.removeAttribute("id");body.append(guide);
+      body.append(el("p","viewer-summary","막대의 높이와 색은 각 방송의 종합 점수(0–100)를 함께 보여 줍니다."));
+      body.append(el("h3","",scoreBasis),el("p","",s?`전체 ${nf.format(s.totalBroadcastCount)}편 중 비교 조건이 맞는 ${nf.format(s.scoredBroadcastCount)}편에 대해 코호트 내 동접·치지직 VOD 조회·장면/서사 단서를 비교한 0–100점 상대 지표입니다. 단일 방송 YouTube 편집본·다시보기 반응은 코호트별로 분리해 확인합니다.`:(hasFullScore()?"종합 반응은 비교 조건이 맞는 방송들의 여러 지표를 함께 계산한 값입니다.":`${model.discovery.results.size}편의 동시 시청자와 치지직 다시보기 조회를 비교한 0–100점 값입니다.`)));
+      body.append(el("p","small-note","자료가 없는 날은 0점으로 계산하지 않고 ‘관측 자료 없음’으로 표시합니다. 표시 기간을 바꿔도 같은 자료의 비교 기준을 유지합니다."));
+      body.append(el("h3","","지도 조작"),el("p","",$("map-gesture-help").textContent));
+      openDialog("지도와 종합 점수 안내",body,event?.currentTarget||$("heatmap-info"));
+    }
+    function about(event) {
+      const body=el("div","viewer-reason");
+      body.append(el("p","viewer-summary","날짜·활동·반응 지도와 통합 영상 목록에서 다시보기와 YouTube 편집본을 함께 탐색합니다."));
+      body.append(el("h3","","지도와 카드형 타임라인"),el("p","","구간·점·종합 점수 막대 지도에서 흐름을 좁히고, 상단 ‘타임라인 보기’에서 시간순 레인별 카드 타임라인으로도 볼 수 있습니다."));
+      body.append(el("h3","","목록과 장면"),el("p","","원본 다시보기와 YouTube 편집본을 종합 점수순·시간순으로 비교하고, 선택한 영상 안에서 장면 구간을 확인합니다."));
+      body.append(el("h3","","자료 기준"),el("p","small-note",`${data.defaultEndDate.replaceAll("-",".")} 한국 시간 기준으로 확인한 방송을 모았습니다. 누락된 방송이 있을 수 있으며, 조회수와 좋아요는 실시간 값이 아닙니다.`));
+      body.append(button("text-button","방송을 고르는 기준",selectionMethod));openDialog("DAYLINE 이용 안내",body,event?.currentTarget||$("about-button"));
+    }
+
+    function clearScope() { lastRelaxedFilter=null; state={...V.clearFilters(data,state),explicitSelected:false,focusedVideo:""}; }
+    function expandActivityAll(event) {
+      if (!event) return;
+      lastRelaxedFilter=null;
+      cancelGestures();
+      const memberTimes=model.catalog.filter(b=>(b.eventIds||[]).includes(event.id)).map(b=>b.time);
+      const allStarts=[...event.ranges.map(r=>r.start),...memberTimes].filter(Number.isFinite);
+      const allEnds=[...event.ranges.map(r=>r.end+D.DAY),...memberTimes.map(t=>t+D.DAY)].filter(Number.isFinite);
+      let next={...state,event:event.id,category:"",search:"",sceneOnly:false,monthScope:"",allRecords:false};
+      delete next.monthReturnStart;delete next.monthReturnEnd;
+      if(allStarts.length&&allEnds.length){
+        const minStart=Math.min(...allStarts),maxEnd=Math.max(...allEnds);
+        const expanded=V.clampViewport(win.domain,Math.min(next.viewStart,minStart-2*D.DAY),Math.max(next.viewEnd,maxEnd+2*D.DAY));
+        next={...next,viewStart:expanded.start,viewEnd:expanded.endExclusive};
+      }
+      state=next;
+      update(true);
+    }
+    function renderRelaxNotice() {
+      const box=$("filter-relax-notice");
+      if(!box)return;
+      box.replaceChildren();
+      if(lastRelaxedFilter){
+        box.hidden=false;
+        box.append(el("span","",lastRelaxedFilter.message));
+        const undoBtn=button("text-button activity-expand-btn","이전 조건으로 되돌리기",()=>{
+          const prev=lastRelaxedFilter.prevState;
+          lastRelaxedFilter=null;
+          cancelGestures();
+          state={...state,...prev};
+          update(true);
+        });
+        box.append(undoBtn);
+        return;
+      }
+      if(state.unmatchedBroadcastKey){
+        box.hidden=false;
+        box.append(el("span","","요청한 방송은 최근 1년 기간 탐색 범위 밖의 이전 기록입니다. 상단의 ‘기록 찾기 · 달력’에서 전체 기록을 확인할 수 있습니다."));
+        return;
+      }
+      box.hidden=true;
+    }
+    function scopeLabel() {
+      const customRw = V.hasCustomReplayWeight(state) ? `다시보기 가중치 ${state.replayWeight}` : "";
+      const customYw = V.hasCustomEditWeight(state) ? `유튜브 가중치 ${state.youtubeWeight}` : "";
+      const kindLbl = state.videoKind === "youtube_edit"
+        ? "YouTube 편집본"
+        : (state.videoKind === "youtube_short" ? "YouTube 쇼츠" : (unifiedReplayOnly ? "원본 다시보기" : ""));
+      return [state.monthScope ? Number(state.monthScope.slice(5))+"월" : "", cleanServerText(model.eventMap.get(state.event)?.title.split(" · ")[0]), state.category?V.categoryLabel(state.category):"", kindLbl, state.search?`‘${state.search}’`:"", customRw, customYw].filter(Boolean).join(" · ");
+    }
+    const storyRulesObj = model.channelPack?.taxonomy?.storyActivityRules && typeof model.channelPack.taxonomy.storyActivityRules === "object"
+      ? model.channelPack.taxonomy.storyActivityRules : {};
+    const COLLECTION_STORY_IDS = Array.isArray(model.channelPack?.taxonomy?.timelineStoryEventIds)
+      ? model.channelPack.taxonomy.timelineStoryEventIds
+      : Object.keys(storyRulesObj);
+    const primaryStoryEntry = Object.entries(storyRulesObj).find(([, r]) => r?.isPrimaryStory) || null;
+    const primaryStoryId = primaryStoryEntry?.[0] || COLLECTION_STORY_IDS[0] || "";
+    const primaryStoryCategory = primaryStoryEntry?.[1]?.category || "";
+    const primaryStoryShort = primaryStoryEntry?.[1]?.shortLabel || "스토리";
+    const hiddenStoryGameCats = new Set(
+      Object.values(storyRulesObj).filter(r => r?.hideCategoryFromGenericGameChips && r?.category).map(r => r.category)
+    );
+    const storyRuleForBroadcast = (b = null) => {
+      const evs = Array.isArray(b?.eventIds) ? b.eventIds : [];
+      for (const id of evs) {
+        if (storyRulesObj[id]) return { id, ...storyRulesObj[id] };
+      }
+      if (primaryStoryId) return { id: primaryStoryId, ...(storyRulesObj[primaryStoryId] || {}) };
+      return null;
+    };
+    const decorateStoryTitle = (copy, rawClean, b = null) => {
+      if (!copy?.isWutheringStory) return rawClean;
+      const sl = storyRuleForBroadcast(b)?.shortLabel || primaryStoryShort || "";
+      if (!sl || sl === "스토리") return rawClean;
+      return rawClean.startsWith(sl) ? rawClean : `${sl} · ${rawClean}`;
+    };
+    function itemHighlightTier(type, { viewCount = 0, likeCount = 0, editWeight = 0, edit = null, broadcast = null, isKey = false, isStory = false } = {}) {
+      const effYwHit = V.hasCustomEditWeight(state)
+        ? Math.max(20, (V.effectiveEditWeight ? V.effectiveEditWeight(state, win?.viewport?.days) : state.youtubeWeight) - 10)
+        : null;
+      if (type === "short") {
+        const tier = edit && V.shortHitTier
+          ? V.shortHitTier(edit, effYwHit)
+          : (editWeight >= 84 ? "mega" : (editWeight >= 68 ? "hit" : ""));
+        if (tier === "mega") return { tier: "mega", label: "🔥 화제" };
+        if (tier === "hit") return { tier: "hit", label: "인기" };
+        return { tier: "", label: "" };
+      }
+      if (type === "edit") {
+        const tier = edit && V.editHitTier
+          ? V.editHitTier(edit, effYwHit)
+          : (editWeight >= 78.0 ? "mega" : (editWeight >= 60.0 ? "hit" : ""));
+        if (tier === "mega") return { tier: "mega", label: "🔥 화제" };
+        if (tier === "hit") return { tier: "hit", label: "인기" };
+        if (isStory) return { tier: "story", label: "스토리" };
+        return { tier: "", label: "" };
+      }
+      const effRw = V.hasCustomReplayWeight(state)
+        ? (V.effectiveReplayCutoff && win?.viewport?.days
+          ? V.effectiveReplayCutoff(state, win.viewport.days)
+          : (V.replayScoreThreshold ? V.replayScoreThreshold(state.replayWeight) : state.replayWeight))
+        : null;
+      const tier = broadcast && V.replayHitTier
+        ? V.replayHitTier(broadcast, effRw)
+        : (isKey ? "hit" : "");
+      if (tier === "mega") return { tier: "mega", label: "🔥 화제" };
+      if (tier === "hit") return { tier: "hit", label: "인기" };
+      if (isStory) return { tier: "story", label: "스토리" };
+      return { tier: "", label: "" };
+    }
+    let cachedAnnualCatFacets = null, cachedTopicRankings = null;
+    function annualCategoryFacets() {
+      if (!cachedAnnualCatFacets) {
+        const annWin = V.windowFor(model, { viewStart: model.domain.start, viewEnd: model.domain.endExclusive, monthScope: "", category: "", event: "", search: "", videoKind: "", playableOnly: false, allRecords: true });
+        cachedAnnualCatFacets = V.categoryFacetCounts(data, model, collectedEdits(), annWin, { category: "", event: "", search: "", videoKind: "", playableOnly: false, monthScope: "" });
+      }
+      return cachedAnnualCatFacets;
+    }
+    function getTopicRankings() {
+      if (!cachedTopicRankings) {
+        const allEdits = collectedEdits();
+        const facets = annualCategoryFacets();
+        const storySet = new Set(COLLECTION_STORY_IDS);
+        const topicGroup = ev => V.classifyTopicGroup
+          ? V.classifyTopicGroup(ev)
+          : (storySet.has(ev.id) ? "story" : "server_tournament");
+        const serverTournamentEvents = model.events.filter(ev => !ev.isSuppressedMicroCollab && topicGroup(ev) === "server_tournament");
+        const collabEvents = model.events.filter(ev => !ev.isSuppressedMicroCollab && topicGroup(ev) === "collab");
+        const storyEvents = model.events.filter(ev => !ev.isSuppressedMicroCollab && topicGroup(ev) === "story");
+        const rankedActivities = V.rankActivitiesByPopularity(serverTournamentEvents, model, allEdits);
+        const rankedCollabs = V.rankActivitiesByPopularity(collabEvents, model, allEdits);
+        const rankedStories = V.rankActivitiesByPopularity(storyEvents, model, allEdits);
+        const gameCats = model.categories.filter(c => !hiddenStoryGameCats.has(c));
+        const rankedGames = V.rankCategoriesByPopularity(gameCats, model, allEdits, facets);
+        cachedTopicRankings = { rankedActivities, rankedCollabs, rankedStories, rankedGames };
+      }
+      return cachedTopicRankings;
+    }
+    function toggleServerCollection(ev) {
+      lastRelaxedFilter = null;
+      cancelGestures();
+      unifiedReplayOnly = false;
+      mapKeyKind = "all";
+      quickKindMode = "all";
+      if (state.event === ev.id) {
+        state = { ...state, event: "", videoKind: "", allRecords: false, explicitSelected: false, focusedVideo: "" };
+        focusedStandaloneEdit = null;
+        update(true);
+        return;
+      }
+      const curEvent=ev.id;
+      const memberTimes=model.catalog.filter(b=>(b.eventIds||[]).includes(curEvent)).map(b=>b.time);
+      const allStarts=[...ev.ranges.map(r=>D.day(r.startDate)),...memberTimes].filter(Number.isFinite);
+      const allEnds=[...ev.ranges.map(r=>D.day(r.endDate)+D.DAY),...memberTimes.map(t=>t+D.DAY)].filter(Number.isFinite);
+      let next={...state,event:curEvent,category:"",search:"",sceneOnly:false,monthScope:"",videoKind:"",playableOnly:false,allRecords:false,explicitSelected:false,focusedVideo:""};
+      delete next.monthReturnStart;delete next.monthReturnEnd;
+      if(allStarts.length&&allEnds.length){
+        const minStart=Math.min(...allStarts),maxEnd=Math.max(...allEnds);
+        const expanded=V.clampViewport(win.domain,Math.min(next.viewStart,minStart-2*D.DAY),Math.max(next.viewEnd,maxEnd+2*D.DAY));
+        next={...next,viewStart:expanded.start,viewEnd:expanded.endExclusive};
+      }
+      state=next;
+      update(true);
+    }
+    function toggleGameCollection(cat) {
+      lastRelaxedFilter = null;
+      cancelGestures();
+      unifiedReplayOnly = false;
+      mapKeyKind = "all";
+      quickKindMode = "all";
+      focusedStandaloneEdit = null;
+      if (state.category === cat) {
+        state = { ...state, category: "", videoKind: "", allRecords: false, explicitSelected: false, focusedVideo: "" };
+        update(true);
+        return;
+      }
+      let next = { ...V.presetViewport(data, state, 12), category: cat, event: "", search: "", sceneOnly: false, monthScope: "", videoKind: "", playableOnly: false, allRecords: false, explicitSelected: false, focusedVideo: "" };
+      delete next.monthReturnStart;
+      delete next.monthReturnEnd;
+      state = next;
+      update(true);
+    }
+    function renderTopicCollections() {
+      const serverBox = $("server-collections"), collabBox = $("collab-collections"), storyBox = $("story-collections"), gameBox = $("game-collections");
+      const { rankedActivities, rankedCollabs, rankedStories, rankedGames } = getTopicRankings();
+      if (serverBox) {
+        serverBox.replaceChildren();
+        const visibleActivities = rankedActivities.filter(({ ev, totalCount, isMinor }) => totalCount && (!isMinor || state.event === ev.id));
+        let shownActivities = visibleActivities;
+        if (!serverPillsExpanded && visibleActivities.length > 8) {
+          shownActivities = visibleActivities.slice(0, 8);
+          if (state.event && !shownActivities.some(x => x.ev.id === state.event)) {
+            const activeItem = visibleActivities.find(x => x.ev.id === state.event);
+            if (activeItem) shownActivities = [...shownActivities.slice(0, 7), activeItem];
+          }
+        }
+        for (const { ev, totalCount } of shownActivities) {
+          const label = cleanServerText(ev.title.split(" · ")[0]);
+          const btn = button("collection-pill" + (ev.activityType === "server" ? " is-server" : " is-tournament"), null, () => toggleServerCollection(ev));
+          btn.setAttribute("aria-pressed", String(state.event === ev.id));
+          btn.dataset.collectionEvent = ev.id;
+          btn.append(el("span", "collection-pill-name", label), el("span", "collection-pill-count", String(totalCount)));
+          serverBox.append(btn);
+        }
+        if (visibleActivities.length > 8) {
+          const hiddenCount = visibleActivities.length - shownActivities.length;
+          const moreBtn = button("collection-pill is-more-toggle", serverPillsExpanded ? "접기" : `+${hiddenCount}개 더보기`, () => {
+            serverPillsExpanded = !serverPillsExpanded;
+            renderTopicCollections();
+          });
+          moreBtn.setAttribute("aria-expanded", String(serverPillsExpanded));
+          serverBox.append(moreBtn);
+        }
+      }
+      if (collabBox) {
+        collabBox.replaceChildren();
+        const visibleCollabs = rankedCollabs.filter(({ ev, totalCount, isMinor }) =>
+          totalCount && (!isMinor || state.event === ev.id || Boolean(V.isCanonicalCollabEvent?.(ev.id)))
+        );
+        let shownCollabs = visibleCollabs;
+        if (!collabPillsExpanded && visibleCollabs.length > 8) {
+          shownCollabs = visibleCollabs.slice(0, 8);
+          if (state.event && !shownCollabs.some(x => x.ev.id === state.event)) {
+            const activeItem = visibleCollabs.find(x => x.ev.id === state.event);
+            if (activeItem) shownCollabs = [...shownCollabs.slice(0, 7), activeItem];
+          }
+        }
+        for (const { ev, totalCount } of shownCollabs) {
+          const label = cleanServerText(ev.title.split(" · ")[0]);
+          const btn = button("collection-pill is-collab", null, () => toggleServerCollection(ev));
+          btn.setAttribute("aria-pressed", String(state.event === ev.id));
+          btn.dataset.collectionEvent = ev.id;
+          btn.append(el("span", "collection-pill-name", label), el("span", "collection-pill-count", String(totalCount)));
+          collabBox.append(btn);
+        }
+        if (visibleCollabs.length > 8) {
+          const hiddenCount = visibleCollabs.length - shownCollabs.length;
+          const moreBtn = button("collection-pill is-more-toggle", collabPillsExpanded ? "접기" : `+${hiddenCount}개 더보기`, () => {
+            collabPillsExpanded = !collabPillsExpanded;
+            renderTopicCollections();
+          });
+          moreBtn.setAttribute("aria-expanded", String(collabPillsExpanded));
+          collabBox.append(moreBtn);
+        }
+      }
+      const storyHubHref = D.externalUrl(model.channelPack?.streamer?.storyHubUrl || "");
+      if (storyBox) {
+        storyBox.replaceChildren();
+        for (const { ev, totalCount } of rankedStories) {
+          if (!totalCount) continue;
+          const sid = ev.id;
+          const label = cleanServerText(ev.title.split(" · ")[0]);
+          const pillCls = storyRulesObj[sid]?.pillClass ? ` ${storyRulesObj[sid].pillClass}` : "";
+          const btn = button("collection-pill is-story" + pillCls, null, () => toggleServerCollection(ev));
+          btn.setAttribute("aria-pressed", String(state.event === ev.id));
+          btn.dataset.collectionEvent = ev.id;
+          btn.append(el("span", "collection-pill-name", label), el("span", "collection-pill-count", String(totalCount)));
+          storyBox.append(btn);
+        }
+        if (storyHubHref) {
+          const hubLink = link(storyHubHref, "", "collection-pill is-story-hub");
+          if (hubLink) {
+            hubLink.append(icon("story", "tiny"), el("span", "collection-pill-name", "스토리 ↗"));
+            hubLink.setAttribute("aria-label", "스토리 연표 (새 탭)");
+            storyBox.append(hubLink);
+          }
+        }
+      }
+      if (gameBox) {
+        gameBox.replaceChildren();
+        const visibleGames = rankedGames.filter(r => r.annualCount >= 2 && (!r.isMinor || state.category === r.cat));
+        let shownGames = visibleGames;
+        if (!gamePillsExpanded && visibleGames.length > 10) {
+          shownGames = visibleGames.slice(0, 10);
+          if (state.category && !shownGames.some(x => x.cat === state.category)) {
+            const activeGame = visibleGames.find(x => x.cat === state.category);
+            if (activeGame) shownGames = [...shownGames.slice(0, 9), activeGame];
+          }
+        }
+        for (const { cat, annualCount } of shownGames) {
+          const label = displayCategoryName(cat);
+          const btn = button("collection-pill is-game", null, () => toggleGameCollection(cat));
+          btn.setAttribute("aria-pressed", String(state.category === cat));
+          btn.dataset.collectionCategory = cat;
+          btn.append(el("span", "collection-pill-name", label), el("span", "collection-pill-count", String(annualCount)));
+          gameBox.append(btn);
+        }
+        if (visibleGames.length > 10) {
+          const hiddenCount = visibleGames.length - shownGames.length;
+          const moreBtn = button("collection-pill is-more-toggle", gamePillsExpanded ? "접기" : `+${hiddenCount}개 더보기`, () => {
+            gamePillsExpanded = !gamePillsExpanded;
+            renderTopicCollections();
+          });
+          moreBtn.setAttribute("aria-expanded", String(gamePillsExpanded));
+          gameBox.append(moreBtn);
+        }
+      }
+      const topicContainer = $("topic-collections");
+      const collectionBoxes = [serverBox, collabBox, storyBox, gameBox];
+      let visibleCollectionRows = 0;
+      for (const box of collectionBoxes) {
+        if (!box) continue;
+        const rowEl = box.closest(".collection-row");
+        const isEmpty = box.childElementCount === 0;
+        if (rowEl) rowEl.hidden = isEmpty;
+        if (!isEmpty) visibleCollectionRows += 1;
+      }
+      if (topicContainer) {
+        topicContainer.hidden = visibleCollectionRows === 0;
+        const wrapEl = topicContainer.closest(".topic-collections-wrap");
+        if (wrapEl) wrapEl.hidden = visibleCollectionRows === 0;
+      }
+    }
+    function renderFilters() {
+      eventCombo.sync(state.event,cleanServerText(model.eventMap.get(state.event)?.title.split(" · ")[0]||""));
+      categoryCombo.sync(state.category,state.category?V.categoryLabel(state.category):"");
+      $("search").value=state.search;
+      if($("search-disclosure")&&(state.search||"").trim())$("search-disclosure").open=true;
+      const rw = V.effectiveReplayWeight ? V.effectiveReplayWeight(state, win?.viewport?.days) : Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(state.replayWeight, V.DEFAULT_REPLAY_KEY_WEIGHT));
+      const yw = V.effectiveEditWeight ? V.effectiveEditWeight(state, win?.viewport?.days) : Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(state.youtubeWeight, V.DEFAULT_EDIT_KEY_WEIGHT));
+      const customRw = V.hasCustomReplayWeight(state), customYw = V.hasCustomEditWeight(state);
+      const replayMuted = state.videoKind === "youtube_edit" || state.videoKind === "youtube_short";
+      const youtubeMuted = unifiedReplayOnly;
+      if ($("replay-weight-input")) $("replay-weight-input").value = String(rw);
+      if ($("replay-weight-value")) $("replay-weight-value").textContent = String(rw);
+      if ($("replay-weight-box")) {
+        $("replay-weight-box").classList.toggle("is-custom", customRw);
+        $("replay-weight-box").classList.toggle("is-muted", replayMuted);
+      }
+      if ($("youtube-weight-input")) $("youtube-weight-input").value = String(yw);
+      if ($("youtube-weight-value")) $("youtube-weight-value").textContent = String(yw);
+      if ($("youtube-weight-box")) {
+        $("youtube-weight-box").classList.toggle("is-custom", customYw);
+        $("youtube-weight-box").classList.toggle("is-muted", youtubeMuted);
+      }
+      if ($("weight-reset-btn")) $("weight-reset-btn").hidden = !(customRw || customYw);
+      $("scene-filter").setAttribute("aria-pressed",String(state.sceneOnly));
+      const baseForSceneCount=rows.length?rows:win.keys.filter(b=>(!state.category||V.hasCategory(b,state.category))&&(!state.event||(b.eventIds||[]).includes(state.event)));
+      $("scene-filter-count").textContent=baseForSceneCount.filter(b=>V.scenes(b).length).length;
+      for(const b of document.querySelectorAll("[data-sort]"))b.setAttribute("aria-pressed",String(b.dataset.sort===state.sort));
+      const hasShorts=collectedShorts().length>0;
+      const hasEdits=collectedEdits().length>0;
+      const activeKindChip=state.videoKind==="youtube_short"?"youtube_short":(state.videoKind==="youtube_edit"?"youtube_edit":unifiedReplayOnly?"replay":"");
+      for(const chip of document.querySelectorAll("#unified-kind-chips [data-u-kind]")){
+        if(chip.dataset.uKind==="youtube_short")chip.hidden=!hasShorts;
+        else if(chip.dataset.uKind==="youtube_edit")chip.hidden=!hasEdits&&activeKindChip!=="youtube_edit";
+        chip.setAttribute("aria-pressed",String(chip.dataset.uKind===activeKindChip));
+      }
+      renderTopicCollections();
+      const box=$("active-filter"),label=scopeLabel();box.hidden=!label;box.replaceChildren();
+      if(label)box.append(el("span","sr-only",label),button("","필터 해제",()=>{cancelGestures();unifiedReplayOnly=false;mapKeyKind="all";quickKindMode="all";clearScope();state.allRecords=false;unifiedVisibleLimit=64;update(true);$("search").focus();}));
+      const activeStoryHubUrl=D.externalUrl(model.channelPack?.streamer?.storyHubUrl||"");
+      if (activeStoryHubUrl && ((primaryStoryId && state.event === primaryStoryId) || (primaryStoryCategory && state.category === primaryStoryCategory))) {
+        const hubUrl=D.externalUrl(displayCopy.resolveElioStory?.({unitIds:[]})?.workUrl||activeStoryHubUrl);
+        if(hubUrl){
+          const hub=link(hubUrl,"스토리 ↗","topic-elio-hub-link");
+          if(hub){hub.prepend(icon("story","tiny"));box.append(hub);box.hidden=false;}
+        }
+      }
+    }
+    function renderActivityContext() {
+      const box=$("map-feedback");
+      if(!box)return;
+      box.replaceChildren();
+      const event=model.eventMap.get(state.event);
+      const q=(state.search||"").trim();
+      if(!event&&!state.category&&!q){
+        box.hidden=true;
+        return;
+      }
+      box.hidden=false;
+      const allEdits=collectedEdits();
+      const {scopedAll}=editsForCurrentScope(allEdits);
+      const actions=el("div","activity-banner-actions");
+      if(event){
+        const title=cleanServerText(event.title.split(" · ")[0]);
+        box.setAttribute("aria-label",title+" 활동 요약");
+        box.append(el("strong","activity-banner-title",title));
+        const allEventBroadcasts=model.catalog.filter(b=>(b.eventIds||[]).includes(event.id)).sort((a,b)=>a.time-b.time);
+        const eCount=allEdits.filter(e=>V.editMatchesScope(e,model,{event:event.id,category:"",search:"",monthScope:"",videoKind:"",playableOnly:false})).length;
+        const dates=[...new Set(allEventBroadcasts.map(b=>b.time))].sort((a,b)=>a-b);
+        let spanText="";
+        if(event.ranges?.length===1&&!event.ranges[0].single){
+          spanText=V.dateRangeLabel(event.ranges[0].start,event.ranges[0].end);
+        }else if(dates.length&&dates.length<=4){
+          spanText=dates.map(dateLabel).join(" · ");
+        }else if(dates.length>4){
+          spanText=`${dateLabel(dates[0])} – ${dateLabel(dates.at(-1))} (${dates.length}일 진행)`;
+        }else if(event.ranges?.length){
+          spanText=`${V.dateRangeLabel(event.ranges[0].start,event.ranges.at(-1).end)} (${event.ranges.length}회)`;
+        }
+        const countText=[allEventBroadcasts.length?`다시보기 ${allEventBroadcasts.length}편`:"",eCount?`유튜브 ${eCount}편`:""].filter(Boolean).join(" · ");
+        const metaParts=[spanText,countText].filter(Boolean).join(" · ");
+        if(metaParts)box.append(el("span","activity-scope-summary",metaParts));
+        const scope=V.activityScope(event);
+        const hasSecondary=(event.participations||[]).some(p=>!p.isActualParticipation);
+        if(hasSecondary&&scope.roleSummary){
+          box.append(el("span","activity-scope-summary is-roles",scope.roleSummary));
+        }
+        const memberTimes=allEventBroadcasts.map(b=>b.time);
+        const allStarts=[...(event.ranges||[]).map(r=>r.start),...memberTimes].filter(Number.isFinite);
+        const allEnds=[...(event.ranges||[]).map(r=>r.end+D.DAY),...memberTimes.map(t=>t+D.DAY)].filter(Number.isFinite);
+        const minStart=allStarts.length?Math.min(...allStarts):win.viewport.start;
+        const maxEnd=allEnds.length?Math.max(...allEnds):win.viewport.endExclusive;
+        const clipsRange=allStarts.length&&allEnds.length&&(minStart<win.viewport.start||maxEnd>win.viewport.endExclusive);
+        if(rows.length<allEventBroadcasts.length){
+          actions.append(button("text-button activity-expand-btn",`전체 회차 ${allEventBroadcasts.length}편 보기`,()=>expandActivityAll(event)));
+        }else if((clipsRange||win.viewport.days>45)&&allStarts.length&&(maxEnd-minStart)<=40*D.DAY){
+          actions.append(button("text-button activity-expand-btn","활동 구간 확대",()=>{
+            cancelGestures();
+            const expanded=V.clampViewport(win.domain,minStart-2*D.DAY,maxEnd+2*D.DAY);
+            state={...state,viewStart:expanded.start,viewEnd:expanded.endExclusive};
+            update(true);
+          }));
+        }
+        const activeStoryHubUrl = D.externalUrl(model.channelPack?.streamer?.storyHubUrl || "");
+        if (primaryStoryId && event.id === primaryStoryId && activeStoryHubUrl) {
+          const hubUrl = D.externalUrl(displayCopy.resolveElioStory?.({ unitIds: [] })?.workUrl || activeStoryHubUrl);
+          if(hubUrl){
+            const hub=link(hubUrl,"스토리 ↗","topic-elio-hub-link");
+            if(hub){hub.prepend(icon("story","tiny"));actions.append(hub);}
+          }
+        }
+      }else{
+        const parts=[state.category?V.categoryLabel(state.category):"",q?`‘${q}’`:""].filter(Boolean).join(" · ");
+        box.setAttribute("aria-label",parts+" 필터 요약");
+        box.append(el("strong","activity-banner-title",parts));
+        const playableRowCount=rows.filter(b=>(b.links?.vod?.matchStatus==="verified")||(b.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held")).length;
+        const counts=[playableRowCount?`다시보기 ${playableRowCount}편`:"",scopedAll.length?`유튜브 ${scopedAll.length}편`:""].filter(Boolean).join(" · ");
+        if(counts)box.append(el("span","activity-scope-summary",counts));
+      }
+      actions.append(button("text-button activity-expand-btn","필터 해제 ×",()=>{cancelGestures();unifiedReplayOnly=false;mapKeyKind="all";quickKindMode="all";clearScope();update(true);}));
+      box.append(actions);
+    }
+    function setEvent(id,rangeKey="",fromMap=false) {
+      cancelGestures();state.event=state.event===id?"":id;
+      if(!fromMap){state.explicitSelected=false;state.focusedVideo="";focusedStandaloneEdit=null;}
+      if(state.event){
+        const related=V.visible(model.catalog,state,data,model.eventMap);
+        if(related.length&&!related.some(b=>b.time+D.DAY/2>=state.viewStart&&b.time+D.DAY/2<state.viewEnd)){
+          const first=Math.min(...related.map(b=>b.time)),last=Math.max(...related.map(b=>b.time))+D.DAY;
+          const view=V.clampViewport(win.domain,first-2*D.DAY,last+2*D.DAY);state={...state,viewStart:view.start,viewEnd:view.endExclusive};
+        }
+      }
+      state=ensureVersionModeFitsScope(state);
+      update(true);
+      const e=model.eventMap.get(state.event);
+      if(fromMap){
+        const eventTargets=[...$("map-events").querySelectorAll("[data-event]")],replacement=eventTargets.find(n=>n.dataset.event===id&&n.dataset.range===rangeKey)||eventTargets.find(n=>n.dataset.event===id);
+        (replacement||$("event-filter")).focus({preventScroll:true});
+      }
+      announce(`${e?.title||"전체 방송"}, ${rows.length}편`);
+    }
+    function setMonth(month) {
+      cancelGestures();state=V.selectMonth(data,state,month);
+      update(true);scroller.focus({preventScroll:true});announce((state.monthScope||"전체 월")+" · "+rows.length+"편");
+    }
+    function responseReadout(day) {
+      if(!day)return;
+      const ownerNames=(day.peakBroadcastIds||[]).map(id=>V.title(model.broadcastMap.get(id)||{title:id}));
+      const value=day.value===null?"비교 점수 없음":nf.format(day.value)+"점";
+      $("response-readout").textContent=`${day.date.replaceAll("-",".")} · ${scoreBasis} ${value}`;
+      $("response-readout").title=ownerNames.join(" / ");
+      $("response-readout").setAttribute("aria-label",$("response-readout").textContent+(ownerNames.length?" · "+ownerNames.join(" / "):""));
+    }
+    function setHeatFocus(date, move=false) {
+      const targetCell = heatButtons.get(date);
+      if (!targetCell) return;
+      heatFocus = date;
+      if (activeHeatFocusCell && activeHeatFocusCell !== targetCell) activeHeatFocusCell.tabIndex = -1;
+      targetCell.tabIndex = 0;
+      activeHeatFocusCell = targetCell;
+      responseReadout(currentDayMap.get(date) || response?.days.find(d => d.date === date));
+      if (move) targetCell.focus();
+    }
+    function responseTarget(day) {
+      return H.ownerTarget(day);
+    }
+    function showDay(day,trigger) {
+      const target=responseTarget(day);if(target){selectBroadcast(target.id,trigger);return;}
+      const dateRecords=state.category?[]:archiveByDate.get(day.date)||[];
+      const root=openMapDetail(day.date.replaceAll("-",".")+" · 방송과 종합 점수",trigger);
+      root.append(el("p","small-note",day.value===null?"공통 종합 점수 없음":"이날 가장 높은 종합 점수 "+nf.format(day.value)+"점"));
+      if(!day.broadcasts.length&&!dateRecords.length)root.append(el("p","small-note",state.category?"이날 이 카테고리로 확인된 방송이 없어요.":"확보한 방송 기록이 없습니다. 방송 여부는 미확인입니다."));
+      const peakIds=day.peakBroadcastIds||[];
+      const ordered=[...day.broadcasts].sort((a,b)=>Number(peakIds.includes(b.id))-Number(peakIds.includes(a.id)));
+      for(const b of ordered){
+        const row=el("section","day-record");
+        row.append(el("h4","",V.title(b)));
+        if(scores.has(b.id))row.append(el("p","small-note",scoreBasis+" · "+nf.format(scores.get(b.id).value)+"점"));
+        if(model.broadcastMap.has(b.id))row.append(button("text-button","이 방송 자세히",()=>{closeGroup(false);selectBroadcast(b.id,trigger);}));
+        row.append(directPlay(b,"secondary-link")||el("p","small-note","다시보기 자료 없음"));
+        for(const replay of b.links?.youtubeReplays||[]){
+          if(replay.matchStatus==="held")continue;
+          const label=(replay.exactClockVerified||replay.relationScope!=="same_day_shared")?"YouTube 전체 다시보기":"YouTube 다시보기 (같은 날)";
+          const a=link(replay,label,"secondary-link");if(a)row.append(a);
+          row.append(videoEvidence(replay,label+" 조회·좋아요"));
+          if(b.latestOfficialVodObservation?.views!=null)row.append(el("p","small-note",
+            "치지직 다시보기 조회 "+nf.format(b.latestOfficialVodObservation.views)+"회"));
+        }
+        for(const edit of b.links?.edits||[]){
+          if(edit.matchStatus==="held")continue;
+          const a=link(edit.url,`YouTube 편집본 · ${edit.title}`,"secondary-link");if(a)row.append(a);
+        }
+        root.append(row);
+      }
+      if(dateRecords.length){
+        const details=el("details","day-archive-records");
+        details.append(el("summary","", "날짜 자료 "+dateRecords.length+"건"));
+        for(const record of dateRecords)details.append(el("p","small-note",record.title+" · 원방송 연결 미확인"));
+        root.append(details);
+      }
+      $("group-title").focus({preventScroll:true});
+      $("group-panel").scrollIntoView({block:"nearest"});
+    }
+    function directPlay(b,cls="row-play") {const a=b.links?.vod?.matchStatus==="verified"?link(b.links.vod,"",cls+" is-chzzk"):null;if(a){a.append(icon("chzzk","platform-icon tiny"),el("span","row-play-label","치지직 다시보기 ↗"));a.setAttribute("aria-label",`${viewerCopy(b).title} 치지직 원본 다시보기 (새 탭)`);a.title="치지직 다시보기 새 탭에서 열기";}return a;}
+    function focusKey(control) {
+      if(!control||control===document.body)return null;
+      if(control.dataset.returnKey)return {control,selector:`[data-return-key="${CSS.escape(control.dataset.returnKey)}"]`};
+      if(control.dataset.event&&control.dataset.range)return {control,selector:control.localName+"."+CSS.escape(control.classList[0])+'[data-event="'+CSS.escape(control.dataset.event)+'"][data-range="'+CSS.escape(control.dataset.range)+'"]'};
+      for(const key of ["heatmap-date","broadcast-ids","broadcast","scene","event","month"]){
+        const value=control.getAttribute("data-"+key);
+        if(value)return {control,selector:control.localName+"."+CSS.escape(control.classList[0])+"[data-"+key+'="'+CSS.escape(value)+'"]'};
+      }
+      return {control};
+    }
+    function openDetailSheet(trigger, zone = "quick") {
+      const source = trigger || document.activeElement;
+      const shouldSheet = true;
+      const returnKey = source?.dataset?.returnKey || "";
+      returnContext = {
+        returnKey,
+        sourceZone: zone,
+        scrollX: window.scrollX,
+        scrollY: window.scrollY
+      };
+      if (source && !panel.contains(source)) returnControl = focusKey(source);
+      const backBtn = $("back-to-browse");
+      if (backBtn) {
+        backBtn.textContent = zone === "quick" ? "← 추천 카드로 돌아가기" : (zone === "map" ? "← 지도로 돌아가기" : "← 목록으로 돌아가기");
+      }
+      if (shouldSheet) {
+        panel.classList.add("is-sheet-open");
+        if ($("selection-backdrop")) $("selection-backdrop").hidden = false;
+        if ($("selection-sheet-close")) $("selection-sheet-close").hidden = false;
+        panel.scrollTop = 0;
+        $("selected-title")?.focus({ preventScroll: true });
+      } else {
+        panel.classList.remove("is-sheet-open");
+        if ($("selection-backdrop")) $("selection-backdrop").hidden = true;
+        if ($("selection-sheet-close")) $("selection-sheet-close").hidden = true;
+        $("selected-title")?.focus({ preventScroll: true });
+      }
+    }
+    function closeDetailSheet(restore = true) {
+      const wasOpen = panel.classList.contains("is-sheet-open");
+      panel.classList.remove("is-sheet-open");
+      if ($("selection-backdrop")) $("selection-backdrop").hidden = true;
+      if ($("selection-sheet-close")) $("selection-sheet-close").hidden = true;
+      if (!restore) return;
+      const ctx = returnContext;
+      if (ctx) {
+        requestAnimationFrame(() => {
+          window.scrollTo({ left: ctx.scrollX, top: ctx.scrollY, behavior: "auto" });
+          const exactTarget = ctx.returnKey ? document.querySelector(`[data-return-key="${CSS.escape(ctx.returnKey)}"]`) : null;
+          const fallbackTarget = exactTarget || focusTarget(returnControl) || (wasOpen ? $("quick-videos-title") : $("list-title"));
+          fallbackTarget?.focus({ preventScroll: true });
+        });
+      } else {
+        const target = focusTarget(returnControl) || $("list-title");
+        target?.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "nearest" });
+        target?.focus({ preventScroll: true });
+      }
+    }
+    function focusTarget(key) {
+      const target=key?.control.isConnected?key.control:key?.selector&&document.querySelector(key.selector);
+      return target&&!target.closest("[hidden], details:not([open])")?target:null;
+    }
+    function openMapDetail(title,trigger) {
+      groupReturn=focusKey(trigger);
+      $("group-title").textContent=title;
+      const list=$("group-items");
+      list.replaceChildren();
+      $("group-panel").hidden=false;
+      return list;
+    }
+    function openGroup(items,trigger) {
+      closeGroup(false);
+      const ordered=[...items].sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id)),list=el("div","discovery-chooser");
+      for(const b of ordered)list.append(chooserEntry(b,trigger));
+      openDialog(V.dateRangeLabel(ordered[0].time,ordered.at(-1).time)+" · 방송 "+ordered.length+"편",list,trigger);
+    }
+    function chooserEntry(b,trigger,scene) {
+      const copy=viewerCopy(b),row=el("div","chooser-entry"+(scene?" is-scene":"")),choice=button("chooser-choice",null,()=>{
+        dialogReturn=null;closeDialog();selectBroadcast(b.id,trigger,scene?.id||"");
+      });
+      choice.dataset.broadcast=b.id;if(scene)choice.dataset.scene=scene.id;
+      relationData(row,[b.id],[],true,scene?[scene.id]:[]);
+      choice.setAttribute("aria-controls","selection-panel");choice.setAttribute("aria-pressed",String(b.id===state.selected&&(!scene||scene.id===state.scene)));
+      if(scene)choice.setAttribute("aria-label",(scene.title||scene.shortTitle)+" · 장면 살펴보기");
+      const activeReplays=(b.links?.youtubeReplays||[]).filter(r=>r.matchStatus!=="held"&&r.playbackStatus!=="restricted");
+      const activeEdits=(b.links?.edits||[]).filter(e=>e.matchStatus!=="held"&&e.playbackStatus!=="restricted");
+      const chzzkPlayable=b.links?.vod?.matchStatus==="verified"&&b.links?.vod?.playbackStatus!=="restricted";
+      const cleanReplays=activeReplays.filter(r=>r.relationScope!=="same_day_shared");
+      const thumbnail=displayThumbnail(b,scene);
+      const ytThumbUrl=preferredBroadcastThumbUrl(b,Boolean(scene))||(!chzzkPlayable&&cleanReplays[0]?V.youtubeThumbUrl(cleanReplays[0]):null);
+      const ytBox=ytThumbFrame(ytThumbUrl,"chooser-thumb","",thumbnail,b.thumbnail||b.vodThumbnail,288,162);
+      if(ytBox){
+        if(!scene&&Number.isFinite(b.durationSeconds)&&b.durationSeconds>0)ytBox.append(el("span","chooser-thumb-dur",compactSeconds(b.durationSeconds)));
+        choice.append(ytBox);
+      }else{
+        const frame=thumbnail?imageFrame(thumbnail,"chooser-thumb","",b.thumbnail||b.vodThumbnail):null;
+        if(frame){
+          relationData(frame,[b.id],[],false,[scene?.id||thumbnail?.highlightId||"unassigned-frame"]);
+          if(!scene&&Number.isFinite(b.durationSeconds)&&b.durationSeconds>0)frame.append(el("span","chooser-thumb-dur",compactSeconds(b.durationSeconds)));
+          choice.append(frame);
+        }
+      }
+      const text=el("span","chooser-copy");
+      if(!scene){
+        const metaRow=el("span","chooser-meta meta-chip-row");
+        metaRow.append(el("span","chooser-date",dateLabel(b.time)));
+        const catStr=(b.categories||[]).map(V.categoryLabel).filter(c=>c&&c!=="소통")[0]||((b.categories||[])[0]?V.categoryLabel(b.categories[0]):"");
+        if(catStr)metaRow.append(el("span","meta-chip",catStr));
+        const bPeak=Math.max(0,b?.metrics?.peakViewers?.value||0,b?.metrics?.concurrentPeak?.value||0);
+        for(const chip of buildMetricChips({views:pureReplayViews(b),viewsTitle:replayViewsTooltip(b),peak:bPeak,editsCount:0,hasLoki:Boolean(b?.links?.loki?.matchStatus==="verified"&&!b?.links?.loki?.url)}))metaRow.append(chip);
+        text.append(metaRow);
+      }
+      text.append(el("strong","chooser-title",scene?.title||scene?.shortTitle||stripChannelPrefix(copy.title)));
+      const cleanLead=!scene?cleanBroadcastWhy(V.conciseWatchContext(b,copy,model.eventMap),stripChannelPrefix(copy.title)):"";
+      if(cleanLead)text.append(el("span","chooser-lead",cleanLead));
+      choice.append(text);row.append(choice);
+
+      const actWrap=el("div","chooser-actions");
+      const playVod=b.links?.vod?.matchStatus==="verified"&&b.links?.vod?.playbackStatus!=="restricted"
+        ? link(b.links.vod,"","row-play is-chzzk") : null;
+      if(playVod){
+        playVod.append(icon("chzzk","platform-icon tiny"),el("span","row-play-label","치지직 다시보기 ↗"));
+        playVod.setAttribute("aria-label",`${stripChannelPrefix(copy.title)} 치지직 다시보기 (새 탭)`);
+        actWrap.append(playVod);
+      }
+      const primaryReplay=activeReplays[0]||null;
+      if(primaryReplay){
+        const repLink=link(primaryReplay,"","row-play is-yt-replay");
+        if(repLink){
+          repLink.append(icon("youtube","platform-icon tiny"),el("span","row-play-label","YouTube 풀 다시보기 ↗"));
+          repLink.setAttribute("aria-label",`${stripChannelPrefix(copy.title)} YouTube 풀 다시보기 (새 탭)`);
+          actWrap.append(repLink);
+        }
+      }
+      if(activeEdits.length){
+        const edLink=link(activeEdits[0].url,"","row-play is-yt-edit");
+        if(edLink){
+          const edLbl=activeEdits.length>1?`YouTube 편집본 (${activeEdits.length}) ↗`:"YouTube 편집본 ↗";
+          edLink.append(icon("youtube","platform-icon tiny"),el("span","row-play-label",edLbl));
+          edLink.setAttribute("aria-label",`${stripChannelPrefix(activeEdits[0].title)} YouTube 편집본 (새 탭)`);
+          actWrap.append(edLink);
+        }
+      }
+      if(b?.links?.loki?.matchStatus==="verified"&&b.links.loki.url){
+        const lokiChooser=link(b.links.loki.url,"","row-play is-aux-action is-loki-action");
+        if(lokiChooser){
+          lokiChooser.append(icon("list","tiny"),el("span","row-play-label","AI 요약 ↗"));
+          lokiChooser.setAttribute("aria-label",`${stripChannelPrefix(copy.title)} AI 요약 (새 탭)`);
+          actWrap.append(lokiChooser);
+        }
+      }
+      const elioChooser=viewerCopy(b).elioStory;
+      if(elioChooser&&D.externalUrl(elioChooser.primaryUrl)){
+        const stLink=link(elioChooser.primaryUrl,"","row-play is-aux-action is-elio-story");
+        if(stLink){
+          stLink.append(icon("story","tiny"),el("span","row-play-label","스토리 ↗"));
+          stLink.setAttribute("aria-label",`${elioChooser.primaryLabel} (새 탭)`);
+          actWrap.append(stLink);
+        }
+      }
+      if(actWrap.children.length)row.append(actWrap);
+      return row;
+    }
+    function closeGroup(restore=true) {
+      $("group-panel").hidden=true;
+      if(restore)(focusTarget(groupReturn)||scroller).focus({preventScroll:true});
+    }
+    function openHighlights(members, trigger) {
+      closeGroup(false);const list=el("div","discovery-chooser");
+      for(const {broadcast:b,scene:representative}of [...members].sort((a,b)=>a.broadcast.time-b.broadcast.time)){
+        const section=el("section","chooser-section");section.append(el("h3","chooser-section-title",dateLabel(b.time)+" · "+viewerCopy(b).title));
+        const available=V.scenes(b),ordered=[...available].sort((a,b)=>Number(b.id===representative?.id)-Number(a.id===representative?.id));
+        for(const scene of ordered)section.append(chooserEntry(b,trigger,scene));list.append(section);
+      }openDialog("장면으로 방송 고르기",list,trigger);
+    }
+    function openEditGroup(members, trigger) {
+      closeGroup(false);
+      const ordered = [...members].sort((a, b) => (b.maxViews - a.maxViews) || (b.time - a.time));
+      const list = el("div", "discovery-chooser");
+      for (const m of ordered) {
+        const e = m.edit, row = el("div", "chooser-entry");
+        const firstScene = e.verifiedIntervals?.find(iv => iv.sceneId)?.sceneId || "";
+        const choice = button("chooser-choice", null, () => {
+          dialogReturn = null;
+          closeDialog();
+          if (m.primaryBroadcast) {
+            selectBroadcast(m.primaryBroadcast.id, trigger, firstScene, e.videoId || "", false, e.videoId || "", { sourceZone: "map", explicitScene: false });
+          } else {
+            selectStandaloneEdit(e, trigger, false, { sourceZone: "map" });
+          }
+        });
+        choice.setAttribute("aria-controls", "selection-panel");
+        if (m.thumbUrl) {
+          const box = el("span", "chooser-thumb");
+          const img = el("img");
+          img.src = V.compactThumbUrl ? V.compactThumbUrl(m.thumbUrl, "card") : m.thumbUrl;
+          img.alt = ""; img.loading = "lazy"; img.decoding = "async"; img.width = 288; img.height = 162; img.referrerPolicy = "no-referrer";
+          const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(m.thumbUrl) : "";
+          if (ss) { img.srcset = ss; img.sizes = "144px"; }
+          img.addEventListener("error", () => box.remove());
+          box.append(img);
+          if (Number.isFinite(e.durationSeconds) && e.durationSeconds > 0) box.append(el("span", "chooser-thumb-dur", compactSeconds(e.durationSeconds)));
+          choice.append(box);
+        }
+        const text = el("span", "chooser-copy"), metaRow = el("span", "chooser-meta meta-chip-row");
+        const eDateInfo = V.describeEditDate ? V.describeEditDate(e) : null;
+        if (eDateInfo?.inlineLabel) metaRow.append(el("span", "chooser-date", eDateInfo.inlineLabel));
+        else if (Number.isFinite(m.time)) metaRow.append(el("span", "chooser-date", dateLabel(m.time)));
+        metaRow.append(el("span", "meta-chip", "YouTube 편집본"));
+        const eLikes = Number.isFinite(e.metrics?.likes?.value) ? e.metrics.likes.value : 0;
+        for (const chip of buildMetricChips({ views: m.maxViews, likes: eLikes })) metaRow.append(chip);
+        text.append(metaRow, el("strong", "chooser-title", stripChannelPrefix(e.title)));
+        const hook = editHookText(e, m.primaryBroadcast);
+        if (hook) text.append(el("span", "chooser-lead", hook));
+        choice.append(text);
+        row.append(choice);
+        const actWrap = el("div", "chooser-actions");
+        if (e.url && e.playbackStatus !== "restricted") {
+          const playA = link(e.url, "", "row-play is-yt-edit");
+          if (playA) {
+            playA.append(icon("youtube", "platform-icon tiny"), el("span", "row-play-label", "YouTube 재생 ↗"));
+            playA.setAttribute("aria-label", `${stripChannelPrefix(e.title)} YouTube 재생 (새 탭)`);
+            actWrap.append(playA);
+          }
+        }
+        if (actWrap.children.length) row.append(actWrap);
+        list.append(row);
+      }
+      openDialog(V.dateRangeLabel(ordered.at(-1).time, ordered[0].time) + " · YouTube 편집본 " + ordered.length + "편", list, trigger);
+    }
+    function openCombinedGroup(members, trigger) {
+      closeGroup(false);
+      const edits = members.filter(m => m.entryKind === "youtube").sort((a, b) => (b.maxViews - a.maxViews) || (b.time - a.time));
+      const replays = members.filter(m => m.entryKind === "replay").sort((a, b) => (a.broadcast.time - b.broadcast.time) || a.broadcast.id.localeCompare(b.broadcast.id));
+      const list = el("div", "discovery-chooser");
+      if (edits.length) {
+        if (replays.length) list.append(el("h3", "chooser-section-title", `YouTube 편집 영상 ${edits.length}편`));
+        for (const m of edits) {
+          const e = m.edit, row = el("div", "chooser-entry");
+          const firstScene = e.verifiedIntervals?.find(iv => iv.sceneId)?.sceneId || "";
+          const choice = button("chooser-choice", null, () => {
+            dialogReturn = null;
+            closeDialog();
+            if (m.primaryBroadcast) {
+              selectBroadcast(m.primaryBroadcast.id, trigger, firstScene, e.videoId || "", false, e.videoId || "", { sourceZone: "map", explicitScene: false });
+            } else {
+              selectStandaloneEdit(e, trigger, false, { sourceZone: "map" });
+            }
+          });
+          choice.setAttribute("aria-controls", "selection-panel");
+          if (m.thumbUrl) {
+            const box = el("span", "chooser-thumb");
+            const img = el("img");
+            img.src = V.compactThumbUrl ? V.compactThumbUrl(m.thumbUrl, "card") : m.thumbUrl;
+            img.alt = ""; img.loading = "lazy"; img.decoding = "async"; img.width = 288; img.height = 162; img.referrerPolicy = "no-referrer";
+            const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(m.thumbUrl) : "";
+            if (ss) { img.srcset = ss; img.sizes = "144px"; }
+            img.addEventListener("error", () => box.remove());
+            box.append(img);
+            if (Number.isFinite(e.durationSeconds) && e.durationSeconds > 0) box.append(el("span", "chooser-thumb-dur", compactSeconds(e.durationSeconds)));
+            choice.append(box);
+          }
+          const text = el("span", "chooser-copy"), metaRow = el("span", "chooser-meta meta-chip-row");
+          const eDateInfo = V.describeEditDate ? V.describeEditDate(e) : null;
+          if (eDateInfo?.inlineLabel) metaRow.append(el("span", "chooser-date", eDateInfo.inlineLabel));
+          else if (Number.isFinite(m.time)) metaRow.append(el("span", "chooser-date", dateLabel(m.time)));
+          metaRow.append(el("span", "meta-chip", "YouTube 편집본"));
+          const eLikes = Number.isFinite(e.metrics?.likes?.value) ? e.metrics.likes.value : 0;
+          for (const chip of buildMetricChips({ views: m.maxViews, likes: eLikes })) metaRow.append(chip);
+          text.append(metaRow, el("strong", "chooser-title", stripChannelPrefix(e.title)));
+          const hook = editHookText(e, m.primaryBroadcast);
+          if (hook) text.append(el("span", "chooser-lead", hook));
+          choice.append(text);
+          row.append(choice);
+          const actWrap = el("div", "chooser-actions");
+          if (e.url && e.playbackStatus !== "restricted") {
+            const playA = link(e.url, "", "row-play is-yt-edit");
+            if (playA) {
+              playA.append(icon("youtube", "platform-icon tiny"), el("span", "row-play-label", "YouTube 재생 ↗"));
+              playA.setAttribute("aria-label", `${stripChannelPrefix(e.title)} YouTube 재생 (새 탭)`);
+              actWrap.append(playA);
+            }
+          }
+          if (actWrap.children.length) row.append(actWrap);
+          list.append(row);
+        }
+      }
+      if (replays.length) {
+        if (edits.length) list.append(el("h3", "chooser-section-title", `다시보기 VOD ${replays.length}편`));
+        for (const m of replays) list.append(chooserEntry(m.broadcast, trigger));
+      }
+      const times = members.map(m => m.time).filter(Number.isFinite).sort((a, b) => a - b);
+      const rangeTitle = times.length ? V.dateRangeLabel(times[0], times.at(-1)) + " · 영상 " + members.length + "편" : "영상 " + members.length + "편";
+      openDialog(rangeTitle, list, trigger);
+    }
+    function appendMapBubbles(plan, opts) {
+      const images = $("map-thumbnails"), svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("class", "atlas-connectors");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("viewBox", `0 0 ${Math.max(1, mapWidth)} ${plan.bubbleHeight + 24}`);
+      svg.style.height = (plan.bubbleHeight + 24) + "px";
+      const controls = [];
+      const wireKeys = (control) => control.addEventListener("keydown", e => {
+        let i = controls.indexOf(control);
+        if (e.key === "ArrowRight") i++; else if (e.key === "ArrowLeft") i--; else if (e.key === "Home") i = 0; else if (e.key === "End") i = controls.length - 1; else return;
+        e.preventDefault(); e.stopPropagation(); controls[Math.max(0, Math.min(controls.length - 1, i))]?.focus();
+      });
+      for (const bubble of plan.bubbles) {
+        const spec = opts.describeBubble(bubble);
+        if (!spec) continue;
+        const isYtEdit = Boolean(spec.isYoutubeEdit ?? opts.isYoutube);
+        const cardWrap = el("div", "atlas-bubble" + (isYtEdit ? " is-yt-bubble" : "") + (bubble.group ? " is-group" : "") + (bubble.selected ? " is-selected" : ""));
+        if (spec.broadcastIds.length) cardWrap.dataset.broadcastIds = spec.broadcastIds.join("|");
+        cardWrap.style.left = bubble.left + "px";
+        cardWrap.style.width = bubble.width + "px";
+        const mainBtn = button("atlas-bubble-main", null, () => (bubble.group && spec.onGroup ? spec.onGroup(mainBtn) : spec.onSelect(mainBtn)));
+        mainBtn.dataset.returnKey = spec.returnKey;
+        mainBtn.dataset.sourceZone = "map";
+        if (spec.broadcastId) mainBtn.dataset.broadcast = spec.broadcastId;
+        relationData(mainBtn, spec.broadcastIds, [], true);
+        mainBtn.setAttribute("aria-controls", bubble.group ? "info-dialog" : "selection-panel");
+        mainBtn.setAttribute("aria-pressed", String(bubble.selected));
+        const bubbleLabel = bubble.group ? `${spec.aria} · 외 ${bubble.members.length - 1}편 함께 보기` : spec.aria;
+        mainBtn.setAttribute("aria-label", bubbleLabel);
+        mainBtn.title = bubbleLabel;
+        if (bubble.thumbUrl) {
+          const media = el("span", "atlas-bubble-media");
+          const img = el("img", "atlas-image");
+          const rawBubbleUrl = bubble.thumbUrl;
+          const compactBubbleUrl = V.compactThumbUrl ? V.compactThumbUrl(rawBubbleUrl, "card") : rawBubbleUrl;
+          const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(rawBubbleUrl) : "";
+          img.src = compactBubbleUrl; img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+          img.width = bubble.frameWidth || 96; img.height = bubble.imageHeight || 54; img.referrerPolicy = "no-referrer";
+          if (ss) { img.srcset = ss; img.sizes = "112px"; }
+          relationData(img, spec.broadcastIds);
+          img.addEventListener("error", () => {
+            if (img.getAttribute("src") === compactBubbleUrl && compactBubbleUrl !== rawBubbleUrl) {
+              img.removeAttribute("srcset");
+              img.src = rawBubbleUrl;
+              return;
+            }
+            mediaContext.failedImageUrls.add(rawBubbleUrl);
+            media.classList.add("is-image-failed");
+            img.remove();
+          });
+          media.append(img);
+          const topTag = el("span", "atlas-bubble-top " + (spec.iconName === "youtube" ? (isYtEdit ? "is-yt-edit" : "is-yt-replay") : "is-chzzk"));
+          topTag.append(icon(spec.iconName, "platform-icon tiny"), el("span", "", spec.dateShort));
+          media.append(topTag);
+          if (spec.statViews >= 10000) {
+            const stat = el("span", "atlas-bubble-stat" + (spec.megaHit ? " is-mega" : ""), (spec.megaHit ? "🔥 " : "") + String(Math.round(spec.statViews / 1000) / 10).replace(/\.0$/, "") + "만");
+            media.append(stat);
+          }
+          mainBtn.append(media);
+        }
+        mainBtn.append(el("span", "atlas-bubble-title", spec.title));
+        cardWrap.append(mainBtn);
+        if (bubble.group) {
+          const noun = spec.groupNoun || opts.groupNoun;
+          const moreBtn = button("atlas-bubble-more", `+${bubble.members.length - 1}`, () => spec.onGroup(moreBtn));
+          moreBtn.setAttribute("aria-label", `${noun} ${bubble.members.length}편 모두 보기`);
+          moreBtn.title = `같은 기간 ${noun} ${bubble.members.length}편 보기`;
+          cardWrap.append(moreBtn);
+        }
+        const sx = bubble.left + bubble.width / 2, sy = Math.max(4, (plan.cardHeight || 68) - 2);
+        const tx = bubble.featured.x, ty = plan.bubbleHeight + 22, midY = Math.round((sy + ty) / 2);
+        const pathEl = document.createElementNS(svgNS, "path");
+        pathEl.setAttribute("d", `M ${sx.toFixed(1)} ${sy} C ${sx.toFixed(1)} ${midY}, ${tx.toFixed(1)} ${midY}, ${tx.toFixed(1)} ${ty}`);
+        relationData(pathEl, spec.broadcastIds);
+        svg.append(pathEl);
+        wireKeys(mainBtn);
+        controls.push(mainBtn);
+        images.append(cardWrap);
+      }
+      images.prepend(svg);
+    }
+    function renderBroadcasts(plan, otherCount = 0) {
+      const lane=$("map-points"),images=$("map-thumbnails");lane.replaceChildren();images.replaceChildren();mapButtons=[];
+      lane.style.height=plan.pointHeight+"px";
+      const showBubbles=Array.isArray(plan.bubbles)&&plan.bubbles.length>0;
+      if(showBubbles){
+        images.style.height=plan.bubbleHeight+"px";images.hidden=false;
+        appendMapBubbles(plan,{
+          isYoutube:false,
+          groupNoun:"핵심 방송",
+          describeBubble(bubble){
+            const fb=bubble.featured?.broadcast;if(!fb)return null;
+            const copy=viewerCopy(fb),rawClean=stripChannelPrefix(copy.title);
+            const cleanTitle=decorateStoryTitle(copy,rawClean,fb);
+            const useYt=(!fb.links?.vod||fb.links.vod.matchStatus!=="verified"||fb.links.vod.playbackStatus==="restricted")&&(fb.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&r.relationScope!=="same_day_shared");
+            return {
+              broadcastIds:bubble.members.map(m=>m.broadcast.id),
+              broadcastId:fb.id,
+              returnKey:`map-bubble-${fb.id}`,
+              iconName:useYt?"youtube":"chzzk",
+              dateShort:dateLabel(fb.time),
+              title:cleanTitle,
+              statViews:bubble.featured.maxViews||0,
+              megaHit:V.replayHitTier?V.replayHitTier(fb)==="mega":(bubble.featured.maxViews||0)>=20000,
+              aria:[dateLabel(fb.time),cleanTitle,formatViews(bubble.featured.maxViews)].filter(Boolean).join(" · "),
+              onSelect:mainBtn=>selectBroadcast(fb.id,mainBtn,bubble.featured.scene?.id||"","",false,"",{sourceZone:"map"}),
+              onGroup:moreBtn=>openGroup(bubble.members.map(m=>m.broadcast),moreBtn)
+            };
+          }
+        });
+      }else if(otherCount>0){
+        images.style.height="40px";images.hidden=false;
+        const bar=el("div","map-empty-kind-switch");
+        bar.append(el("span","","선택한 조건의 다시보기가 없습니다."),button("text-button","유튜브 버전 "+otherCount+"편 보기",()=>{applyVideoVersionMode("youtube");}));
+        images.append(bar);
+      }else{images.style.height="0px";images.hidden=true;}
+      const wirePointKeys=(control,controls)=>control.addEventListener("keydown",e=>{
+        let i=controls.indexOf(control);if(e.key==="ArrowRight")i++;else if(e.key==="ArrowLeft")i--;else if(e.key==="Home")i=0;else if(e.key==="End")i=controls.length-1;else return;
+        e.preventDefault();e.stopPropagation();controls[Math.max(0,Math.min(controls.length-1,i))]?.focus();
+      });
+      for(const group of plan.points){
+        const multi=group.items.length>1,only=group.items[0],choice=button("atlas-point"+(multi?" is-group":""),null,()=>multi?openGroup(group.items,choice):selectBroadcast(only.id,choice,"","",false,"",{sourceZone:"map"}));
+        choice.dataset.returnKey=`map-point-${group.items.map(b=>b.id).join("_")}`;
+        choice.dataset.sourceZone="map";
+        choice.style.left=group.left+"px";choice.style.width=group.width+"px";choice.dataset.broadcastIds=group.items.map(b=>b.id).join("|");if(!multi)choice.dataset.broadcast=only.id;
+        relationData(choice,group.items.map(b=>b.id),[],true);
+        choice.setAttribute("aria-controls",multi?"info-dialog":"selection-panel");
+        const title=group.items.map(b=>dateLabel(b.time)+" · "+viewerCopy(b).title).join(" / ");
+        choice.setAttribute("aria-label",multi?"방송 "+group.items.length+"편 선택 · "+title:title);choice.title=title;
+        for(const marker of group.markers){const diamond=el("span","atlas-diamond"+(marker.items.some(b=>b.id===state.selected&&!focusedStandaloneEdit)?" is-selected":"")+(marker.items.every(b=>!V.isSurfacedKeyBroadcast(b,state.replayWeight))?" is-record":""));
+          diamond.style.left=(marker.x-group.left)+"px";diamond.dataset.date=marker.date;diamond.dataset.markerIds=marker.items.map(b=>b.id).join("|");relationData(diamond,marker.items.map(b=>b.id));diamond.setAttribute("aria-hidden","true");choice.append(diamond);}
+        if(multi){
+          const badge=el("span","atlas-point-count"),val=el("i","atlas-count-value",String(group.items.length));
+          badge.style.left=Math.max(10,Math.min(group.width-10,group.x-group.left))+"px";
+          badge.setAttribute("aria-hidden","true");badge.append(val);choice.append(badge);
+        }
+        const hint=el("span","atlas-point-label",multi?V.dateRangeLabel(group.start,group.end)+" · 방송 "+group.items.length+"편":dateLabel(only.time)+" · "+viewerCopy(only).title);
+        const hintWidth=Math.min(264,mapWidth);hint.style.width=hintWidth+"px";hint.style.left=(Math.max(0,Math.min(mapWidth-hintWidth,group.x-hintWidth/2))-group.left)+"px";hint.setAttribute("aria-hidden","true");choice.append(hint);
+        wirePointKeys(choice,mapButtons);mapButtons.push(choice);lane.append(choice);
+      }
+      const all=$("atlas-scenes");if(all)all.hidden=true;
+    }
+    function renderCombinedMap(plan) {
+      const lane=$("map-points"),images=$("map-thumbnails");lane.replaceChildren();images.replaceChildren();mapButtons=[];
+      lane.style.height=plan.pointHeight+"px";
+      const showBubbles=Array.isArray(plan.bubbles)&&plan.bubbles.length>0;
+      if(showBubbles){
+        images.style.height=plan.bubbleHeight+"px";images.hidden=false;
+        appendMapBubbles(plan,{
+          isYoutube:false,
+          groupNoun:"핵심 영상",
+          describeBubble(bubble){
+            const ft=bubble.featured;if(!ft)return null;
+            if(ft.entryKind==="youtube"&&ft.edit){
+              const e=ft.edit,cleanTitle=stripChannelPrefix(e.title);
+              const firstScene=e.verifiedIntervals?.find(iv=>iv.sceneId)?.sceneId||"";
+              const relIds=[...new Set(bubble.members.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean))];
+              return {
+                isYoutubeEdit:true,
+                groupNoun:"유튜브·다시보기",
+                broadcastIds:relIds,
+                broadcastId:ft.primaryBroadcast?.id||"",
+                returnKey:`map-yt-${e.videoId||e.url}`,
+                iconName:"youtube",
+                dateShort:dateLabel(ft.time),
+                title:cleanTitle,
+                statViews:ft.maxViews||0,
+                megaHit:V.editHitTier(e)==="mega",
+                aria:[dateLabel(ft.time),cleanTitle,formatViews(ft.maxViews)].filter(Boolean).join(" · "),
+                onSelect:mainBtn=>ft.primaryBroadcast
+                  ? selectBroadcast(ft.primaryBroadcast.id,mainBtn,firstScene,e.videoId||"",false,e.videoId||"",{sourceZone:"map",explicitScene:false})
+                  : selectStandaloneEdit(e,mainBtn,false,{sourceZone:"map"}),
+                onGroup:moreBtn=>openCombinedGroup(bubble.members,moreBtn)
+              };
+            }
+            const fb=ft.broadcast;if(!fb)return null;
+            const copy=viewerCopy(fb),rawClean=stripChannelPrefix(copy.title);
+            const cleanTitle=decorateStoryTitle(copy,rawClean,fb);
+            const useYt=(!fb.links?.vod||fb.links.vod.matchStatus!=="verified"||fb.links.vod.playbackStatus==="restricted")&&(fb.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&r.relationScope!=="same_day_shared");
+            const relIds=[...new Set(bubble.members.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean))];
+            return {
+              isYoutubeEdit:false,
+              groupNoun:"유튜브·다시보기",
+              broadcastIds:relIds,
+              broadcastId:fb.id,
+              returnKey:`map-bubble-${fb.id}`,
+              iconName:useYt?"youtube":"chzzk",
+              dateShort:dateLabel(fb.time),
+              title:cleanTitle,
+              statViews:ft.maxViews||0,
+              megaHit:V.replayHitTier?V.replayHitTier(fb)==="mega":(ft.maxViews||0)>=50000,
+              aria:[dateLabel(fb.time),cleanTitle,formatViews(ft.maxViews)].filter(Boolean).join(" · "),
+              onSelect:mainBtn=>selectBroadcast(fb.id,mainBtn,ft.scene?.id||"","",false,"",{sourceZone:"map"}),
+              onGroup:moreBtn=>openCombinedGroup(bubble.members,moreBtn)
+            };
+          }
+        });
+      }else{images.style.height="0px";images.hidden=true;}
+      const wirePointKeys=(control,controls)=>control.addEventListener("keydown",e=>{
+        let i=controls.indexOf(control);if(e.key==="ArrowRight")i++;else if(e.key==="ArrowLeft")i--;else if(e.key==="Home")i=0;else if(e.key==="End")i=controls.length-1;else return;
+        e.preventDefault();e.stopPropagation();controls[Math.max(0,Math.min(controls.length-1,i))]?.focus();
+      });
+      for(const group of plan.points){
+        const multi=group.items.length>1,only=group.items[0];
+        const hasYt=group.items.some(m=>m.entryKind==="youtube"),hasRep=group.items.some(m=>m.entryKind==="replay");
+        const relIds=[...new Set(group.items.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean))];
+        const activateSingle=triggerEl=>{
+          if(only.entryKind==="youtube"){
+            const firstScene=only.edit.verifiedIntervals?.find(iv=>iv.sceneId)?.sceneId||"";
+            if(only.primaryBroadcast)selectBroadcast(only.primaryBroadcast.id,triggerEl,firstScene,only.edit.videoId||"",false,only.edit.videoId||"",{sourceZone:"map",explicitScene:false});
+            else selectStandaloneEdit(only.edit,triggerEl,false,{sourceZone:"map"});
+          }else{
+            selectBroadcast(only.broadcast.id,triggerEl,"","",false,"",{sourceZone:"map"});
+          }
+        };
+        const choice=button("atlas-point"+(hasYt&&!hasRep?" is-yt-point":"")+(multi?" is-group":""),null,()=>multi?openCombinedGroup(group.items,choice):activateSingle(choice));
+        choice.dataset.returnKey=`map-mix-pt-${group.items.map(m=>m.entryKind==="youtube"?(m.edit.videoId||m.dateStr):m.broadcast.id).join("_")}`;
+        choice.dataset.sourceZone="map";
+        choice.style.left=group.left+"px";choice.style.width=group.width+"px";
+        if(relIds.length)choice.dataset.broadcastIds=relIds.join("|");
+        if(!multi&&only.entryKind==="replay")choice.dataset.broadcast=only.broadcast.id;
+        relationData(choice,relIds,[],true);
+        choice.setAttribute("aria-controls",multi?"info-dialog":"selection-panel");
+        const titleTxt=group.items.map(m=>m.entryKind==="youtube"?`${dateLabel(m.time)} · ${stripChannelPrefix(m.edit.title)}`:`${dateLabel(m.broadcast.time)} · ${viewerCopy(m.broadcast).title}`).join(" / ");
+        choice.setAttribute("aria-label",multi?`영상 ${group.items.length}편 · ${titleTxt}`:titleTxt);choice.title=titleTxt;
+        for(const marker of group.markers){
+          const markerHasYt=marker.items.some(m=>m.entryKind==="youtube");
+          const markerSel=marker.items.some(m=>m.entryKind==="youtube"
+            ? ((focusedEditVideoId||state.focusedVideo)&&m.edit.videoId===(focusedEditVideoId||state.focusedVideo))
+            : (m.broadcast.id===state.selected&&!focusedStandaloneEdit));
+          const effRw=V.effectiveReplayCutoff?V.effectiveReplayCutoff(state,win?.viewport?.days):(V.replayScoreThreshold?V.replayScoreThreshold(state.replayWeight):state.replayWeight);
+          const allRecOnly=marker.items.every(m=>m.entryKind==="replay"&&!V.isSurfacedKeyBroadcast(m.broadcast,effRw));
+          const diamond=el("span","atlas-diamond"+(markerHasYt?" is-yt-diamond":"")+(markerSel?" is-selected":"")+(allRecOnly?" is-record":""));
+          diamond.style.left=(marker.x-group.left)+"px";diamond.dataset.date=marker.date;
+          relationData(diamond,marker.items.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean));
+          diamond.setAttribute("aria-hidden","true");choice.append(diamond);
+        }
+        if(multi){
+          const badge=el("span","atlas-point-count"+(hasYt&&!hasRep?" is-yt":""),null),val=el("i","atlas-count-value",String(group.items.length));
+          badge.style.left=Math.max(10,Math.min(group.width-10,group.x-group.left))+"px";
+          badge.setAttribute("aria-hidden","true");badge.append(val);choice.append(badge);
+        }
+        const singleLabel=only.entryKind==="youtube"?`${dateLabel(only.time)} · ${stripChannelPrefix(only.edit.title)}`:`${dateLabel(only.broadcast.time)} · ${viewerCopy(only.broadcast).title}`;
+        const hint=el("span","atlas-point-label",multi?`${V.dateRangeLabel(group.start,group.end)} · 영상 ${group.items.length}편`:singleLabel);
+        const hintWidth=Math.min(264,mapWidth);hint.style.width=hintWidth+"px";hint.style.left=(Math.max(0,Math.min(mapWidth-hintWidth,group.x-hintWidth/2))-group.left)+"px";hint.setAttribute("aria-hidden","true");choice.append(hint);
+        wirePointKeys(choice,mapButtons);mapButtons.push(choice);lane.append(choice);
+      }
+      const all=$("atlas-scenes");if(all)all.hidden=true;
+    }
+    function renderEditMap(plan, otherCount = 0) {
+      const lane=$("map-points"),images=$("map-thumbnails");lane.replaceChildren();images.replaceChildren();mapButtons=[];
+      lane.style.height=plan.pointHeight+"px";
+      const showBubbles=Array.isArray(plan.bubbles)&&plan.bubbles.length>0;
+      if(showBubbles){
+        const bubbleHitThreshold=V.hasCustomEditWeight(state)?Math.max(45,Number(state.youtubeWeight)||V.DEFAULT_EDIT_KEY_WEIGHT):null;
+        images.style.height=plan.bubbleHeight+"px";images.hidden=false;
+        appendMapBubbles(plan,{
+          isYoutube:true,
+          groupNoun:state.videoKind==="youtube_short"?"YouTube 쇼츠":"YouTube 편집본",
+          describeBubble(bubble){
+            const fe=bubble.featured;if(!fe?.edit)return null;
+            const e=fe.edit,cleanTitle=stripChannelPrefix(e.title);
+            const firstScene=e.verifiedIntervals?.find(iv=>iv.sceneId)?.sceneId||"";
+            const relIds=bubble.members.map(m=>m.primaryBroadcast?.id).filter(Boolean);
+            const isShortItem=Boolean(e.videoKind==="youtube_short"||e.isShort);
+            return {
+              broadcastIds:relIds,
+              broadcastId:fe.primaryBroadcast?.id||"",
+              returnKey:`map-yt-${e.videoId||e.url}`,
+              iconName:"youtube",
+              dateShort:dateLabel(fe.time),
+              title:cleanTitle,
+              statViews:fe.maxViews||0,
+              megaHit:(isShortItem?V.shortHitTier(e,bubbleHitThreshold):V.editHitTier(e,bubbleHitThreshold))==="mega",
+              aria:[dateLabel(fe.time),cleanTitle,formatViews(fe.maxViews)].filter(Boolean).join(" · "),
+              onSelect:mainBtn=>fe.primaryBroadcast
+                ? selectBroadcast(fe.primaryBroadcast.id,mainBtn,firstScene,e.videoId||"",false,e.videoId||"",{sourceZone:"map",explicitScene:false})
+                : selectStandaloneEdit(e,mainBtn,false,{sourceZone:"map"}),
+              onGroup:moreBtn=>openEditGroup(bubble.members,moreBtn)
+            };
+          }
+        });
+      }else if(otherCount>0){
+        images.style.height="40px";images.hidden=false;
+        const bar=el("div","map-empty-kind-switch");
+        bar.append(el("span","",state.videoKind==="youtube_short"?"선택한 조건의 쇼츠 영상이 없습니다.":"선택한 조건의 유튜브 편집 영상이 없습니다."),button("text-button","다시보기 버전 "+otherCount+"편 보기",()=>{applyVideoVersionMode("replay");}));
+        images.append(bar);
+      }else{images.style.height="0px";images.hidden=true;}
+      const wirePointKeys=(control,controls)=>control.addEventListener("keydown",e=>{
+        let i=controls.indexOf(control);if(e.key==="ArrowRight")i++;else if(e.key==="ArrowLeft")i--;else if(e.key==="Home")i=0;else if(e.key==="End")i=controls.length-1;else return;
+        e.preventDefault();e.stopPropagation();controls[Math.max(0,Math.min(controls.length-1,i))]?.focus();
+      });
+      for(const group of plan.points){
+        const multi=group.items.length>1,only=group.items[0];
+        const firstScene=only.edit.verifiedIntervals?.find(iv=>iv.sceneId)?.sceneId||"";
+        const relIds=[...new Set(group.items.map(m=>m.primaryBroadcast?.id).filter(Boolean))];
+        const choice=button("atlas-point is-yt-point"+(multi?" is-group":""),null,()=>multi?openEditGroup(group.items,choice):(only.primaryBroadcast?selectBroadcast(only.primaryBroadcast.id,choice,firstScene,only.edit.videoId||"",false,only.edit.videoId||"",{sourceZone:"map",explicitScene:false}):selectStandaloneEdit(only.edit,choice,false,{sourceZone:"map"})));
+        choice.dataset.returnKey=`map-yt-pt-${group.items.map(m=>m.edit.videoId||m.dateStr).join("_")}`;
+        choice.dataset.sourceZone="map";
+        choice.style.left=group.left+"px";choice.style.width=group.width+"px";
+        if(relIds.length)choice.dataset.broadcastIds=relIds.join("|");
+        relationData(choice,relIds,[],true);
+        choice.setAttribute("aria-controls",multi?"info-dialog":"selection-panel");
+        const titleTxt=group.items.map(m=>dateLabel(m.time)+" · "+stripChannelPrefix(m.edit.title)).join(" / ");
+        choice.setAttribute("aria-label",multi?`YouTube 편집본 ${group.items.length}편 · ${titleTxt}`:titleTxt);choice.title=titleTxt;
+        for(const marker of group.markers){
+          const activeSel=marker.items.some(m=>(focusedEditVideoId||state.focusedVideo)&&m.edit.videoId===(focusedEditVideoId||state.focusedVideo));
+          const diamond=el("span","atlas-diamond is-yt-diamond"+(activeSel?" is-selected":""));
+          diamond.style.left=(marker.x-group.left)+"px";diamond.dataset.date=marker.date;
+          relationData(diamond,marker.items.map(m=>m.primaryBroadcast?.id).filter(Boolean));diamond.setAttribute("aria-hidden","true");choice.append(diamond);
+        }
+        if(multi){
+          const badge=el("span","atlas-point-count is-yt"),val=el("i","atlas-count-value",String(group.items.length));
+          badge.style.left=Math.max(10,Math.min(group.width-10,group.x-group.left))+"px";
+          badge.setAttribute("aria-hidden","true");badge.append(val);choice.append(badge);
+        }
+        const hint=el("span","atlas-point-label",multi?`${V.dateRangeLabel(group.start,group.end)} · 유튜브 ${group.items.length}편`:`${dateLabel(only.time)} · ${stripChannelPrefix(only.edit.title)}`);
+        const hintWidth=Math.min(264,mapWidth);hint.style.width=hintWidth+"px";hint.style.left=(Math.max(0,Math.min(mapWidth-hintWidth,group.x-hintWidth/2))-group.left)+"px";hint.setAttribute("aria-hidden","true");choice.append(hint);
+        wirePointKeys(choice,mapButtons);mapButtons.push(choice);lane.append(choice);
+      }
+      const all=$("atlas-scenes");if(all)all.hidden=true;
+    }
+    function renderCombinedMap(plan) {
+      const lane=$("map-points"),images=$("map-thumbnails");lane.replaceChildren();images.replaceChildren();mapButtons=[];
+      lane.style.height=plan.pointHeight+"px";
+      const showBubbles=Array.isArray(plan.bubbles)&&plan.bubbles.length>0;
+      if(showBubbles){
+        images.style.height=plan.bubbleHeight+"px";images.hidden=false;
+        appendMapBubbles(plan,{
+          isYoutube:false,
+          groupNoun:"핵심 영상",
+          describeBubble(bubble){
+            const ft=bubble.featured;if(!ft)return null;
+            if(ft.entryKind==="youtube"&&ft.edit){
+              const e=ft.edit,cleanTitle=stripChannelPrefix(e.title);
+              const firstScene=e.verifiedIntervals?.find(iv=>iv.sceneId)?.sceneId||"";
+              const relIds=[...new Set(bubble.members.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean))];
+              return {
+                isYoutubeEdit:true,
+                groupNoun:"유튜브·다시보기",
+                broadcastIds:relIds,
+                broadcastId:ft.primaryBroadcast?.id||"",
+                returnKey:`map-yt-${e.videoId||e.url}`,
+                iconName:"youtube",
+                dateShort:dateLabel(ft.time),
+                title:cleanTitle,
+                statViews:ft.maxViews||0,
+                megaHit:V.editHitTier(e)==="mega",
+                aria:[dateLabel(ft.time),cleanTitle,formatViews(ft.maxViews)].filter(Boolean).join(" · "),
+                onSelect:mainBtn=>ft.primaryBroadcast
+                  ? selectBroadcast(ft.primaryBroadcast.id,mainBtn,firstScene,e.videoId||"",false,e.videoId||"",{sourceZone:"map",explicitScene:false})
+                  : selectStandaloneEdit(e,mainBtn,false,{sourceZone:"map"}),
+                onGroup:moreBtn=>openCombinedGroup(bubble.members,moreBtn)
+              };
+            }
+            const fb=ft.broadcast;if(!fb)return null;
+            const copy=viewerCopy(fb),rawClean=stripChannelPrefix(copy.title);
+            const cleanTitle=decorateStoryTitle(copy,rawClean,fb);
+            const useYt=(!fb.links?.vod||fb.links.vod.matchStatus!=="verified"||fb.links.vod.playbackStatus==="restricted")&&(fb.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&r.relationScope!=="same_day_shared");
+            const relIds=[...new Set(bubble.members.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean))];
+            return {
+              isYoutubeEdit:false,
+              groupNoun:"유튜브·다시보기",
+              broadcastIds:relIds,
+              broadcastId:fb.id,
+              returnKey:`map-bubble-${fb.id}`,
+              iconName:useYt?"youtube":"chzzk",
+              dateShort:dateLabel(fb.time),
+              title:cleanTitle,
+              statViews:ft.maxViews||0,
+              megaHit:V.replayHitTier?V.replayHitTier(fb)==="mega":(ft.maxViews||0)>=50000,
+              aria:[dateLabel(fb.time),cleanTitle,formatViews(ft.maxViews)].filter(Boolean).join(" · "),
+              onSelect:mainBtn=>selectBroadcast(fb.id,mainBtn,ft.scene?.id||"","",false,"",{sourceZone:"map"}),
+              onGroup:moreBtn=>openCombinedGroup(bubble.members,moreBtn)
+            };
+          }
+        });
+      }else{images.style.height="0px";images.hidden=true;}
+      const wirePointKeys=(control,controls)=>control.addEventListener("keydown",e=>{
+        let i=controls.indexOf(control);if(e.key==="ArrowRight")i++;else if(e.key==="ArrowLeft")i--;else if(e.key==="Home")i=0;else if(e.key==="End")i=controls.length-1;else return;
+        e.preventDefault();e.stopPropagation();controls[Math.max(0,Math.min(controls.length-1,i))]?.focus();
+      });
+      for(const group of plan.points){
+        const multi=group.items.length>1,only=group.items[0];
+        const hasYt=group.items.some(m=>m.entryKind==="youtube"),hasRep=group.items.some(m=>m.entryKind==="replay");
+        const relIds=[...new Set(group.items.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean))];
+        const activateSingle=triggerEl=>{
+          if(only.entryKind==="youtube"){
+            const firstScene=only.edit.verifiedIntervals?.find(iv=>iv.sceneId)?.sceneId||"";
+            if(only.primaryBroadcast)selectBroadcast(only.primaryBroadcast.id,triggerEl,firstScene,only.edit.videoId||"",false,only.edit.videoId||"",{sourceZone:"map",explicitScene:false});
+            else selectStandaloneEdit(only.edit,triggerEl,false,{sourceZone:"map"});
+          }else{
+            selectBroadcast(only.broadcast.id,triggerEl,"","",false,"",{sourceZone:"map"});
+          }
+        };
+        const choice=button("atlas-point"+(hasYt&&!hasRep?" is-yt-point":"")+(multi?" is-group":""),null,()=>multi?openCombinedGroup(group.items,choice):activateSingle(choice));
+        choice.dataset.returnKey=`map-mix-pt-${group.items.map(m=>m.entryKind==="youtube"?(m.edit.videoId||m.dateStr):m.broadcast.id).join("_")}`;
+        choice.dataset.sourceZone="map";
+        choice.style.left=group.left+"px";choice.style.width=group.width+"px";
+        if(relIds.length)choice.dataset.broadcastIds=relIds.join("|");
+        if(!multi&&only.entryKind==="replay")choice.dataset.broadcast=only.broadcast.id;
+        relationData(choice,relIds,[],true);
+        choice.setAttribute("aria-controls",multi?"info-dialog":"selection-panel");
+        const titleTxt=group.items.map(m=>m.entryKind==="youtube"?`${dateLabel(m.time)} · ${stripChannelPrefix(m.edit.title)}`:`${dateLabel(m.broadcast.time)} · ${viewerCopy(m.broadcast).title}`).join(" / ");
+        choice.setAttribute("aria-label",multi?`영상 ${group.items.length}편 · ${titleTxt}`:titleTxt);choice.title=titleTxt;
+        for(const marker of group.markers){
+          const markerHasYt=marker.items.some(m=>m.entryKind==="youtube");
+          const markerSel=marker.items.some(m=>m.entryKind==="youtube"
+            ? ((focusedEditVideoId||state.focusedVideo)&&m.edit.videoId===(focusedEditVideoId||state.focusedVideo))
+            : (m.broadcast.id===state.selected&&!focusedStandaloneEdit));
+          const effRw=V.effectiveReplayCutoff?V.effectiveReplayCutoff(state,win?.viewport?.days):(V.replayScoreThreshold?V.replayScoreThreshold(state.replayWeight):state.replayWeight);
+          const allRecOnly=marker.items.every(m=>m.entryKind==="replay"&&!V.isSurfacedKeyBroadcast(m.broadcast,effRw));
+          const diamond=el("span","atlas-diamond"+(markerHasYt?" is-yt-diamond":"")+(markerSel?" is-selected":"")+(allRecOnly?" is-record":""));
+          diamond.style.left=(marker.x-group.left)+"px";diamond.dataset.date=marker.date;
+          relationData(diamond,marker.items.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean));
+          diamond.setAttribute("aria-hidden","true");choice.append(diamond);
+        }
+        if(multi){
+          const badge=el("span","atlas-point-count"+(hasYt&&!hasRep?" is-yt":""),null),val=el("i","atlas-count-value",String(group.items.length));
+          badge.style.left=Math.max(10,Math.min(group.width-10,group.x-group.left))+"px";
+          badge.setAttribute("aria-hidden","true");badge.append(val);choice.append(badge);
+        }
+        const singleLabel=only.entryKind==="youtube"?`${dateLabel(only.time)} · ${stripChannelPrefix(only.edit.title)}`:`${dateLabel(only.broadcast.time)} · ${viewerCopy(only.broadcast).title}`;
+        const hint=el("span","atlas-point-label",multi?`${V.dateRangeLabel(group.start,group.end)} · 영상 ${group.items.length}편`:singleLabel);
+        const hintWidth=Math.min(264,mapWidth);hint.style.width=hintWidth+"px";hint.style.left=(Math.max(0,Math.min(mapWidth-hintWidth,group.x-hintWidth/2))-group.left)+"px";hint.setAttribute("aria-hidden","true");choice.append(hint);
+        wirePointKeys(choice,mapButtons);mapButtons.push(choice);lane.append(choice);
+      }
+      const all=$("atlas-scenes");if(all)all.hidden=true;
+    }
+    function renderOverview() {
+      const domain=win.domain,span=domain.endExclusive-domain.start,track=$("overview-track");
+      $("overview-window").style.left=((state.viewStart-domain.start)/span*100)+"%";
+      $("overview-window").style.width=((state.viewEnd-state.viewStart)/span*100)+"%";
+      track.setAttribute("aria-valuenow",String(Math.round(((state.viewStart+state.viewEnd)/2-domain.start)/span*100)));
+      track.setAttribute("aria-valuetext",dateLong(win.period.start)+"–"+dateLong(win.period.end));
+      $("overview-start").textContent=dateLong(domain.start);$("overview-end").textContent=dateLong(domain.end);
+    }
+    function renderMap() {
+      const viewport=win.viewport,showReaction=true,unit="점";
+      const context=V.mapContext(win,state,data,model.eventMap,{unifiedReplayOnly});
+      const scopeChartKey=context.active?`${state.event}|${state.category}|${state.monthScope}|${state.sceneOnly}|${state.playableOnly}|${(state.search||"").trim()}`:"";
+      let scopedAllBroadcasts=model.catalog, chart;
+      if (context.active) {
+        let entry = scopedChartCache.get(scopeChartKey);
+        if (!entry) {
+          const filteredRows = V.visible(model.catalog, { ...state, monthScope: "" }, data, model.eventMap);
+          entry = { broadcasts: filteredRows, idSet: new Set(filteredRows.map(b => b.id)), chart: H.reactionModel(H.prepare({ ...data, broadcasts: filteredRows }), scores) };
+          if (scopedChartCache.size >= 24) scopedChartCache.delete(scopedChartCache.keys().next().value);
+          scopedChartCache.set(scopeChartKey, entry);
+        }
+        scopedAllBroadcasts = entry.broadcasts;
+        chart = entry.chart;
+      } else {
+        chart = chartsFor(state.category).reaction;
+      }
+      const scopedIdSet = context.active ? scopedChartCache.get(scopeChartKey).idSet : null;
+      response=H.responseRange(chart,win.period);
+      for(const day of response.days){
+        if(day.value==null&&day.broadcasts?.length){
+          const best=day.broadcasts.reduce((mx,b)=>Math.max(mx,scoreOfBroadcast(b)??-1),-1);
+          if(best>=0){
+            day.value=best;
+            day.peakBroadcastIds=day.broadcasts.filter(b=>scoreOfBroadcast(b)===best).map(b=>b.id);
+          }
+        }
+      }
+      const mappedCount=(context.active?scopedAllBroadcasts.filter(b=>b.time+D.DAY/2>=viewport.start&&b.time+D.DAY/2<viewport.endExclusive):win.candidates).filter(b=>Number.isFinite(scoreOfBroadcast(b))).length;
+      $("response-title").textContent=scoreBasis;
+      $("response-missing-label").textContent="미산정";
+      const oldFocused=document.activeElement?.dataset.heatmapDate;
+      mapWidth=Math.max(1,scroller.clientWidth||600);const canvas=$("map-canvas");canvas.style.minWidth="0";canvas.style.width="100%";
+      canvas.style.setProperty("--heat-gap",mapWidth/viewport.days>=3?"1px":"0px");
+      const scale={maximum:100,thresholds:[25,50,75],height:v=>H.barPercent(v,100),ticks:[0,50,100].map(v=>({value:v,percent:v}))};
+      const allMapEvents=context.active
+        ? (state.event?win.events.filter(e=>e.id===state.event):win.events.filter(e=>model.catalog.some(b=>scopedIdSet.has(b.id)&&(b.eventIds||[]).includes(e.id))))
+        : win.events;
+      const mapEvents=allMapEvents.filter(e=>!e?.isDerivedCollab||e.id===state.event);
+      const showMonths=true,laid=V.eventLayout(mapEvents,viewport,mapWidth,{activeEventId:state.event}),eventRows=Math.max(0,...laid.map(item=>item.row+1)),eventRowHeight=mapWidth<500?44:34,eventHeight=eventRows*eventRowHeight;
+      canvas.style.setProperty("--activity-row",eventRowHeight+"px");
+      const visibleRows=context.records;
+      const broadcastPlan=V.broadcastLayout(visibleRows,state.selected,state.scene,viewport,mapWidth,mediaContext);
+      const isShortsMode=state.videoKind==="youtube_short";
+      const {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys}=isShortsMode
+        ? shortsForCurrentScope(collectedShorts())
+        : editsForCurrentScope(collectedEdits());
+      const mapEdits=V.useAllEditsInScope(state)?scopedEditsAll:(scopedEditsKeys||scopedEditsAll);
+      const editPlan=V.editBubbleLayout(mapEdits,focusedEditVideoId||state.focusedVideo,viewport,mapWidth,model,{...mediaContext,activeEvent:model.eventMap.get(state.event)||null});
+      const shortsPillState=isShortsMode?state:{...state,videoKind:"youtube_short"};
+      const ytPillState=(!isShortsMode&&!unifiedReplayOnly)?state:{...state,videoKind:"youtube_edit"};
+      const shortsScopeRes=isShortsMode
+        ? {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys}
+        : shortsForCurrentScope(collectedShorts(),{stateOverride:shortsPillState,unifiedReplayOnly:false});
+      const shortsFilteredCount=V.useAllEditsInScope(shortsPillState)?shortsScopeRes.scopedAll.length:(shortsScopeRes.scopedKeys||shortsScopeRes.scopedAll).length;
+      const ytScopeRes=(!isShortsMode&&!unifiedReplayOnly)
+        ? {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys}
+        : editsForCurrentScope(collectedEdits(),{stateOverride:ytPillState,unifiedReplayOnly:false});
+      const ytFilteredCount=V.useAllEditsInScope(ytPillState)?ytScopeRes.scopedAll.length:(ytScopeRes.scopedKeys||ytScopeRes.scopedAll).length;
+      const shortCountInScope=collectedShorts().length;
+      const versionMode=isShortsMode?"shorts":(state.videoKind==="youtube_edit"?"youtube":(unifiedReplayOnly?"replay":"all"));
+      const isCombinedMap=versionMode==="all"&&mapKeyKind!=="replay"&&mapKeyKind!=="youtube"&&mapKeyKind!=="shorts"&&broadcastPlan.candidateCount>0&&editPlan.candidateCount>0;
+      const isYoutubeMap=!isCombinedMap&&(versionMode==="youtube"||versionMode==="shorts"||(versionMode==="all"&&mapKeyKind==="youtube")||(versionMode==="all"&&broadcastPlan.candidateCount===0&&editPlan.candidateCount>0));
+      const combinedPlan=isCombinedMap
+        ? V.combinedMapLayout(visibleRows,mapEdits,{...state,focusedVideo:focusedEditVideoId||state.focusedVideo},viewport,mapWidth,model,{...mediaContext,activeEvent:model.eventMap.get(state.event)||null})
+        : null;
+      for(const btn of document.querySelectorAll("#map-key-switch [data-map-key-kind]")){
+        if(btn.dataset.mapKeyKind==="shorts")btn.hidden=shortCountInScope===0&&!isShortsMode;
+        btn.setAttribute("aria-pressed",String(btn.dataset.mapKeyKind===versionMode));
+      }
+      if($("map-key-replay-count"))$("map-key-replay-count").textContent=String(broadcastPlan.candidateCount);
+      if($("map-key-youtube-count")){
+        $("map-key-youtube-count").textContent=String(ytFilteredCount);
+      }
+      if($("map-key-shorts-count"))$("map-key-shorts-count").textContent=String(isShortsMode?editPlan.candidateCount:shortsFilteredCount);
+      const showAllBoth=V.useAllReplaysInScope(state)&&V.useAllEditsInScope(state);
+      const showAllPoints=isCombinedMap?showAllBoth:(isYoutubeMap?V.useAllEditsInScope(state):V.useAllReplaysInScope(state));
+      $("map-points").setAttribute("aria-label",isCombinedMap?(showAllPoints?"영상 날짜":"핵심 영상 날짜"):(isYoutubeMap?(showAllPoints?"유튜브 편집본 날짜":"핵심 유튜브 편집본 날짜"):(showAllPoints?"방송 날짜":"핵심 방송 날짜")));
+      $("map-months").hidden=!showMonths;$("map-events").hidden=!eventHeight;$("map-events").style.height=eventHeight+"px";$("map-labels").replaceChildren();
+      const activeThumbHeight=isCombinedMap
+        ? (combinedPlan.bubbles.length?combinedPlan.bubbleHeight:0)
+        : (isYoutubeMap
+          ? (editPlan.bubbles.length?editPlan.bubbleHeight:(broadcastPlan.candidateCount>0?40:0))
+          : (broadcastPlan.bubbles.length?broadcastPlan.bubbleHeight:(editPlan.candidateCount>0?40:0)));
+      for(const [name,label,height,show]of [
+        ["thumbnails",isCombinedMap?"핵심 영상":(isYoutubeMap?"핵심 유튜브":"핵심 다시보기"),activeThumbHeight,activeThumbHeight>0],
+        ["points",isCombinedMap?(showAllPoints?"영상 날짜":"핵심 날짜"):(isYoutubeMap?(showAllPoints?"유튜브 날짜":"핵심 유튜브 날짜"):(showAllPoints?"방송":"핵심 방송")),44,true],
+        ["months","월",30,showMonths],
+        ["events","활동",eventHeight,!!eventHeight],
+        ["heatmap","",116,true],
+        ["axis","날짜",28,true]
+      ]){if(!show)continue;const n=el("span","lane-label",label);n.dataset.lane=name;n.style.height=height+"px";$("map-labels").append(n);}
+      for(const id of ["map-thumbnails","map-points","map-months","map-events","map-heatmap","map-axis"])$(id).replaceChildren();
+      const pos=time=>V.position(time,viewport,true);
+      if(isCombinedMap)renderCombinedMap(combinedPlan);
+      else if(isYoutubeMap)renderEditMap(editPlan,broadcastPlan.candidateCount);
+      else renderBroadcasts(broadcastPlan,editPlan.candidateCount);
+      if(showMonths){let time=D.monthStart(win.period.start);while(time<viewport.endExclusive){const next=new Date(time);next.setUTCMonth(next.getUTCMonth()+1);const left=Math.max(time,viewport.start),right=Math.min(next.getTime(),viewport.endExclusive),month=D.iso(time).slice(0,7);
+        const monthPixels=(right-left)/(viewport.endExclusive-viewport.start)*mapWidth;
+        const n=button("month-band",monthPixels>=32?`${new Date(time).getUTCMonth()+1}월`:"",()=>setMonth(month));n.dataset.month=month;n.setAttribute("aria-pressed",String(state.monthScope===month));n.setAttribute("aria-label",month+" 방송 선택");n.title=month+" 방송 선택";n.style.setProperty("--x",V.position(left,viewport)+"%");n.style.setProperty("--w",(right-left)/(viewport.endExclusive-viewport.start)*100+"%");$("map-months").append(n);time=next.getTime();}}
+      const storyTrackItems=laid.filter(it=>it.isStoryTrack);
+      if(storyTrackItems.length){
+        const storyRowIdx=storyTrackItems[0].row;
+        const minA=Math.min(...storyTrackItems.map(x=>x.startPx)),maxA=Math.max(...storyTrackItems.map(x=>x.endPx));
+        const minL=Math.min(...storyTrackItems.map(x=>x.labelStart));
+        const rail=el("div","atlas-story-rail");
+        rail.setAttribute("aria-hidden","true");
+        rail.style.top=(storyRowIdx*eventRowHeight)+"px";
+        rail.style.height=eventRowHeight+"px";
+        rail.style.left=Math.max(0,minA)+"px";
+        rail.style.width=Math.max(12,maxA-minA)+"px";
+        $("map-events").append(rail);
+        if(minL>=42 && storyTrackItems.length>1){
+          const prefix=el("span","atlas-story-track-tag","명조 스토리");
+          prefix.setAttribute("aria-hidden","true");
+          prefix.style.top=(storyRowIdx*eventRowHeight)+"px";
+          prefix.style.left=Math.max(0,minL-72)+"px";
+          $("map-events").append(prefix);
+        }
+      }
+      for(const item of laid){
+        const e=item.event,rangeKey=item.ranges.map(r=>r.startDate+"/"+r.endDate).join("|"),c=button("activity-anchor"+(item.single?" is-day":" is-range")+(item.episodic?" is-episodic":"")+(item.isStoryTrack?" is-story-track":"")+(item.above?" label-above":"")+(item.inside?" label-inside":""),null,()=>setEvent(e.id,rangeKey,true));
+        c.style.left=item.start+"px";c.style.width=(item.end-item.start)+"px";c.style.top=(item.row*eventRowHeight)+"px";c.dataset.event=e.id;c.dataset.kind=e.kind;if(item.isStoryTrack)c.dataset.storyTrack="true";c.dataset.range=rangeKey;c.setAttribute("aria-pressed",String(state.event===e.id));c.classList.toggle("label-before",item.before);
+        relationData(c,[],[e.id],true);
+        const scope=V.activityScope(e,item.ranges),name=el("span","activity-title");name.append(el("span","activity-name",cleanServerText(item.shortTitle||e.title.split(" · ")[0])));if(scope.badge&&!item.isStoryTrack)name.append(el("small","activity-scope-badge",cleanServerText(scope.badge)));
+        name.style.left=(item.labelStart-item.start)+"px";name.style.width=item.labelWidth+"px";
+        if(item.ranges.length>1){
+          const firstX=(item.ranges[0].single?item.ranges[0].anchor:item.ranges[0].startPx)-item.start;
+          const lastX=(item.ranges.at(-1).single?item.ranges.at(-1).anchor:item.ranges.at(-1).endPx)-item.start;
+          const conn=el("span","activity-connector-line");conn.setAttribute("aria-hidden","true");
+          conn.style.left=firstX+"px";conn.style.width=Math.max(0,lastX-firstX)+"px";
+          c.append(conn);
+        }
+        for(const range of item.ranges){
+          const marker=el("span",range.single?"activity-circle":"activity-range");marker.setAttribute("aria-hidden","true");marker.dataset.start=range.startDate;marker.dataset.end=range.endDate;
+          relationData(marker,V.activityRelationIds(model.catalog,e,range),[e.id]);
+          marker.style.left=((range.single?range.anchor:range.startPx)-item.start)+"px";if(!range.single)marker.style.width=Math.max(1,range.endPx-range.startPx)+"px";c.append(marker);
+        }
+        c.append(name);c.setAttribute("aria-label",[cleanServerText(e.title),cleanServerText(scope.rangeLabel),cleanServerText(scope.personalLabel)].filter(Boolean).join(" · "));c.title=c.getAttribute("aria-label");$("map-events").append(c);
+      }
+      const activityButton=$("atlas-activities");activityButton.hidden=!mapEvents.length;activityButton.textContent="활동 "+mapEvents.length+"개";
+      activityButton.setAttribute("aria-label","활동 "+mapEvents.length+"개 모두 보기");
+      activityButton.onclick=()=>{
+        const list=openMapDetail("활동 "+mapEvents.length+"개와 확인 날짜",activityButton);
+        for(const e of mapEvents){const row=el("div","group-entry activity-overflow-entry"),choice=button("group-choice",null,()=>{closeGroup(false);setEvent(e.id);});
+          const scope=V.activityScope(e);choice.append(el("strong","",cleanServerText(e.title)),el("small","scene-overflow-detail",cleanServerText(scope.rangeLabel)));if(scope.personalLabel)choice.append(el("small","scene-overflow-detail",cleanServerText(scope.personalLabel)));choice.dataset.event=e.id;relationData(choice,[],[e.id],true);row.append(choice);list.append(row);}
+        list.querySelector("button")?.focus({preventScroll:true});$("group-panel").scrollIntoView({block:"nearest"});
+      };
+      const effRw=V.effectiveReplayCutoff?V.effectiveReplayCutoff(state,viewport.days):(V.replayScoreThreshold?V.replayScoreThreshold(state.replayWeight):state.replayWeight);
+      const coreIds=new Set(visibleRows.filter(b=>V.isSurfacedKeyBroadcast(b,effRw)).map(b=>b.id));
+      heatButtons=new Map();currentDayMap=new Map();
+      const heatFrag=document.createDocumentFragment();
+      const widthPct=(100/viewport.days)+"%";
+      for(const day of response.days){
+        const time=D.day(day.date);
+        let entry=heatCellPool.get(day.date);
+        if(!entry){
+          const cell=button("heat-cell",null,null);
+          cell.dataset.heatmapDate=day.date;
+          cell.tabIndex=-1;
+          const bar=el("span","response-bar");
+          bar.setAttribute("aria-hidden","true");
+          entry={cell,bar};
+          heatCellPool.set(day.date,entry);
+        }
+        const {cell:c,bar}=entry;
+        c.className="heat-cell"+(day.value===null?" is-missing":"")+(day.value===0?" is-zero":"");
+        c.tabIndex=-1;
+        c.dataset.keyOwner=String(H.keyOwnsBar(day,coreIds));c.dataset.ownerIds=(day.peakBroadcastIds||[]).join("|");c.style.setProperty("--x",V.position(time,viewport)+"%");c.style.setProperty("--w",widthPct);
+        relationData(c,day.peakBroadcastIds||[],[],true);
+        const height=scale.height(day.value);
+        if(height!==null&&day.value>0){
+          bar.className="response-bar heat-"+H.level(day.value,scale.thresholds);
+          bar.style.setProperty("--bar-height",height+"%");
+          if(bar.parentNode!==c)c.append(bar);
+        }else if(bar.parentNode===c){
+          bar.remove();
+        }
+        c.setAttribute("aria-label",`${day.date} · ${day.value===null?"비교 가능한 자료 없음":scoreBasis+" "+nf.format(day.value)+unit}`);c.title=c.getAttribute("aria-label");
+        heatButtons.set(day.date,c);currentDayMap.set(day.date,day);heatFrag.append(c);
+      }
+      const heatmapEl=$("map-heatmap");
+      heatmapEl.append(heatFrag);
+      const axis=$("map-labels").querySelector('[data-lane="heatmap"]');
+      for(const range of V.missingRanges(response.days,viewport,mapWidth)){
+        const shade=el("span","atlas-missing-range");shade.style.left=range.left+"px";shade.style.width=range.width+"px";shade.setAttribute("aria-hidden","true");
+        if(range.width>=100)shade.append(el("span","","관측 자료 없음"));heatmapEl.prepend(shade);
+      }
+      for(const tick of scale.ticks){const bottom=`calc(8px + (100% - 24px) * ${tick.percent/100})`,line=el("span","response-grid-line");line.style.bottom=bottom;line.setAttribute("aria-hidden","true");heatmapEl.prepend(line);const label=el("span","response-axis-value",compactNf.format(tick.value));label.style.bottom=bottom;label.title=nf.format(tick.value)+unit;axis.append(label);}
+      $("response-scale").textContent="0–100점 · "+mappedCount+"편";
+      $("response-caption").textContent=(chart.comparisonConflict?"비교 조건이 다른 점수는 같은 막대로 합치지 않습니다.":hasFullScore()?"전체 지표 비교 기준의 종합 점수입니다.":"실측 반응·단서 기준의 종합 점수입니다.")+" 날짜에 초점을 두면 원 수치와 해당 방송을 확인할 수 있습니다.";
+      $("heat-colors").hidden=!scale.thresholds.length;$("heat-colors").title="막대 높이와 같은 표시값의 4단계";
+      const peak=$("response-peak");peak.hidden=!response.peakDay;if(response.peakDay)peak.textContent="기간 최고 · "+dateLabel(D.day(response.peakDay.date))+" · "+nf.format(response.peakDay.value)+"점";
+      const chosen=model.broadcastMap.get(state.selected),focus=oldFocused&&heatButtons.has(oldFocused)?oldFocused:chosen&&heatButtons.has(D.iso(chosen.time))?D.iso(chosen.time):heatButtons.has(heatFocus)?heatFocus:response.days.at(-1)?.date;setHeatFocus(focus,!!oldFocused);
+      for(const t of V.axisTicks(win.period,mapWidth)){const x=pos(t);if(x<0||x>100)continue;const n=el("span","axis-label",dateLabel(t));n.style.setProperty("--x",x+"%");$("map-axis").append(n);}
+      $("map-count").textContent=context.active
+        ? `조건 일치 다시보기 ${broadcastPlan.candidateCount}편 · 유튜브 ${editPlan.candidateCount}편 · 활동 ${mapEvents.length}개`
+        : `${showAllPoints?"다시보기":"핵심 다시보기"} ${broadcastPlan.candidateCount}편 · 유튜브 ${editPlan.candidateCount}편 · 활동 ${mapEvents.length}개`;
+      $("zoom-out").disabled=state.viewEnd-state.viewStart>=win.domain.endExclusive-win.domain.start-1;$("zoom-in").disabled=state.viewEnd-state.viewStart<=win.domain.minSpan+1;
+      renderOverview();markSelection(true);
+    }
+    function markSelection(mapOnly=false) {
+      const root=mapOnly?($("period-map")||document):document;
+      const rowIdSet=new Set(rows.map(b=>b.id));
+      for(const n of root.querySelectorAll("[data-broadcast]")){const yes=n.dataset.broadcast===state.selected&&(!n.dataset.scene||n.dataset.scene===state.scene)&&!focusedStandaloneEdit;n.classList.toggle("is-selected",yes);n.classList.toggle("is-outside-scope",!rowIdSet.has(n.dataset.broadcast));n.setAttribute("aria-pressed",String(yes));}
+      for(const n of root.querySelectorAll("[data-broadcast-ids]")){const ids=n.dataset.broadcastIds.split("|"),yes=ids.includes(state.selected)&&!focusedStandaloneEdit;n.classList.toggle("is-selected",yes);n.classList.toggle("is-outside-scope",!ids.some(id=>rowIdSet.has(id)));if(n.tagName==="BUTTON"||n.getAttribute("role")==="button")n.setAttribute("aria-pressed",String(yes));}
+      const context=V.mapContext(win,state,data,model.eventMap,{unifiedReplayOnly}),matching=new Set(context.matchingIds);
+      for(const n of $("map-canvas").querySelectorAll(".atlas-diamond,.atlas-image,.atlas-connectors line,.atlas-connectors path,.heat-cell")){
+        const inScope=splitIds(n.dataset.relationBroadcastIds).some(id=>matching.has(id));
+        n.classList.toggle("is-in-scope",context.active&&inScope);
+        if(n.classList.contains("atlas-diamond")&&!n.classList.contains("is-yt-diamond"))n.classList.toggle("is-outside-scope",context.active&&!inScope);
+      }
+      const b=focusedStandaloneEdit?null:model.broadcastMap.get(state.selected),cursor=$("map-cursor");cursor.hidden=!b||b.time+D.DAY/2<state.viewStart||b.time+D.DAY/2>=state.viewEnd;if(!cursor.hidden)cursor.style.setProperty("--x",V.position(b.time,win.viewport,true)+"%");
+      const selDate=b?D.iso(b.time):"";
+      for(const [date,c]of heatButtons)c.setAttribute("aria-pressed",String(!!selDate&&date===selDate));
+      paintRelations();
+    }
+    function buildUnifiedGroups() {
+      const replayItems=[];
+      const editItems=[];
+      const isShortsMode=state.videoKind==="youtube_short";
+      const allEdits=isShortsMode?collectedShorts():collectedEdits();
+      const {scopedAll,scopedKeys}=isShortsMode?shortsForCurrentScope(allEdits):editsForCurrentScope(allEdits);
+      const activeEdits=V.useAllEditsInScope(state)?scopedAll:(scopedKeys||scopedAll);
+      const includeReplays=state.videoKind!=="youtube_edit"&&!isShortsMode;
+      const includeEdits=!unifiedReplayOnly&&(!state.videoKind||state.videoKind==="youtube_edit"||isShortsMode);
+
+      if(includeReplays){
+        for(const b of rows){
+          const copy=viewerCopy(b);
+          const verifiedVod=b.links?.vod?.matchStatus==="verified"?b.links.vod:null;
+          const activeReplay=(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&r.playbackStatus==="playable"&&r.relationScope!=="same_day_shared")
+            ||(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&r.playbackStatus==="playable")
+            ||(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held")||null;
+          const useYoutubeReplay=Boolean(state.videoKind==="youtube_full_replay"&&activeReplay)||Boolean(activeReplay&&(!verifiedVod||verifiedVod.playbackStatus==="restricted"));
+          const target=useYoutubeReplay?activeReplay:verifiedVod;
+          const kindLabel=target?(useYoutubeReplay?(activeReplay.exactClockVerified||activeReplay.relationScope!=="same_day_shared"?"YouTube 풀 다시보기":"YouTube 다시보기"):"치지직 다시보기"):"기록만 있음";
+          const kindCls=target?(useYoutubeReplay?"is-yt-replay":"is-chzzk"):"is-record-only";
+          const playBtnCls=useYoutubeReplay?"is-yt-replay":"is-chzzk";
+          const playIcon=useYoutubeReplay?"youtube":"chzzk";
+          const playText="다시보기";
+          const editsCount=(b.links?.edits||[]).filter(e=>e.matchStatus!=="held").length;
+          const bViews=pureReplayViews(b);
+          const tierInfo=itemHighlightTier("replay",{viewCount:bViews,isKey:V.isSurfacedKeyBroadcast(b,state.replayWeight),isStory:copy.isWutheringStory,broadcast:b});
+          const rowCleanTitle=stripChannelPrefix(copy.title);
+          const rowDateMain=dateLabel(b.time);
+          const storyRule = copy.isWutheringStory ? storyRuleForBroadcast(b) : null;
+          const storyShort = storyRule?.shortLabel || "";
+          const storyCat = storyRule?.category || primaryStoryCategory;
+          const rowDateSub = storyShort && state.category !== storyCat ? `방송 · ${storyShort}` : "방송일";
+          const repScene=V.representativeScene(b,"");
+          const playUrl=target?.playbackStatus!=="restricted"?target?.url:null;
+          const secondaryReplayUrl=(!useYoutubeReplay&&activeReplay&&activeReplay.playbackStatus!=="restricted"&&activeReplay.relationScope!=="same_day_shared")?activeReplay.url:null;
+          replayItems.push({
+            kindGroup:"replay",
+            id:b.id,
+            broadcast:b,
+            edit:null,
+            time:b.time,
+            dateText:[rowDateMain, rowDateSub].filter(Boolean).join(" · "),
+            dateMain:rowDateMain,
+            dateSub:rowDateSub,
+            dateSubKind:"broadcast",
+            isoDate:D.iso(b.time),
+            title:rowCleanTitle,
+            why:cleanBroadcastWhy(V.conciseWatchContext(b,copy,model.eventMap), rowCleanTitle),
+            kindLabel,
+            kindCls,
+            playBtnCls,
+            playIcon,
+            playText,
+            tier:tierInfo.tier,
+            tierLabel:tierInfo.label,
+            score:null,
+            viewCount:bViews,
+            peakCount:Math.max(0,b?.metrics?.peakViewers?.value||0,b?.metrics?.concurrentPeak?.value||0),
+            durationSeconds:Number.isFinite(b.durationSeconds)?b.durationSeconds:null,
+            lokiUrl:b.links?.loki?.matchStatus==="verified"?b.links.loki.url:null,
+            rankScore:V.replayKeyWeight(b),
+            sceneCount:0,
+            editsCount,
+            isPlayable:Boolean(playUrl||secondaryReplayUrl),
+            playUrl,
+            secondaryReplayUrl,
+            viewsTitle:replayViewsTooltip(b),
+            segmentPlayUrl:null,
+            segmentSeekSec:null,
+            thumbObj:displayThumbnail(b,repScene)||b.vodThumbnail||b.thumbnail,
+            fallbackThumb:b.vodThumbnail||b.thumbnail||null,
+            thumbUrl:preferredBroadcastThumbUrl(b)||(useYoutubeReplay?V.youtubeThumbUrl(activeReplay):null),
+            elioStory:copy.elioStory||null
+          });
+        }
+      }
+      if(includeEdits){
+        const editDispMap=currentEditDisplayMap(activeEdits);
+        for(const e of activeEdits){
+          const info=resolveEditPrimary(e,editDispMap);
+          const primaryB=info.primaryBroadcast;
+          if(state.sceneOnly&&(!primaryB||!V.scenes(primaryB).length))continue;
+          const dDesc=V.describeEditDate?V.describeEditDate(e):null;
+          const dStr=info.dispDateStr||e.broadcastDate||e.publishedDate||"";
+          const t=D.day(dStr);
+          const validT=Number.isFinite(t)?t:(primaryB?primaryB.time:0);
+          const ytViews=Number.isFinite(e.metrics?.views?.value)?e.metrics.views.value:0;
+          const ytLikes=Number.isFinite(e.metrics?.likes?.value)?e.metrics.likes.value:0;
+          const isShortItem=isShortsMode||e.videoKind==="youtube_short"||Boolean(e.isShort);
+          const eWeight=isShortItem?V.shortKeyWeight(e):V.editKeyWeight(e);
+          const edMainDate=dDesc?.mainDate||(info.bDate||(e.publishedDate?e.publishedDate.slice(5).replace("-","."):""));
+          const edSubDate=dDesc?.subLabel||"";
+          const dateBadge=dDesc?.inlineLabel||[edSubDate,edMainDate].filter(Boolean).join(" ");
+          const eCopy=primaryB?viewerCopy(primaryB):null;
+          const eTier=itemHighlightTier(isShortItem?"short":"edit",{viewCount:ytViews,likeCount:ytLikes,editWeight:eWeight,edit:e,isStory:Boolean(eCopy?.isWutheringStory)});
+          const deadEdit=V.isUnplayableDeadVideo(e);
+          editItems.push({
+            kindGroup:"edit",
+            id:`edit:${e.videoId||e.url}`,
+            broadcast:primaryB,
+            edit:e,
+            time:validT,
+            dateText:dateBadge,
+            dateMain:edMainDate,
+            dateSub:edSubDate,
+            dateSubKind:dDesc?.kind||"upload",
+            isoDate:dDesc?.isoDate||dStr||e.publishedDate||"",
+            title:stripChannelPrefix(e.title),
+            why:editHookText(e, primaryB),
+            kindLabel:isShortItem?"YouTube 쇼츠":"YouTube 편집 영상",
+            kindCls:"is-edit",
+            playBtnCls:"is-yt-edit",
+            playIcon:"youtube",
+            playText:"재생",
+            tier:eTier.tier,
+            tierLabel:eTier.label,
+            score:null,
+            viewCount:ytViews,
+            likeCount:ytLikes,
+            durationSeconds:Number.isFinite(e.durationSeconds)?e.durationSeconds:null,
+            lokiUrl: resolveEditLokiUrl(e, primaryB),
+            rankScore:eWeight,
+            sceneCount:0,
+            editsCount:0,
+            isPlayable:!deadEdit&&Boolean(e.url),
+            isDeadVideo:deadEdit,
+            playUrl: !deadEdit ? D.externalUrl(e.url) : null,
+            secondaryReplayUrl: (!primaryB && !deadEdit && e.sourceReplays?.[0]?.playbackStatus !== "restricted" && e.sourceReplays?.[0]?.url) ? D.externalUrl(e.sourceReplays[0].url) : null,
+            segmentPlayUrl: null,
+            segmentSeekSec:null,
+            thumbObj:null,
+            fallbackThumb:null,
+            thumbUrl:V.youtubeThumbUrl(e),
+            elioStory:eCopy?eCopy.elioStory||null:null
+          });
+        }
+      }
+      const sorter=state.sort==="date"
+        ? (a,b)=>(b.time-a.time)||(b.viewCount-a.viewCount)||a.id.localeCompare(b.id)
+        : state.sort==="views"
+          ? (a,b)=>(b.viewCount-a.viewCount)||(b.time-a.time)||a.id.localeCompare(b.id)
+          : (a,b)=>((b.isPlayable!==false?1:0)-(a.isPlayable!==false?1:0))||(b.rankScore-a.rankScore)||(b.viewCount-a.viewCount)||(b.time-a.time)||a.id.localeCompare(b.id);
+      editItems.sort(sorter);
+      replayItems.sort(sorter);
+      const totalAll = (includeReplays ? win.candidates.length : 0) + (includeEdits ? scopedAll.length : 0);
+      return { editItems, replayItems, total: editItems.length + replayItems.length, totalAll };
+    }
+    function renderListRow(it, ul) {
+      const li=el("li","broadcast-entry"+(it.broadcast?.isKey?"":" is-record"));
+      const c=button("broadcast-row",null,()=>{
+        if(it.kindGroup==="replay"&&it.broadcast){
+          selectBroadcast(it.broadcast.id,c,"","",false,"",{sourceZone:"list"});
+        }else if(it.edit&&it.broadcast){
+          const firstScene=it.edit.verifiedIntervals?.find(iv=>iv.sceneId)?.sceneId||"";
+          selectBroadcast(it.broadcast.id,c,firstScene,it.edit.videoId||"",false,it.edit.videoId||"",{sourceZone:"list",explicitScene:false});
+        }else if(it.edit){
+          selectStandaloneEdit(it.edit,c,false,{sourceZone:"list"});
+        }
+      });
+      c.dataset.returnKey = `row-${it.id}`;
+      c.dataset.sourceZone = "list";
+      if(it.broadcast)c.dataset.broadcast=it.broadcast.id;
+      c.setAttribute("aria-controls","selection-panel");
+      c.setAttribute("aria-label",[it.dateText,it.kindLabel,it.title].filter(Boolean).join(" · "));
+
+      const dates=el("span","row-date");
+      const timeEl=el("time","",it.dateMain||it.dateText);
+      if(it.isoDate)timeEl.dateTime=it.isoDate;
+      dates.append(timeEl);
+      if(it.dateSub)dates.append(el("small",it.dateSubKind==="upload"?"row-date-sub is-upload":"row-date-sub",it.dateSub));
+      c.append(dates);
+
+      const ytRowBox=ytThumbFrame(it.thumbUrl,"row-thumb","",it.thumbObj,it.fallbackThumb,160,90,()=>{c.classList.remove("has-thumb");li.classList.remove("has-row-thumb");});
+      if(ytRowBox){
+        if(Number.isFinite(it.durationSeconds)&&it.durationSeconds>0)ytRowBox.append(el("span","row-thumb-dur",compactSeconds(it.durationSeconds)));
+        c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(ytRowBox);
+      }else if(it.thumbObj){
+        const image=imageFrame(it.thumbObj,"row-thumb","",it.fallbackThumb);
+        if(image){
+          if(Number.isFinite(it.durationSeconds)&&it.durationSeconds>0)image.append(el("span","row-thumb-dur",compactSeconds(it.durationSeconds)));
+          c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(image);
+        }
+      }else if(it.kindGroup==="replay"){
+        const box=el("span","row-thumb is-record-only");
+        box.append(el("span","row-thumb-placeholder","다시보기 미확보"));
+        c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(box);
+      }else if(it.kindGroup==="edit"){
+        const box=el("span","row-thumb is-record-only");
+        box.append(el("span","row-thumb-placeholder",it.isDeadVideo?"비공개·삭제됨":"썸네일 미확인"));
+        c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(box);
+      }
+
+      const text=el("span","row-copy");
+      const titleLine=el("strong","row-title","");
+      titleLine.append(icon(it.playIcon,"platform-icon row-platform-icon "+it.kindCls));
+      if(it.tierLabel){
+        titleLine.append(el("span","row-tier-chip is-"+it.tier,it.tierLabel));
+      }
+      titleLine.append(document.createTextNode(it.title));
+      text.append(titleLine);
+      if(it.why)text.append(el("span","row-why",it.why));
+
+      const metricChips=buildMetricChips({
+        views:it.viewCount,
+        viewsTitle:it.viewsTitle||"",
+        peak:it.peakCount||0,
+        likes:it.kindGroup==="edit"?it.likeCount:0,
+        editsCount:it.kindGroup==="replay"?it.editsCount:0,
+        hasLoki:false
+      });
+      if(metricChips.length){
+        const discWrap=el("span","row-discovery meta-chip-row");
+        for(const chip of metricChips)discWrap.append(chip);
+        text.append(discWrap);
+      }
+      c.append(text);
+
+      li.append(c);
+      const hasRowElio = Boolean(it.elioStory && D.externalUrl(it.elioStory.primaryUrl));
+      if(it.playUrl||it.secondaryReplayUrl||hasRowElio||it.lokiUrl){
+        const group=el("div","row-play-group");
+        if(it.playUrl){
+          const playA=link(it.playUrl,"","row-play is-full-dest "+it.playBtnCls);
+          if(playA){
+            playA.append(icon(it.playIcon,"platform-icon tiny"),el("span","row-play-label",it.playText+" ↗"));
+            playA.setAttribute("aria-label",`${it.title} · ${it.kindLabel} 재생 (새 탭)`);
+            group.append(playA);
+          }
+        }
+        if(it.secondaryReplayUrl){
+          const ytRepA=link(it.secondaryReplayUrl,"","row-play is-aux-action is-yt-replay");
+          if(ytRepA){
+            ytRepA.append(icon("youtube","platform-icon tiny"),el("span","row-play-label","YouTube ↗"));
+            ytRepA.setAttribute("aria-label",`${it.title} · YouTube 풀 다시보기 재생 (새 탭)`);
+            group.append(ytRepA);
+          }
+        }
+        if(it.lokiUrl){
+          const lokiA=link(it.lokiUrl,"","row-play is-aux-action is-loki-action");
+          if(lokiA){
+            lokiA.append(icon("list","tiny"),el("span","row-play-label","AI 요약 ↗"));
+            lokiA.setAttribute("aria-label",`${it.title} AI 요약 (새 탭)`);
+            group.append(lokiA);
+          }
+        }
+        if(hasRowElio){
+          const storyA=link(it.elioStory.primaryUrl,"","row-play is-aux-action is-elio-story");
+          if(storyA){
+            storyA.append(icon("story","tiny"),el("span","row-play-label","스토리 ↗"));
+            storyA.setAttribute("aria-label",`${it.elioStory.primaryLabel} (새 탭)`);
+            storyA.title=it.elioStory.primaryLabel;
+            group.append(storyA);
+          }
+        }
+        if(group.children.length){
+          li.classList.add("has-row-actions");
+          li.append(group);
+        }
+      }
+      ul.append(li);
+    }
+    let listRenderToken = 0, listRenderRaf = 0;
+    function scheduleRemainingRows(token, queues) {
+      const hasMore = () => queues.some(q => q.idx < q.items.length);
+      if (!hasMore()) return;
+      if (typeof requestAnimationFrame !== "function") {
+        for (const q of queues) {
+          while (q.idx < q.items.length) renderListRow(q.items[q.idx++], q.container);
+        }
+        return;
+      }
+      const pump = () => {
+        listRenderRaf = 0;
+        if (token !== listRenderToken) return;
+        let budget = 16;
+        for (const q of queues) {
+          if (budget <= 0) break;
+          const frag = document.createDocumentFragment();
+          while (q.idx < q.items.length && budget > 0) {
+            renderListRow(q.items[q.idx++], frag);
+            budget -= 1;
+          }
+          if (frag.childNodes.length) {
+            q.container.append(frag);
+            if (typeof q.container._carouselSync === "function") q.container._carouselSync();
+          }
+        }
+        if (token === listRenderToken && hasMore()) {
+          listRenderRaf = requestAnimationFrame(pump);
+        }
+      };
+      listRenderRaf = requestAnimationFrame(pump);
+    }
+    function wireHorizontalCarousel(trackEl, prevBtn, nextBtn, navWrap = null) {
+      if (!trackEl || !prevBtn || !nextBtn) return;
+      const syncBtns = () => {
+        const overflow = trackEl.scrollWidth - trackEl.clientWidth > 6;
+        if (navWrap) navWrap.hidden = !overflow;
+        prevBtn.disabled = !overflow || trackEl.scrollLeft <= 2;
+        nextBtn.disabled = !overflow || trackEl.scrollLeft + trackEl.clientWidth >= trackEl.scrollWidth - 2;
+      };
+      const stepScroll = dir => {
+        const dist = Math.max(250, Math.round((trackEl.clientWidth || 520) * 0.78));
+        trackEl.scrollBy({ left: dir * dist, behavior: "smooth" });
+      };
+      prevBtn.onclick = () => stepScroll(-1);
+      nextBtn.onclick = () => stepScroll(1);
+      if (trackEl.dataset.carouselWired !== "1") {
+        trackEl.dataset.carouselWired = "1";
+        trackEl.addEventListener("scroll", () => {
+          const ctrl = trackEl._carouselSync;
+          if (ctrl) ctrl();
+        }, { passive: true });
+        trackEl.addEventListener("wheel", e => {
+          if (trackEl.scrollWidth <= trackEl.clientWidth + 6) return;
+          if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+            const dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (!dx) return;
+            e.preventDefault();
+            trackEl.scrollLeft += dx;
+          }
+        }, { passive: false });
+      }
+      trackEl._carouselSync = syncBtns;
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncBtns);
+      else syncBtns();
+    }
+    function renderList() {
+      listRenderToken += 1;
+      const renderToken = listRenderToken;
+      if (listRenderRaf && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(listRenderRaf);
+        listRenderRaf = 0;
+      }
+      const ul=$("broadcast-list");ul.replaceChildren();
+      const { editItems, replayItems, total, totalAll }=buildUnifiedGroups();
+      lastUnifiedItems=[...editItems,...replayItems];
+      const isScoped=Boolean(state.category||state.event||(state.search||"").trim());
+      const activeLimit=isScoped?Math.max(120,unifiedVisibleLimit):unifiedVisibleLimit;
+      const showBothGroups=!state.videoKind&&!unifiedReplayOnly&&editItems.length>0&&replayItems.length>0;
+      ul.classList.remove("is-split-columns");
+      ul.classList.toggle("is-single-group",!showBothGroups);
+      const jumpWrap=$("list-section-jumps"),jumpEdBtn=$("jump-edits-btn"),jumpRepBtn=$("jump-replays-btn");
+      if(jumpWrap&&jumpEdBtn&&jumpRepBtn){
+        const hasAnyItems=editItems.length>0||replayItems.length>0;
+        jumpWrap.hidden=!hasAnyItems;
+        jumpEdBtn.hidden=!(showBothGroups||unifiedReplayOnly)&&editItems.length===0;
+        jumpRepBtn.hidden=!(showBothGroups||state.videoKind==="youtube_edit")&&replayItems.length===0;
+        if(showBothGroups){jumpEdBtn.hidden=false;jumpRepBtn.hidden=false;}
+        if($("jump-edits-count"))$("jump-edits-count").textContent=`${editItems.length}편`;
+        if($("jump-replays-count"))$("jump-replays-count").textContent=`${replayItems.length}편`;
+        jumpEdBtn.classList.toggle("is-active",!unifiedReplayOnly&&editItems.length>0);
+        jumpRepBtn.classList.toggle("is-active",Boolean(unifiedReplayOnly)&&replayItems.length>0);
+      }
+
+      let shownCount=0;
+      const deferredQueues=[];
+      if(showBothGroups){
+        const editCap=isScoped?editItems.length:Math.min(editItems.length,Math.max(12,Math.ceil(activeLimit/2)));
+        const replayCap=isScoped?replayItems.length:Math.min(replayItems.length,Math.max(12,activeLimit-editCap));
+        const editsShown=editItems.slice(0,editCap);
+        const replaysShown=replayItems.slice(0,replayCap);
+        const initEditCount=Math.min(editsShown.length,10);
+        const initReplayCount=Math.min(replaysShown.length,10);
+        if(editsShown.length){
+          const edCol=el("li","broadcast-column is-edit-col");
+          edCol.id="list-section-edits";
+          const hEd=el("div","broadcast-group-heading is-edit-group");
+          hEd.tabIndex=-1;
+          const ht=el("span","broadcast-group-title","");ht.append(icon("youtube","platform-icon tiny"),document.createTextNode("YouTube 편집 영상"));
+          hEd.append(ht,el("span","count-label",`${editItems.length}편`));
+          const edSub=el("ul","broadcast-sublist");
+          edSub.setAttribute("role","list");
+          for(let k=0;k<initEditCount;k++)renderListRow(editsShown[k],edSub);
+          if(initEditCount<editsShown.length)deferredQueues.push({items:editsShown,idx:initEditCount,container:edSub});
+          edCol.append(hEd,edSub);
+          ul.append(edCol);
+        }
+        if(editsShown.length&&replaysShown.length){
+          const divLi=el("li","vod-list-divider");
+          divLi.setAttribute("role","separator");
+          divLi.setAttribute("aria-hidden","true");
+          ul.append(divLi);
+        }
+        if(replaysShown.length){
+          const repCol=el("li","broadcast-column is-replay-col");
+          repCol.id="list-section-replays";
+          const hRep=el("div","broadcast-group-heading is-replay-group");
+          hRep.tabIndex=-1;
+          const ht=el("span","broadcast-group-title","");ht.append(icon("chzzk","platform-icon tiny"),document.createTextNode("다시보기 VOD"));
+          hRep.append(ht,el("span","count-label",`${replayItems.length}편`));
+          const repSub=el("ul","broadcast-sublist");
+          repSub.setAttribute("role","list");
+          for(let k=0;k<initReplayCount;k++)renderListRow(replaysShown[k],repSub);
+          if(initReplayCount<replaysShown.length)deferredQueues.push({items:replaysShown,idx:initReplayCount,container:repSub});
+          repCol.append(hRep,repSub);
+          ul.append(repCol);
+        }
+        shownCount=editsShown.length+replaysShown.length;
+      }else{
+        const singleList=editItems.length?editItems:replayItems;
+        const shown=singleList.slice(0,activeLimit);
+        const initCount=Math.min(shown.length,20);
+        for(let k=0;k<initCount;k++)renderListRow(shown[k],ul);
+        if(initCount<shown.length)deferredQueues.push({items:shown,idx:initCount,container:ul});
+        shownCount=shown.length;
+      }
+      if(deferredQueues.length)scheduleRemainingRows(renderToken,deferredQueues);
+
+      lastUnifiedShown=shownCount;
+      const moreBtn=$("unified-load-more");
+      if(moreBtn){
+        moreBtn.hidden=shownCount>=total;
+        moreBtn.textContent=`영상 더 보기 (${shownCount} / ${total}편)`;
+      }
+      const defaultTitle=state.videoKind==="youtube_short"?"핵심 영상 (YouTube 쇼츠)":(state.videoKind==="youtube_edit"?"핵심 영상 (YouTube 편집본)":(unifiedReplayOnly?"핵심 영상 (다시보기)":"핵심 영상"));
+      const scopedTitle=state.category?V.categoryLabel(state.category)+" 영상":scopeLabel()?(cleanServerText(model.eventMap.get(state.event)?.title.split(" · ")[0])||state.monthScope&&Number(state.monthScope.slice(5))+"월 영상"||"찾은 영상"):defaultTitle;
+      $("list-title").textContent=state.videoKind==="youtube_short"
+        ?(scopeLabel()?`${scopedTitle} (YouTube 쇼츠)`:defaultTitle)
+        :((scopeLabel()&&state.videoKind==="youtube_edit")?`${scopedTitle} (YouTube 편집본)`:scopedTitle);
+      $("list-count").textContent=`${total}편`;
+      if($("unified-total-count"))$("unified-total-count").textContent=`총 ${total}편`;
+      const empty=$("no-results");empty.hidden=total>0;empty.replaceChildren();
+      if(!total){
+        const allEdits=collectedActiveVideos();
+        const recovery=V.emptyRecoveryOptions(data,model,allEdits,win,state,{unifiedReplayOnly});
+        const message=state.category&&!total
+          ? `이 기간에 선택한 조건의 ${V.categoryLabel(state.category)} 영상이 없습니다.`
+          : "조건에 맞는 영상이 없습니다.";
+        empty.append(el("p","",message));
+        const actRow=el("div","empty-recovery-actions");
+        const activeEvent=model.eventMap.get(state.event);
+        const allEventBroadcasts=activeEvent?model.catalog.filter(b=>(b.eventIds||[]).includes(activeEvent.id)):[];
+        if(activeEvent&&allEventBroadcasts.length&&rows.length<allEventBroadcasts.length){
+          actRow.append(button("recovery-btn",`‘${activeEvent.title.split(" · ")[0]}’ 전체 참여 회차 ${allEventBroadcasts.length}편 보기`,()=>expandActivityAll(activeEvent)));
+        }
+        if(recovery.canExpandAnnual){
+          actRow.append(button("recovery-btn",`1년 전체에서 보기 (${recovery.annualCount}편)`,()=>{
+            cancelGestures();
+            state={...V.presetViewport(data,state,12),monthScope:"",allRecords:false};
+            delete state.monthReturnStart;delete state.monthReturnEnd;
+            update(true);
+            $("list-title")?.focus({preventScroll:true});
+          }));
+        }
+        if(recovery.otherKind==="replay"||recovery.otherKind==="replay_annual"){
+          actRow.append(button("recovery-btn is-secondary",`다른 영상 형태 보기 (다시보기 ${recovery.otherKindCount}편)`,()=>{
+            cancelGestures();
+            unifiedReplayOnly=false;
+            state={...state,videoKind:"",allRecords:false};
+            if(recovery.otherKind==="replay_annual"){state=V.presetViewport(data,state,12);state.monthScope="";}
+            update(true);
+          }));
+        }else if(recovery.otherKind==="youtube_edit"){
+          actRow.append(button("recovery-btn is-secondary",`다른 영상 형태 보기 (YouTube 편집본 ${recovery.otherKindCount}편)`,()=>{
+            cancelGestures();
+            unifiedReplayOnly=false;
+            state={...state,videoKind:"youtube_edit",allRecords:false};
+            update(true);
+          }));
+        }
+        if(actRow.children.length)empty.append(actRow);
+      }
+      markSelection();
+    }
+    function resolveIntervalSourceUrl(iv, b) {
+      return V.resolveIntervalSourceUrl(iv, b);
+    }
+    function resolveIntervalEditUrl(iv, videoId, fallbackUrl) {
+      return V.resolveIntervalEditUrl(iv, videoId, fallbackUrl);
+    }
+    function replayLabelFor(r) {
+      return (r?.exactClockVerified || r?.relationScope !== "same_day_shared")
+        ? "YouTube 풀 다시보기"
+        : "YouTube 다시보기 (같은 날)";
+    }
+    function renderPairedSegments(b, available, excludeVideoId = "") {
+      const box = $("paired-segments"), list = $("paired-segments-list");
+      const titleEl = $("paired-segments-title");
+      if (!box || !list) return;
+      list.replaceChildren();
+      const rawPaired = (b.links?.edits || []).filter(e => e.matchStatus !== "held" && e.videoId !== excludeVideoId);
+      const seenVid = new Set(rawPaired.map(e => e.videoId || e.url));
+      let hasActivitySiblings = false;
+      const targetActId = state.event || b.eventIds?.[0] || "";
+      if (targetActId) {
+        const actEdits = collectedEdits().filter(ce =>
+          ce.videoId !== excludeVideoId &&
+          !seenVid.has(ce.videoId || ce.url) &&
+          (ce.topicActivityIds || []).includes(targetActId)
+        );
+        if (actEdits.length && (state.event === targetActId || excludeVideoId)) {
+          hasActivitySiblings = true;
+          for (const ae of actEdits.slice(0, 6)) {
+            seenVid.add(ae.videoId || ae.url);
+            rawPaired.push(ae);
+          }
+        }
+      }
+      const playablePaired = rawPaired.filter(e => !V.isUnplayableDeadVideo(e));
+      if (!playablePaired.length) {
+        box.hidden = true;
+        return;
+      }
+      if (titleEl) {
+        titleEl.textContent = hasActivitySiblings
+          ? `같은 활동의 YouTube 편집본 ${playablePaired.length}편`
+          : (excludeVideoId ? `다른 YouTube 편집본 ${playablePaired.length}편` : `연결된 YouTube 편집본 ${playablePaired.length}편`);
+      }
+      box.hidden = false;
+      for (const e of playablePaired) {
+        const card = el("article", "paired-edit-card" + (focusedEditVideoId && e.videoId === focusedEditVideoId ? " is-focused" : ""));
+        const thumbUrl = V.youtubeThumbUrl(e);
+        const playable = e.playbackStatus !== "restricted" && Boolean(e.url);
+        const thumbEl = thumbUrl
+          ? ((playable ? link(e.url, "", "paired-edit-thumb") : null) || el("span", "paired-edit-thumb"))
+          : el("span", "paired-edit-thumb");
+        if (thumbUrl) {
+          const img = el("img");
+          img.src = V.compactThumbUrl ? V.compactThumbUrl(thumbUrl, "card") : thumbUrl;
+          img.alt = ""; img.loading = "lazy"; img.decoding = "async"; img.width = 208; img.height = 117; img.referrerPolicy = "no-referrer";
+          const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(thumbUrl) : "";
+          if (ss) { img.srcset = ss; img.sizes = "160px"; }
+          img.addEventListener("error", () => thumbEl.remove());
+          thumbEl.append(img);
+          if (thumbEl.tagName === "A") thumbEl.setAttribute("aria-label", `${stripChannelPrefix(e.title)} YouTube 재생 (새 탭)`);
+        }
+        if (Number.isFinite(e.durationSeconds) && e.durationSeconds > 0) {
+          thumbEl.append(el("span", "row-thumb-dur", compactSeconds(e.durationSeconds)));
+        }
+        card.append(thumbEl);
+
+        const metaWrap = el("div", "paired-edit-meta");
+        metaWrap.append(el("strong", "paired-edit-title", stripChannelPrefix(e.title)));
+        const subMeta = el("div", "paired-edit-submeta");
+        const eDateTxt = V.describeEditDate ? V.describeEditDate(e).inlineLabel : "";
+        if (eDateTxt) subMeta.append(el("span", "", eDateTxt));
+        const eViewsTxt = formatViews(e.metrics?.views?.value);
+        if (eViewsTxt) subMeta.append(el("span", "paired-edit-views", eViewsTxt));
+        const eLikesTxt = formatLikesMeta(e.metrics?.views?.value, e.metrics?.likes?.value);
+        if (eLikesTxt) subMeta.append(el("span", "", eLikesTxt));
+        if (subMeta.children.length) metaWrap.append(subMeta);
+
+        if (e.otherBroadcasts?.length) {
+          const sibRow = el("div", "paired-siblings");
+          sibRow.append(el("span", "paired-sibling-label", "함께 묶인 회차:"));
+          const seenSibIds = new Set([b.id]);
+          for (const ob of e.otherBroadcasts) {
+            if (!ob?.broadcastId || seenSibIds.has(ob.broadcastId) || !model.broadcastMap.has(ob.broadcastId)) continue;
+            seenSibIds.add(ob.broadcastId);
+            const dateStr = ob.broadcastDate ? ob.broadcastDate.slice(5).replace("-", ".").replace(/^0/, "").replace(/\.0/, ".") : "";
+            const obCleanTitle = stripChannelPrefix(ob.broadcastTitle);
+            const ivHint = Number.isFinite(ob.intervalCount) && ob.intervalCount > 1 ? ` · ${ob.intervalCount}곳` : "";
+            const pillTxt = `${dateStr || obCleanTitle}${ivHint}`;
+            const sibBtn = button("paired-sibling-btn", pillTxt, () => selectBroadcast(ob.broadcastId, sibBtn, "", e.videoId || ""));
+            sibBtn.title = [dateStr, obCleanTitle].filter(Boolean).join(" · ");
+            sibRow.append(sibBtn);
+          }
+          if (sibRow.querySelector("button")) metaWrap.append(sibRow);
+        }
+        card.append(metaWrap);
+
+        if (playable) {
+          const editBtn = link(e.url, "재생 ↗", "row-play is-yt-edit paired-play-cta");
+          if (editBtn) {
+            editBtn.setAttribute("aria-label", `${stripChannelPrefix(e.title)} YouTube 재생 (새 탭)`);
+            editBtn.prepend(icon("youtube", "platform-icon tiny"));
+            card.append(editBtn);
+          }
+        }
+        list.append(card);
+      }
+    }
+    function renderSelection() {
+      const fillSelectionMetrics = (rowsList, flow = []) => {
+        const host = $("selection-metrics");
+        host.replaceChildren();
+        if (rowsList.length) {
+          const list = el("div", "selection-stat-list");
+          for (const [label, value] of rowsList) {
+            const row = el("div", "selection-stat-row");
+            row.append(el("span", "selection-stat-label", label), el("strong", "selection-stat-value", value));
+            list.append(row);
+          }
+          host.append(list);
+        }
+        if (flow.length > 1) {
+          const strip = el("div", "selection-flow-strip");
+          strip.append(el("span", "selection-flow-label", "진행 흐름"));
+          for (const seg of flow) strip.append(el("span", "selection-flow-chip", seg.label));
+          host.append(strip);
+        }
+        host.hidden = !host.children.length;
+      };
+      const durBadge = $("selected-duration");
+      if(focusedStandaloneEdit){
+        const e=focusedStandaloneEdit;
+        const deadEdit=V.isUnplayableDeadVideo(e);
+        const badge=$("selection-kind-badge");if(badge)badge.textContent="YouTube 편집본";
+        $("selection-empty").hidden=true;$("selection-content").hidden=false;
+        $("previous-broadcast").disabled=true;$("next-broadcast").disabled=true;
+        if($("return-to-map-point")){$("return-to-map-point").disabled=true;$("return-to-map-point").hidden=true;}
+        $("selection-outside").hidden=true;
+        $("selection-label").textContent="YouTube 편집본";
+        const eDateDetail = V.describeEditDate ? V.describeEditDate(e).detailLabel : (e.publishedDate ? `업로드 ${e.publishedDate.replaceAll("-",".")}` : "");
+        $("selected-meta").textContent=[eDateDetail, deadEdit?"비공개·삭제됨 (재생 불가)":""].filter(Boolean).join(" · ");
+        $("selected-title").textContent=stripChannelPrefix(e.title);
+        const whyTxt=editHookText(e, null);
+        $("selected-why").textContent=whyTxt;$("selected-why").hidden=!whyTxt;$("scene-context").hidden=true;
+        const thumbUrl=V.youtubeThumbUrl(e);
+        $("selection-media").hidden=!thumbUrl;$("image-missing").hidden=!!thumbUrl;$("selection-content").classList.toggle("without-artwork",!thumbUrl);
+        const stDur = Number.isFinite(e.durationSeconds) && e.durationSeconds > 0 ? compactSeconds(e.durationSeconds) : "";
+        if(durBadge){durBadge.textContent=stDur;durBadge.hidden=!(thumbUrl&&stDur);}
+        if(thumbUrl){
+          crop($("selection-media"),null);
+          $("selected-image-link").classList.remove("has-crop");
+          const selImg = $("selected-image");
+          selImg.referrerPolicy="no-referrer";
+          selImg.loading="eager"; selImg.fetchPriority="high"; selImg.decoding="async";
+          selImg.removeAttribute("srcset"); selImg.removeAttribute("sizes");
+          selImg.src=thumbUrl; selImg.alt=stripChannelPrefix(e.title);
+          const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(thumbUrl) : "";
+          if (ss) { selImg.srcset = ss; selImg.sizes = "(max-width: 900px) 92vw, 420px"; }
+          const il=$("selected-image-link");il.href=e.url;il.setAttribute("aria-label",`${stripChannelPrefix(e.title)} YouTube 편집본 재생 (새 탭)`);il.removeAttribute("tabindex");
+          il.querySelector(".scene-image-play").hidden=false;
+          const imgLabel="YouTube 썸네일 출처";
+          if($("image-info-label"))$("image-info-label").textContent=imgLabel;
+          $("image-info").setAttribute("aria-label",imgLabel);$("image-info").title=imgLabel;
+        }
+        const stViews = Number.isFinite(e.metrics?.views?.value) ? formatViews(e.metrics.views.value).replace(/^조회\s*/, "") : "";
+        const stLikes = formatLikesMeta(e.metrics?.views?.value, e.metrics?.likes?.value).replace(/^좋아요\s*/, "");
+        fillSelectionMetrics([
+          stViews ? ["조회수", stViews] : null,
+          stLikes ? ["좋아요", stLikes] : null,
+          (!thumbUrl && stDur) ? ["영상 길이", stDur] : null
+        ].filter(Boolean));
+        const actions=$("selected-actions");actions.replaceChildren();
+        if(deadEdit){
+          actions.append(el("span","unavailable-link","유튜브에서 비공개 전환되었거나 삭제되어 현재 재생할 수 없는 기록입니다"));
+        }else{
+          const ytBtn=link(e.url,"YouTube 편집본 재생 ↗","primary-button is-yt-edit-btn");
+          if(ytBtn){ytBtn.prepend(icon("youtube","platform-icon"));actions.append(ytBtn);}
+          const playableSourceReplays=(e.sourceReplays||[]).filter(sr=>sr?.url&&sr.playbackStatus!=="restricted");
+          if(playableSourceReplays.length){
+            const divEl=el("div","selection-vod-divider");divEl.setAttribute("role","separator");divEl.append(el("span","","다시보기 VOD"));actions.append(divEl);
+            for(const sr of playableSourceReplays.slice(0,4)){
+              const srDate=sr.broadcastDate?sr.broadcastDate.slice(5).replace("-",".").replace(/^0/,"").replace(/\.0/,"."):"";
+              const srLabel=playableSourceReplays.length>1&&srDate?`${srDate} YouTube 다시보기 ↗`:"YouTube 다시보기 ↗";
+              const repBtn=link(sr.url,srLabel,"secondary-link is-yt-replay-btn");
+              if(repBtn){repBtn.prepend(icon("youtube","platform-icon tiny"));actions.append(repBtn);}
+            }
+            if(playableSourceReplays.length>4){
+              actions.append(el("span","unavailable-link",`외 ${playableSourceReplays.length-4}개 회차 풀 다시보기 포함`));
+            }
+          }else if(e.broadcastDate){
+            actions.append(el("span","unavailable-link",`원방송 ${e.broadcastDate.replaceAll("-",".")} · 다시보기 미업로드`));
+          }else{
+            actions.append(el("span","unavailable-link","원방송 연결 확인 중"));
+          }
+        }
+        if($("paired-segments"))$("paired-segments").hidden=true;
+        $("scene-picker").hidden=true;$("selection-position").textContent="편집본";
+        panel.setAttribute("aria-labelledby","selected-title");
+        paintRelations();
+        return;
+      }
+      const b=model.broadcastMap.get(state.selected);
+      const targetInfo=V.resolveTargetVideo(b,state);
+      const badge=$("selection-kind-badge");
+      if(badge){
+        badge.textContent=targetInfo.kind==="youtube_edit"?"YouTube 편집본":(targetInfo.kind==="youtube_full_replay"?"YouTube 풀 다시보기":"원본 방송");
+      }
+      $("selection-empty").hidden=!!b;$("selection-content").hidden=!b;$("previous-broadcast").disabled=!b;$("next-broadcast").disabled=!b;
+      if(!b){if(durBadge)durBadge.hidden=true;if($("return-to-map-point"))$("return-to-map-point").hidden=true;$("selection-outside").hidden=true;$("selected-meta").textContent="";$("selection-position").textContent="";$("next-broadcast-hint").textContent="";$("selection-label").textContent=scopeLabel()||"살펴보는 방송";if($("paired-segments"))$("paired-segments").hidden=true;panel.setAttribute("aria-labelledby","empty-title");return;}panel.setAttribute("aria-labelledby","selected-title");
+      for(const id of ["selected-title","selected-why"])relationData($(id),[b.id],[],true);
+      const copy=viewerCopy(b),available=V.scenes(b),scene=available.find(s=>s.id===state.scene);
+      const selThumb=resolveSelectionThumb(b,scene,targetInfo);
+      const activeYtTarget=selThumb.activeYtTarget;
+      const ytThumbFallback=selThumb.ytUrl;
+      const t=selThumb.chzzkThumb;
+      const path=selThumb.path;
+      const primaryCat=(b.categories||[]).map(V.categoryLabel).find(c=>c&&c!=="소통")||"";
+      const actLabel=b.eventIds?.[0]?cleanServerText(model.eventMap.get(b.eventIds[0])?.title.split(" · ")[0]):"";
+      $("selection-label").textContent=scopeLabel()||"살펴보는 방송";
+      $("selected-meta").textContent=targetInfo.kind==="youtube_edit"&&activeYtTarget
+        ? (V.describeEditDate?V.describeEditDate(activeYtTarget).detailLabel:dateLong(b.time))
+        : [`방송 ${dateLong(b.time)}`,primaryCat||actLabel].filter(Boolean).join(" · ");
+      const selCleanTitle=(targetInfo.kind==="youtube_edit"&&activeYtTarget?.title)?stripChannelPrefix(activeYtTarget.title):stripChannelPrefix(copy.title);
+      $("selected-title").textContent=selCleanTitle;
+      const contextWhy=cleanBroadcastWhy(V.conciseWatchContext(b,copy,model.eventMap),selCleanTitle);
+      const cleanWatchLead=targetInfo.kind==="youtube_edit"?(editHookText(activeYtTarget,b)||`원방송: ${stripChannelPrefix(copy.title)}`):(isUsefulProse(contextWhy)?contextWhy:"");
+      $("selected-why").textContent=cleanWatchLead;$("selected-why").hidden=!cleanWatchLead;
+      $("scene-context").hidden=true;
+      $("selected-scene-title").textContent="";$("selected-scene-why").textContent="";
+      $("selection-media").hidden=!path;$("image-missing").hidden=!!path;$("selection-content").classList.toggle("without-artwork",!path);
+      const targetDurSec=targetInfo.kind==="youtube_edit"&&Number.isFinite(activeYtTarget?.durationSeconds)?activeYtTarget.durationSeconds:b.durationSeconds;
+      const durTxt=Number.isFinite(targetDurSec)&&targetDurSec>0?compactSeconds(targetDurSec):"";
+      if(durBadge){durBadge.textContent=durTxt;durBadge.hidden=!(path&&durTxt);}
+      const imageTarget=D.externalUrl(activeYtTarget?.url||(b.links?.vod?.matchStatus==="verified"&&b.links?.vod?.playbackStatus==="playable"?b.links.vod.url:"")),imageLink=$("selected-image-link");
+      relationData(imageLink,[b.id],[],true,[]);relationData($("scene-context"),[b.id],[],true,[]);
+      if(path&&imageTarget){imageLink.href=imageTarget;imageLink.setAttribute("aria-label",stripChannelPrefix(activeYtTarget?.title||copy.title)+" 재생 (새 탭)");imageLink.removeAttribute("tabindex");}else{imageLink.removeAttribute("href");imageLink.removeAttribute("aria-label");imageLink.tabIndex=-1;}
+      imageLink.querySelector(".scene-image-play").hidden=!imageTarget;
+      if(path){
+        const selImg = $("selected-image");
+        selImg.referrerPolicy="no-referrer";
+        selImg.loading="eager"; selImg.fetchPriority="high"; selImg.decoding="async";
+        selImg.removeAttribute("srcset"); selImg.removeAttribute("sizes");
+        if(ytThumbFallback){
+          crop($("selection-media"),null);$("selected-image-link").classList.remove("has-crop");
+          selImg.src=path; selImg.alt=stripChannelPrefix(selThumb.ytVideo?.title||activeYtTarget?.title||copy.title);
+          const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(path) : "";
+          if (ss) { selImg.srcset = ss; selImg.sizes = "(max-width: 900px) 92vw, 420px"; }
+        } else {
+          crop($("selection-media"),t);
+          selImg.src=path; selImg.alt=`${t?.imageType==="synthetic-test-pattern"?"화면 확인용 예시 · ":""}${copy.title} · 방송 대표 썸네일`;
+        }
+        const imgLabel=ytThumbFallback?"YouTube 썸네일 출처":"이미지 출처";
+        if($("image-info-label"))$("image-info-label").textContent=imgLabel;
+        $("image-info").setAttribute("aria-label",imgLabel);$("image-info").title=imgLabel;
+      }else {
+        $("selected-image").removeAttribute("src");
+        $("selected-image").removeAttribute("srcset");
+      }
+      const evidenceAction=$("selection-evidence"),actions=$("selected-actions");actions.replaceChildren();
+      const verifiedVod=targetInfo.verifiedVod;
+      const vodPlayable=verifiedVod&&verifiedVod.playbackStatus!=="restricted";
+      const additionalPlayableVods=(b.links?.additionalVods||[]).filter(v=>v&&v.url&&v.playbackStatus!=="restricted");
+      const activeReplays=targetInfo.activeReplays;
+      const currentEditId=targetInfo.kind==="youtube_edit"&&activeYtTarget?activeYtTarget.videoId:"";
+      renderPairedSegments(b, available, currentEditId);
+      const bPeak=Math.max(0,b?.metrics?.peakViewers?.value||0,b?.metrics?.concurrentPeak?.value||0);
+      const bd=V.broadcastReplayViewBreakdown(b);
+      const pvVal=pureReplayViews(b);
+      const peakTxt=formatPeakChip(bPeak).replace(/^최고 동접\s*/,"");
+      const weightScore=Math.round(V.replayKeyWeight(b));
+      const pairedVisible=Boolean($("paired-segments")&&!$("paired-segments").hidden);
+      const selStatRows=targetInfo.kind==="youtube_edit"&&activeYtTarget
+        ? [
+            activeYtTarget.metrics?.views?.value?["편집본 조회",formatViews(activeYtTarget.metrics.views.value).replace(/^조회\s*/,"")]:null,
+            activeYtTarget.metrics?.likes?.value?["좋아요",formatLikesMeta(activeYtTarget.metrics.views?.value,activeYtTarget.metrics.likes.value).replace(/^좋아요\s*/,"")]:null,
+            pvVal>0?["원방송 조회",formatViews(pvVal).replace(/^조회\s*/,"")]:null,
+            peakTxt?["최고 동접",peakTxt]:null
+          ].filter(Boolean)
+        : [
+            ...(bd.hasBoth
+              ? [
+                  ["치지직 조회",formatViews(bd.chzzkViews).replace(/^조회\s*/,"")],
+                  ["YouTube 다시보기",formatViews(bd.ytReplayViews).replace(/^조회\s*/,"")]
+                ]
+              : [
+                  pvVal>0?[bd.ytReplayViews>0?"YouTube 다시보기":"다시보기 조회",formatViews(pvVal).replace(/^조회\s*/,"")]:null
+                ]),
+            peakTxt?["최고 동접",peakTxt]:null,
+            (!path&&durTxt)?["방송 길이",durTxt]:null,
+            !pairedVisible&&targetInfo.activeEdits?.length?["연결 편집본",`${targetInfo.activeEdits.length}편`]:null,
+            weightScore>0?["추천 지수",`${weightScore}점`]:null
+          ].filter(Boolean);
+      fillSelectionMetrics(selStatRows,extractSegmentFlow(b));
+      const seenUrls=new Set();
+      const appendUniquePlay=(targetOrUrl,label,cls="secondary-link",isPrimary=false,platformIcon="play")=>{
+        const rawUrl=typeof targetOrUrl==="string"?targetOrUrl:targetOrUrl?.url;
+        const safe=D.externalUrl(rawUrl);
+        if(!safe||seenUrls.has(safe))return;
+        seenUrls.add(safe);
+        const btn=link(targetOrUrl,label,cls);
+        if(btn){
+          if(isPrimary)relationData(btn,[b.id],[],true);
+          btn.prepend(icon(platformIcon,"platform-icon"+(isPrimary?"":" tiny")));
+          actions.append(btn);
+        }
+      };
+      const appendAdditionalVods=()=>{
+        additionalPlayableVods.forEach((av,idx)=>{
+          const partLabel=av.partLabel||`${idx+2}부`;
+          appendUniquePlay(av,`치지직 다시보기 ${partLabel} ↗`,"secondary-link is-chzzk-btn",false,"chzzk");
+        });
+      };
+
+      if(targetInfo.kind==="youtube_full_replay"&&activeYtTarget){
+        if(activeYtTarget.playbackStatus==="restricted"){
+          actions.append(el("span","unavailable-link","YouTube 풀 다시보기 재생 제한됨"));
+        }else{
+          appendUniquePlay(activeYtTarget,"YouTube 다시보기 ↗","primary-button is-yt-replay-btn",true,"youtube");
+        }
+        if(vodPlayable)appendUniquePlay(verifiedVod,"치지직 다시보기 ↗","secondary-link is-chzzk-btn",false,"chzzk");
+        appendAdditionalVods();
+      }else if(targetInfo.kind==="youtube_edit"&&activeYtTarget){
+        if(activeYtTarget.playbackStatus==="restricted"){
+          actions.append(el("span","unavailable-link","YouTube 영상 재생 제한됨"));
+        }else{
+          appendUniquePlay(activeYtTarget.url,"YouTube 보기 ↗","primary-button is-yt-edit-btn",true,"youtube");
+        }
+        if(vodPlayable||additionalPlayableVods.length||activeReplays.some(r=>r!==activeYtTarget&&r.playbackStatus!=="restricted")){
+          const divEl=el("div","selection-vod-divider");divEl.setAttribute("role","separator");divEl.append(el("span","","다시보기 VOD"));actions.append(divEl);
+        }
+        if(vodPlayable)appendUniquePlay(verifiedVod,"치지직 다시보기 ↗","secondary-link is-chzzk-btn",false,"chzzk");
+        appendAdditionalVods();
+      }else if(vodPlayable){
+        appendUniquePlay(verifiedVod,"치지직 다시보기 ↗","primary-button is-chzzk-btn",true,"chzzk");
+        appendAdditionalVods();
+      }else if(additionalPlayableVods.length){
+        appendAdditionalVods();
+      }else if(verifiedVod?.playbackStatus==="restricted"){
+        actions.append(el("span","unavailable-link","치지직 다시보기 재생 제한됨"));
+      }else if(!activeReplays.length){
+        actions.append(el("span","unavailable-link","다시보기 링크를 아직 찾지 못했어요"));
+      }
+
+      const directLoki = b.links?.loki?.matchStatus === "verified" ? b.links.loki : null;
+      const fallbackLokiUrl = !directLoki && activeYtTarget ? resolveEditLokiUrl(activeYtTarget, b) : null;
+      const resolvedLoki = directLoki || (fallbackLokiUrl ? { url: fallbackLokiUrl, matchStatus: "verified" } : null);
+      if(resolvedLoki?.matchStatus==="verified"){const more=link(resolvedLoki,"방송 요약 ↗","secondary-link is-summary-btn");if(more){more.prepend(icon("list","tiny"));more.setAttribute("aria-label","방송 요약 (새 탭)");actions.append(more);}}
+      for (const r of activeReplays){
+        if(r===activeYtTarget)continue;
+        if(r.playbackStatus==="restricted"){actions.append(el("span","unavailable-link",`${replayLabelFor(r)} 재생 제한됨`));continue;}
+        appendUniquePlay(r,"YouTube 다시보기 ↗","secondary-link is-yt-replay-btn",false,"youtube");
+      }
+      if(copy.elioStory&&D.externalUrl(copy.elioStory.primaryUrl)){
+        const multiUnits=(copy.elioStory.units||[]).filter(u=>D.externalUrl(u.url));
+        if(multiUnits.length>1){
+          for(const u of multiUnits){
+            appendUniquePlay(u.url,`스토리 · ${u.label} ↗`,"secondary-link is-elio-story-btn",false,"story");
+          }
+        }else{
+          appendUniquePlay(copy.elioStory.primaryUrl,"스토리 ↗","secondary-link is-elio-story-btn",false,"story");
+        }
+      }
+      if(evidenceAction){evidenceAction.hidden=true;actions.append(evidenceAction);}
+      $("scene-play-actions").replaceChildren();
+      $("scene-picker").hidden=true;$("scene-count").textContent="";$("scene-list").replaceChildren();
+      const outside=b.time+D.DAY/2<state.viewStart||b.time+D.DAY/2>=state.viewEnd;$("selection-outside").hidden=!outside;if($("return-to-map-point")){$("return-to-map-point").disabled=!outside;$("return-to-map-point").hidden=!outside;}const index=rows.findIndex(x=>x.id===b.id);$("selection-position").textContent=`${index+1} / ${rows.length}`;$("previous-broadcast").disabled=!V.adjacent(rows,b.id,-1);$("next-broadcast").disabled=!V.adjacent(rows,b.id,1);
+      const next=model.broadcastMap.get(V.adjacent(rows,b.id,1)),previous=model.broadcastMap.get(V.adjacent(rows,b.id,-1));$("next-broadcast-hint").textContent=next?"다음 · "+viewerCopy(next).title:"";$("next-broadcast-hint").title=next?viewerCopy(next).title:"";$("next-broadcast").title=next?"다음 방송 · "+viewerCopy(next).title:"다음 방송 없음";$("previous-broadcast").title=previous?"이전 방송 · "+viewerCopy(previous).title:"이전 방송 없음";
+      paintRelations();
+    }
+
+    function selectStandaloneEdit(editObj, trigger, fromMapOrContext = false, opts = {}) {
+      if (!editObj) return;
+      cancelGestures();
+      const zone = opts.sourceZone || trigger?.dataset?.sourceZone || "quick";
+      const source = trigger || document.activeElement;
+      if (source && !panel.contains(source)) returnControl = focusKey(source);
+      focusedStandaloneEdit = editObj;
+      focusedEditVideoId = editObj.videoId || "";
+      explicitSceneSelected = false;
+      state = { ...state, focusedVideo: editObj.videoId || "" };
+      renderSelection();
+      markSelection();
+      save("replace");
+      if (!fromMapOrContext) {
+        openDetailSheet(trigger, zone);
+      }
+      announce(stripChannelPrefix(editObj.title) + " 선택.");
+    }
+    function selectBroadcast(id,trigger,sceneId="",focusEditId="",fromMapOrContext=false,videoId="",opts={}) {
+      focusedStandaloneEdit=null;
+      const zone=opts.sourceZone||trigger?.dataset?.sourceZone||(trigger?.closest?.("#period-map")?"map":(trigger?.closest?.("#quick-videos-list")?"quick":"list"));
+      const prevSnapshot={category:state.category,event:state.event,search:state.search,sceneOnly:state.sceneOnly,monthScope:state.monthScope,allRecords:state.allRecords,videoKind:state.videoKind,playableOnly:state.playableOnly,viewStart:state.viewStart,viewEnd:state.viewEnd,selected:state.selected,explicitSelected:state.explicitSelected,focusedVideo:state.focusedVideo,scene:state.scene};
+      const next=V.selectInContext(data,model,state,id,sceneId,videoId||focusEditId),b=model.broadcastMap.get(id);if(!next||!b)return;
+      const dropped=[];
+      if(prevSnapshot.category&&!next.category)dropped.push(`‘${V.categoryLabel(prevSnapshot.category)}’ 게임`);
+      if(prevSnapshot.event&&!next.event)dropped.push(`‘${model.eventMap.get(prevSnapshot.event)?.title.split(" · ")[0]||prevSnapshot.event}’ 활동`);
+      if((prevSnapshot.search||"").trim()&&!(next.search||"").trim())dropped.push(`‘${prevSnapshot.search.trim()}’ 검색어`);
+      if(prevSnapshot.sceneOnly&&!next.sceneOnly)dropped.push("장면 있는 방송 조건");
+      if(prevSnapshot.monthScope&&!next.monthScope)dropped.push(`${Number(prevSnapshot.monthScope.slice(5))}월 범위`);
+      if(dropped.length){
+        lastRelaxedFilter={
+          message:`선택한 ‘${stripChannelPrefix(viewerCopy(b).title)}’ 방송을 열기 위해 기존 ${dropped.join(", ")} 조건을 해제했습니다.`,
+          prevState:prevSnapshot
+        };
+      }else{
+        lastRelaxedFilter=null;
+      }
+      cancelGestures();const source=trigger||document.activeElement;if(source&&!panel.contains(source))returnControl=focusKey(source);
+      focusedEditVideoId=focusEditId||"";
+      explicitSceneSelected = Boolean(opts.explicitScene && sceneId);
+      state=next;update(true);
+      if(!fromMapOrContext){
+        openDetailSheet(trigger, zone);
+      }
+      announce(viewerCopy(b).title+" 선택. 영상과 확인된 구간을 살펴볼 수 있습니다.");
+    }
+    function backToMap() {
+      closeDetailSheet(false);
+      const target=focusTarget(returnControl);
+      if(target&&target.closest("#period-map")){ $("period-map").scrollIntoView({behavior:reduced()?"auto":"smooth",block:"center"}); target.focus({preventScroll:true}); return; }
+      const map=$("period-map"), b=model.broadcastMap.get(state.selected);
+      const exact=state.selected&&map.querySelector(`.atlas-point[data-broadcast="${CSS.escape(state.selected)}"]`);
+      const grouped=state.selected&&[...map.querySelectorAll(".atlas-point[data-broadcast-ids]")].find(n=>n.dataset.broadcastIds.split("|").includes(state.selected));
+      const bubble=state.selected&&[...map.querySelectorAll(".atlas-bubble[data-relation-broadcast-ids]")].find(n=>splitIds(n.dataset.relationBroadcastIds).includes(state.selected));
+      const heatCell=b&&map.querySelector(`.heat-cell[data-heatmap-date="${CSS.escape(D.iso(b.time))}"]`);
+      const fallback=exact||grouped||bubble||heatCell||scroller;
+      if(fallback?.closest("#period-map"))map.scrollIntoView({behavior:reduced()?"auto":"smooth",block:"center"});
+      else fallback?.scrollIntoView({behavior:reduced()?"auto":"smooth",block:"nearest"});
+      fallback?.focus({preventScroll:true});
+    }
+    function collectedEdits() {
+      if (!cachedEdits) cachedEdits = V.collectEdits(data, model, { viewerCopy: rawViewerCopy });
+      return cachedEdits;
+    }
+    function collectedShorts() {
+      if (!cachedShorts) cachedShorts = V.collectShorts ? V.collectShorts(data, model, { viewerCopy: rawViewerCopy }) : [];
+      return cachedShorts;
+    }
+    function collectedActiveVideos() {
+      return state.videoKind === "youtube_short" ? collectedShorts() : collectedEdits();
+    }
+    function editBroadcastDates(e) {
+      return V.editBroadcastDates(e);
+    }
+    function editsForCurrentScope(allItems, options = {}) {
+      const activeRowIds = new Set(rows.map(b => b.id));
+      const scopeState = options.stateOverride || state;
+      const replayOnly = options.unifiedReplayOnly !== undefined ? options.unifiedReplayOnly : unifiedReplayOnly;
+      return V.filterScopedEdits(allItems, model, scopeState, win, { unifiedReplayOnly: replayOnly, activeRowIds });
+    }
+    function shortsForCurrentScope(allShorts, options = {}) {
+      const activeRowIds = new Set(rows.map(b => b.id));
+      const scopeState = options.stateOverride || state;
+      const replayOnly = options.unifiedReplayOnly !== undefined ? options.unifiedReplayOnly : unifiedReplayOnly;
+      return V.filterScopedEdits(allShorts, model, scopeState, win, { unifiedReplayOnly: replayOnly, activeRowIds, targetVideoKind: "youtube_short", isShortCohort: true });
+    }
+    function currentEditDisplayMap(editsList = null) {
+      return V.resolveEditDisplayMap(editsList || collectedEdits(), model, {
+        activeEvent: model.eventMap.get(state.event) || null,
+        period: win?.viewport
+      });
+    }
+    function resolveEditLokiUrl(e, primaryB = null) {
+      if (primaryB?.links?.loki?.matchStatus === "verified" && primaryB.links.loki.url) {
+        return primaryB.links.loki.url;
+      }
+      if (!e) return null;
+      for (const iv of (e.verifiedIntervals || [])) {
+        const b = iv.broadcastId ? model.broadcastMap.get(iv.broadcastId) : null;
+        if (b?.links?.loki?.matchStatus === "verified" && b.links.loki.url) return b.links.loki.url;
+      }
+      for (const rb of (e.relatedBroadcasts || [])) {
+        const b = rb.broadcastId ? model.broadcastMap.get(rb.broadcastId) : null;
+        if (b?.links?.loki?.matchStatus === "verified" && b.links.loki.url) return b.links.loki.url;
+      }
+      return null;
+    }
+    function resolveEditPrimary(e, dispMap = null) {
+      const key = e.videoId || e.id || e.url;
+      const disp = key && dispMap ? dispMap.get(key) : null;
+      const ivs = e.verifiedIntervals || [];
+      const rbList = e.relatedBroadcasts || [];
+      const primaryId = disp?.primaryBroadcast?.id
+        || (ivs.find(iv => iv.broadcastId && model.broadcastMap.has(iv.broadcastId))?.broadcastId)
+        || (rbList.find(rb => rb.broadcastId && model.broadcastMap.has(rb.broadcastId))?.broadcastId)
+        || null;
+      const primaryBroadcast = primaryId ? model.broadcastMap.get(primaryId) : null;
+      const firstSceneId = ivs.find(iv => iv.broadcastId === primaryId && iv.sceneId)?.sceneId || "";
+      const firstIv = ivs[0] || null;
+      const editPlayUrl = firstIv ? resolveIntervalEditUrl(firstIv, e.videoId, e.url) : e.url;
+      const bDates = editBroadcastDates(e);
+      const dispDateStr = disp?.dateStr || "";
+      const bDate = dispDateStr
+        ? dispDateStr.slice(5).replace("-", ".").replace(/^0/, "").replace(/\.0/, ".")
+        : (primaryBroadcast ? dateLabel(primaryBroadcast.time) : (bDates[0] ? bDates[0].slice(5).replace("-", ".") : ""));
+      const pubDate = e.publishedDate ? e.publishedDate.replaceAll("-", ".") : "";
+      const origBDate = disp?.originalBroadcastDate
+        ? disp.originalBroadcastDate.slice(5).replace("-", ".").replace(/^0/, "").replace(/\.0/, ".")
+        : "";
+      return { ivs, ivCount: ivs.length, rbList, primaryId, primaryBroadcast, firstSceneId, editPlayUrl, bDate, dispDateStr, origBDate, isUploadAnchoredInWindow: Boolean(disp?.isUploadAnchoredInWindow), isSpanDistributed: Boolean(disp?.isSpanDistributed), pubDate, connected: Boolean(primaryId || bDates.length) };
+    }
+    function renderQuickDiscovery() {
+      const box = $("quick-videos-list");
+      const editsBox = $("quick-edits-list");
+      const editsGroup = $("quick-edits-group");
+      const replaysGroup = $("quick-replays-group");
+      if (!box) return;
+      box.replaceChildren();
+      editsBox?.replaceChildren();
+
+      const stableRows = rows.filter(b => b.time + D.DAY / 2 >= win.viewport.start && b.time + D.DAY / 2 < win.viewport.endExclusive);
+      const isShortsMode = state.videoKind === "youtube_short";
+      const broadcastVideos = [];
+      if (state.videoKind !== "youtube_edit" && !isShortsMode) {
+        for (const b of stableRows) {
+          const targetInfo = V.resolveTargetVideo(b, b.id === state.selected ? state : { ...state, focusedVideo: "" });
+          const useYoutubeReplay = targetInfo.kind === "youtube_full_replay";
+          const target = useYoutubeReplay
+            ? targetInfo.primary
+            : (targetInfo.verifiedVod || targetInfo.activeReplays?.[0] || null);
+          const isReplay = useYoutubeReplay || Boolean(!targetInfo.verifiedVod && target && targetInfo.activeReplays?.includes(target));
+          if (!target?.url) continue;
+          const copy=viewerCopy(b);
+          const kindLabel = isReplay
+            ? (target.exactClockVerified || target.relationScope !== "same_day_shared" ? "YouTube 풀 다시보기" : "YouTube 다시보기 · 같은 날")
+            : "치지직 다시보기";
+          const kindCls = isReplay ? "is-yt-replay" : "is-chzzk";
+          const playable = target.playbackStatus !== "restricted";
+          const sc = V.representativeScene(b, "");
+          const thumb = displayThumbnail(b, sc) || b.vodThumbnail || b.thumbnail;
+          const qTitle=stripChannelPrefix(copy.title);
+          const cleanLead = cleanBroadcastWhy(V.conciseWatchContext(b, copy, model.eventMap), qTitle);
+          const bViews = pureReplayViews(b);
+          const bTier = itemHighlightTier("replay", { viewCount: bViews, isKey: V.isSurfacedKeyBroadcast(b, state.replayWeight), isStory: copy.isWutheringStory, broadcast: b });
+          const storyRule = copy.isWutheringStory ? storyRuleForBroadcast(b) : null;
+          const storyShort = storyRule?.shortLabel || "";
+          const storyCat = storyRule?.category || primaryStoryCategory;
+          broadcastVideos.push({
+            type: "broadcast_video",
+            key: `${b.id}:${target.url}`,
+            broadcastId: b.id,
+            sceneId: "",
+            title: qTitle,
+            rawTitle: copy.title,
+            why: cleanLead,
+            meta: ["방송 " + dateLabel(b.time), storyShort && state.category !== storyCat ? storyShort : ""].filter(Boolean).join(" · "),
+            thumb,
+            fallbackThumb: b.vodThumbnail || b.thumbnail || null,
+            thumbUrl: preferredBroadcastThumbUrl(b) || (isReplay ? V.youtubeThumbUrl(target) : null),
+            kindLabel,
+            kindCls,
+            playBtnCls: isReplay ? "is-yt-replay" : "is-chzzk",
+            playIcon: isReplay ? "youtube" : "chzzk",
+            tier: bTier.tier,
+            tierLabel: bTier.label,
+            duration: b.durationSeconds,
+            viewCount: bViews,
+            viewsTitle: replayViewsTooltip(b),
+            peakCount: Math.max(0, b?.metrics?.peakViewers?.value || 0, b?.metrics?.concurrentPeak?.value || 0),
+            editsCount: (b.links?.edits || []).filter(e => e.matchStatus !== "held" && e.playbackStatus !== "restricted").length,
+            lokiUrl: b.links?.loki?.matchStatus === "verified" ? b.links.loki.url : null,
+            primaryCat: (b.categories || []).find(c => c && c !== "talk") || "",
+            arcKey: (copy.isWutheringStory && (storyRule?.id || primaryStoryId)) ? (storyRule?.id || primaryStoryId) : ((b.eventIds && b.eventIds[0]) || b.broadcastDate || b.id),
+            rankScore: V.replayKeyWeight(b),
+            time: b.time,
+            playUrl: playable ? target.url : null,
+            playLabel: playable ? "다시보기 ↗" : "재생 제한됨",
+            playable,
+            elioStory: copy.elioStory || null
+          });
+        }
+      }
+
+      const allEdits = isShortsMode ? collectedShorts() : collectedEdits();
+      const { periodOutsideFilter, scopedAll, scopedKeys } = isShortsMode
+        ? shortsForCurrentScope(allEdits)
+        : editsForCurrentScope(allEdits);
+      const activeQuickEdits = V.useAllEditsInScope(state) ? scopedAll : (scopedKeys || scopedAll);
+      const qkDispMap = currentEditDisplayMap(activeQuickEdits);
+      const editVideos = unifiedReplayOnly ? [] : activeQuickEdits.map(e => {
+        const info = resolveEditPrimary(e, qkDispMap);
+        const cleanTitle = stripChannelPrefix(e.title);
+        const thumbUrl = V.youtubeThumbUrl(e);
+        const eViews = Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0;
+        const eLikes = Number.isFinite(e.metrics?.likes?.value) ? e.metrics.likes.value : 0;
+        const isShortItem = isShortsMode || e.videoKind === "youtube_short" || Boolean(e.isShort);
+        const eWeight = isShortItem ? V.shortKeyWeight(e) : V.editKeyWeight(e);
+        const eCopy = info.primaryBroadcast ? viewerCopy(info.primaryBroadcast) : null;
+        const eTier = itemHighlightTier(isShortItem ? "short" : "edit", { viewCount: eViews, likeCount: eLikes, editWeight: eWeight, edit: e, isStory: Boolean(eCopy?.isWutheringStory) });
+        const dateBadge = V.describeEditDate
+          ? V.describeEditDate(e).inlineLabel
+          : (info.bDate ? `방송 ${info.bDate}` : (info.pubDate ? `업로드 ${info.pubDate}` : ""));
+        return {
+          type: "edit_video",
+          rawEdit: e,
+          key: `yt:${e.videoId || e.url}`,
+          videoId: e.videoId || "",
+          broadcastId: info.primaryId || "",
+          sceneId: "",
+          title: cleanTitle,
+          rawTitle: e.title,
+          why: editHookText(e, info.primaryBroadcast),
+          meta: dateBadge,
+          primaryCat: (e.ownCategories || e.categories || []).find(c => c && c !== "talk") || (info.primaryBroadcast?.categories || []).find(c => c && c !== "talk") || "",
+          thumbUrl,
+          kindLabel: isShortItem ? "YouTube 쇼츠" : "YouTube 편집본",
+          kindCls: "is-yt",
+          playBtnCls: "is-yt-edit",
+          playIcon: "youtube",
+          tier: eTier.tier,
+          tierLabel: eTier.label,
+          duration: e.durationSeconds,
+          viewCount: eViews,
+          likeCount: eLikes,
+          lokiUrl: resolveEditLokiUrl(e, info.primaryBroadcast),
+          arcKey: (e.topicActivityIds && e.topicActivityIds[0]) || (info.primaryBroadcast?.eventIds?.[0]) || e.broadcastDate || e.publishedDate || e.videoId,
+          rankScore: eWeight,
+          time: D.day(e.broadcastDate || e.publishedDate || "") || 0,
+          playUrl: e.playbackStatus !== "restricted" ? e.url : null,
+          playLabel: e.playbackStatus !== "restricted" ? "재생 ↗" : "재생 제한됨",
+          playable: e.playbackStatus !== "restricted",
+          elioStory: eCopy ? (eCopy.elioStory || null) : null
+        };
+      });
+
+      if (state.sort === "views") {
+        broadcastVideos.sort((a, b) => (b.viewCount - a.viewCount) || (b.time - a.time));
+        editVideos.sort((a, b) => (b.viewCount - a.viewCount) || (b.time - a.time));
+      } else if (state.sort === "date") {
+        broadcastVideos.sort((a, b) => (b.time - a.time) || (b.viewCount - a.viewCount));
+        editVideos.sort((a, b) => (b.time - a.time) || (b.viewCount - a.viewCount));
+      } else {
+        broadcastVideos.sort((a, b) => (b.rankScore - a.rankScore) || (b.viewCount - a.viewCount) || (b.time - a.time));
+        editVideos.sort((a, b) => (b.rankScore - a.rankScore) || (b.viewCount - a.viewCount) || (b.time - a.time));
+      }
+
+      const uniqueCards = (list, limit, diversifyArcs = false) => {
+        const picked = [], seenIds = new Set(), seenUrls = new Set(), seenArcs = new Set();
+        const tryAdd = (it, requireFreshArc) => {
+          if (it.playUrl && seenUrls.has(it.playUrl)) return false;
+          const uid = it.type === "edit_video" ? it.videoId : it.broadcastId;
+          if (uid && seenIds.has(uid)) return false;
+          if (requireFreshArc && it.arcKey && seenArcs.has(it.arcKey)) return false;
+          if (it.playUrl) seenUrls.add(it.playUrl);
+          if (uid) seenIds.add(uid);
+          if (it.arcKey) seenArcs.add(it.arcKey);
+          picked.push(it);
+          return true;
+        };
+        if (diversifyArcs) {
+          for (const it of list) {
+            if (picked.length >= limit) break;
+            tryAdd(it, true);
+          }
+        }
+        for (const it of list) {
+          if (picked.length >= limit) break;
+          tryAdd(it, false);
+        }
+        return picked;
+      };
+
+      const activeVersion = state.videoKind === "youtube_short" ? "shorts" : (state.videoKind === "youtube_edit" ? "youtube" : (unifiedReplayOnly ? "replay" : "all"));
+      quickKindMode = activeVersion;
+      const hasShortsInShelf = collectedShorts().length > 0;
+      for (const qk of document.querySelectorAll("#quick-kind-switch [data-quick-kind]")) {
+        if (qk.dataset.quickKind === "shorts") qk.hidden = !hasShortsInShelf && !isShortsMode;
+        qk.setAttribute("aria-pressed", String(qk.dataset.quickKind === activeVersion));
+      }
+      const onlyEdits = state.videoKind === "youtube_edit" || isShortsMode || activeVersion === "youtube" || activeVersion === "shorts";
+      const onlyReplays = unifiedReplayOnly || Boolean(state.videoKind && state.videoKind !== "youtube_edit" && !isShortsMode) || activeVersion === "replay";
+      const useDiversity = !state.event && state.sort === "recommended";
+      const pickedReplays = onlyEdits ? [] : uniqueCards(broadcastVideos, onlyReplays ? 6 : 10, useDiversity);
+      const pickedEdits = onlyReplays ? [] : uniqueCards(editVideos, onlyEdits ? 6 : 3, useDiversity);
+      const isQuickReplayCarousel = !onlyReplays && pickedEdits.length > 0 && pickedReplays.length > 0;
+
+      const quickBody = $("quick-videos-body");
+      if (quickBody) quickBody.classList.toggle("is-single-kind", !(pickedReplays.length && pickedEdits.length));
+
+      if ($("quick-videos-count")) {
+        const bTotal = onlyEdits ? 0 : broadcastVideos.length, eTotal = unifiedReplayOnly ? 0 : activeQuickEdits.length;
+        $("quick-videos-count").textContent = [eTotal ? `${isShortsMode ? "쇼츠" : "편집본"} ${eTotal}편` : "", bTotal ? `다시보기 ${bTotal}편` : ""].filter(Boolean).join(" · ") || "0편";
+      }
+      if ($("quick-edits-subcount")) $("quick-edits-subcount").textContent = `${editVideos.length}편 중 ${pickedEdits.length}편`;
+      if ($("quick-replays-subcount")) $("quick-replays-subcount").textContent = `${broadcastVideos.length}편 중 ${pickedReplays.length}편`;
+      if ($("quick-edits-expand-year")) {
+        const showYearExpand = periodOutsideFilter > 0 && win.viewport.days < 360;
+        $("quick-edits-expand-year").hidden = !showYearExpand;
+        $("quick-edits-expand-year").textContent = `1년 전체 보기 (${allEdits.length}편)`;
+      }
+
+      const vodDivider = $("quick-vod-divider");
+      if (!pickedEdits.length && !pickedReplays.length) {
+        if (editsGroup) editsGroup.hidden = true;
+        if (vodDivider) vodDivider.hidden = true;
+        if (replaysGroup) replaysGroup.hidden = false;
+        const recovery = V.emptyRecoveryOptions(data, model, allEdits, win, state, { unifiedReplayOnly });
+        const conflictReasons = [
+          state.event ? `‘${model.eventMap.get(state.event)?.title.split(" · ")[0] || state.event}’ 활동` : "",
+          state.category ? `‘${V.categoryLabel(state.category)}’ 게임` : "",
+          state.videoKind ? "영상 형태" : "",
+          (state.search || "").trim() ? `‘${state.search.trim()}’ 검색어` : ""
+        ].filter(Boolean);
+        const emptyLi = el("li", "quick-empty");
+        emptyLi.append(el("p", "", conflictReasons.length
+          ? `${conflictReasons.join(" + ")} 조건에 맞는 영상이 없습니다.`
+          : (periodOutsideFilter > 0 ? "이 기간에 연결된 영상이 없습니다." : "표시할 영상이 없습니다.")));
+        const actWrap = el("div", "quick-empty-recovery");
+        if (recovery.canExpandAnnual) {
+          actWrap.append(button("recovery-btn", `1년 전체에서 보기 (${recovery.annualCount}편)`, () => {
+            cancelGestures();
+            state = { ...V.presetViewport(data, state, 12), monthScope: "", allRecords: false };
+            update(true);
+          }));
+        }
+        if (recovery.otherKind === "replay" || recovery.otherKind === "replay_annual") {
+          actWrap.append(button("recovery-btn is-secondary", `다른 영상 형태 보기 (다시보기 ${recovery.otherKindCount}편)`, () => {
+            cancelGestures();
+            unifiedReplayOnly = false;
+            state = { ...state, videoKind: "", allRecords: false };
+            if (recovery.otherKind === "replay_annual") { state = V.presetViewport(data, state, 12); state.monthScope = ""; }
+            update(true);
+          }));
+        } else if (recovery.otherKind === "youtube_edit") {
+          actWrap.append(button("recovery-btn is-secondary", `다른 영상 형태 보기 (YouTube 편집본 ${recovery.otherKindCount}편)`, () => {
+            cancelGestures();
+            unifiedReplayOnly = false;
+            state = { ...state, videoKind: "youtube_edit", allRecords: false };
+            update(true);
+          }));
+        }
+        if (actWrap.children.length) emptyLi.append(actWrap);
+        box.append(emptyLi);
+        return;
+      }
+
+      const appendQuickCard = (item, targetUl, idx = 0) => {
+        const isSel = Boolean(
+          (item.type === "edit_video" && state.focusedVideo && state.focusedVideo === item.videoId) ||
+          (!state.focusedVideo && item.broadcastId && item.broadcastId === state.selected)
+        );
+        const li = el("li", "quick-card" + (idx === 0 ? " is-lead" : "") + (item.tier ? " is-tier-" + item.tier : "") + (isSel ? " is-selected" : ""));
+        li.dataset.videoKindCard = item.type;
+        const mediaWrap = (item.playUrl ? link(item.playUrl, "", "quick-card-media") : null) || el("div", "quick-card-media");
+        if (item.type === "broadcast_video") {
+          const ytQuickUrl = item.thumbUrl && !mediaContext.failedImageUrls.has(item.thumbUrl) ? item.thumbUrl : null;
+          const fallbackFrame = !ytQuickUrl ? imageFrame(item.thumb, "quick-card-img-frame", item.title, item.fallbackThumb) : null;
+          if (ytQuickUrl) {
+            const img = el("img");
+            img.src = V.compactThumbUrl ? V.compactThumbUrl(ytQuickUrl, "card") : ytQuickUrl;
+            img.alt = item.title; img.loading = "lazy"; img.decoding = "async"; img.width = 320; img.height = 180; img.referrerPolicy = "no-referrer";
+            const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(ytQuickUrl) : "";
+            if (ss) { img.srcset = ss; img.sizes = "(max-width: 720px) 160px, 240px"; }
+            img.addEventListener("error", () => {
+              mediaContext.failedImageUrls.add(ytQuickUrl);
+              img.remove();
+              const fb = imageFrame(item.thumb, "quick-card-img-frame", item.title, item.fallbackThumb);
+              if (fb) {
+                mediaWrap.prepend(fb);
+              } else {
+                mediaWrap.classList.add("is-empty-media");
+                mediaWrap.append(el("span", "", "미리보기 없음"));
+              }
+            });
+            mediaWrap.append(img);
+          } else if (fallbackFrame) {
+            mediaWrap.append(fallbackFrame);
+          } else {
+            mediaWrap.classList.add("is-empty-media");
+            mediaWrap.append(el("span", "", "미리보기 없음"));
+          }
+        } else if (item.thumbUrl) {
+          const img = el("img");
+          img.src = V.compactThumbUrl ? V.compactThumbUrl(item.thumbUrl, "card") : item.thumbUrl;
+          img.alt = item.title; img.loading = "lazy"; img.decoding = "async"; img.width = 320; img.height = 180; img.referrerPolicy = "no-referrer";
+          const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(item.thumbUrl) : "";
+          if (ss) { img.srcset = ss; img.sizes = "(max-width: 720px) 160px, 240px"; }
+          img.addEventListener("error", () => { img.remove(); mediaWrap.classList.add("is-empty-media"); mediaWrap.append(el("span", "", "YouTube 썸네일 없음")); });
+          mediaWrap.append(img);
+        } else {
+          mediaWrap.classList.add("is-empty-media");
+          mediaWrap.append(el("span", "", item.kindLabel));
+        }
+        const platformBadge = el("span", "quick-card-platform " + (item.playIcon === "chzzk" ? "is-chzzk" : (item.kindCls === "is-yt-replay" ? "is-yt-replay" : "is-yt")));
+        platformBadge.setAttribute("aria-hidden", "true");
+        platformBadge.append(icon(item.playIcon, "platform-icon"));
+        mediaWrap.append(platformBadge);
+        if (item.tierLabel) {
+          mediaWrap.append(el("span", "quick-tier-badge is-" + item.tier, item.tierLabel));
+        }
+        if (Number.isFinite(item.duration) && item.duration > 0) {
+          mediaWrap.append(el("span", "quick-card-badge", compactSeconds(item.duration)));
+        }
+        if (mediaWrap.tagName === "A") {
+          mediaWrap.setAttribute("aria-label", `${item.title} · ${item.kindLabel} 재생 (새 탭)`);
+        }
+        li.append(mediaWrap);
+
+        const body = el("div", "quick-card-body");
+        if (item.meta) body.append(el("span", "quick-card-meta", item.meta));
+        const qChips = buildMetricChips({
+          views: item.viewCount,
+          viewsTitle: item.viewsTitle || "",
+          peak: item.peakCount || 0,
+          likes: item.type === "edit_video" ? (item.likeCount || 0) : 0,
+          editsCount: item.type === "broadcast_video" ? (item.editsCount || 0) : 0,
+          hasLoki: false
+        });
+        if (qChips.length) {
+          const chipRow = el("div", "meta-chip-row");
+          for (const chip of qChips) chipRow.append(chip);
+          body.append(chipRow);
+        }
+        const titleEl = el("h3", "quick-card-title", item.title);
+        titleEl.title = item.rawTitle || item.title;
+        body.append(titleEl);
+        if (item.why && item.why !== item.title) body.append(el("p", "quick-card-why", item.why));
+
+        const act = el("div", "quick-card-actions");
+        if (item.playUrl) {
+          const playBtn = link(item.playUrl, item.playLabel, "qd-play-btn " + item.playBtnCls);
+          if (playBtn) {
+            playBtn.setAttribute("aria-label", `${item.title} · ${item.kindLabel} (새 탭)`);
+            playBtn.prepend(icon(item.playIcon, "platform-icon tiny"));
+            act.append(playBtn);
+          }
+        } else {
+          act.append(el("span", "qd-play-btn is-disabled", item.playLabel));
+        }
+        if (item.elioStory && D.externalUrl(item.elioStory.primaryUrl)) {
+          const stBtn = link(item.elioStory.primaryUrl, "스토리 ↗", "qd-elio-btn");
+          if (stBtn) {
+            stBtn.setAttribute("aria-label", `${item.elioStory.primaryLabel} (새 탭)`);
+            stBtn.title = item.elioStory.primaryLabel;
+            stBtn.prepend(icon("story", "tiny"));
+            act.append(stBtn);
+          }
+        }
+        if (item.lokiUrl) {
+          const lokiBtn = link(item.lokiUrl, "AI 요약 ↗", "qd-elio-btn is-loki-btn");
+          if (lokiBtn) {
+            lokiBtn.setAttribute("aria-label", `${item.title} AI 요약 (새 탭)`);
+            lokiBtn.prepend(icon("list", "tiny"));
+            act.append(lokiBtn);
+          }
+        }
+        if (item.broadcastId && model.broadcastMap.has(item.broadcastId)) {
+          const selBtn = button("qd-select-btn", "상세", () => selectBroadcast(item.broadcastId, selBtn, item.sceneId, item.videoId || "", false, item.videoId || "", { sourceZone: "quick", explicitScene: false }));
+          selBtn.dataset.returnKey = `qd-${item.key}`;
+          selBtn.dataset.sourceZone = "quick";
+          act.append(selBtn);
+        } else if (item.type === "edit_video" && item.rawEdit) {
+          const selBtn = button("qd-select-btn", "상세", () => selectStandaloneEdit(item.rawEdit, selBtn, false, { sourceZone: "quick" }));
+          selBtn.dataset.returnKey = `qd-${item.key}`;
+          selBtn.dataset.sourceZone = "quick";
+          act.append(selBtn);
+        }
+        body.append(act);
+        li.append(body);
+        targetUl.append(li);
+      };
+
+      if (editsGroup && editsBox) {
+        editsGroup.hidden = !pickedEdits.length;
+        pickedEdits.forEach((it, idx) => appendQuickCard(it, editsBox, idx));
+      }
+      if (vodDivider) {
+        vodDivider.hidden = !(pickedEdits.length && pickedReplays.length);
+      }
+      if (replaysGroup) {
+        replaysGroup.hidden = !pickedReplays.length;
+        if (isQuickReplayCarousel) replaysGroup.dataset.layout = "carousel";
+        else delete replaysGroup.dataset.layout;
+      }
+      pickedReplays.forEach((it, idx) => appendQuickCard(it, box, idx));
+      if (isQuickReplayCarousel) {
+        wireHorizontalCarousel(box, $("quick-replays-prev"), $("quick-replays-next"), $("quick-replays-nav"));
+      } else if ($("quick-replays-nav")) {
+        $("quick-replays-nav").hidden = true;
+      }
+    }
+    let viewportSettleTimer = 0, lastRenderedSelectionKey = "";
+    function settleViewportUpdate() {
+      clearTimeout(viewportSettleTimer);
+      viewportSettleTimer = 0;
+      renderQuickDiscovery();
+      renderList();
+      markSelection(false);
+      syncDaylineLink();
+      save("replace");
+    }
+    function update(push=false, opts={}) {
+      if((state.search||"").trim())ensureViewerSearchText();
+      const derived=V.derive(data,model,state);state=derived.state;win=derived.win;rows=derived.rows;
+      $("period-label").textContent=dateLong(win.period.start)+" – "+dateLong(win.period.end)+" · KST";
+      $("range-readout").textContent=dateLong(win.period.start)+" – "+dateLong(win.period.end)+" · KST";
+      const preset=V.currentPreset(data,state);
+      if($("map-zoom-label")){$("map-zoom-label").hidden=!!preset;$("map-zoom-label").textContent=preset?"":"약 "+Math.round(win.viewport.days)+"일";}
+      for(const input of document.querySelectorAll('input[name="months"]'))input.checked=Number(input.value)===preset;
+      $("group-panel").hidden=true;
+      if(opts.viewportOnly){
+        renderMap();
+        const selKey=focusedStandaloneEdit?`|${focusedStandaloneEdit.videoId||""}`:`${state.selected}|${state.scene}|${state.focusedVideo}|`;
+        if(selKey!==lastRenderedSelectionKey)renderSelection();
+        return;
+      }
+      clearTimeout(viewportSettleTimer);
+      viewportSettleTimer=0;
+      renderFilters();renderRelaxNotice();renderActivityContext();renderQuickDiscovery();renderMap();renderList();renderSelection();syncDaylineLink();save(push?"push":"replace");
+      lastRenderedSelectionKey=focusedStandaloneEdit?`|${focusedStandaloneEdit.videoId||""}`:`${state.selected}|${state.scene}|${state.focusedVideo}|`;
+    }
+    $("quick-edits-expand-year")?.addEventListener("click",()=>{cancelGestures();state=V.presetViewport(data,state,12);update(true);});
+    (() => {
+      const toggleBtn=$("quick-videos-toggle"), bodyBox=$("quick-videos-body"), shelf=$("quick-videos");
+      if(!toggleBtn||!bodyBox||!shelf)return;
+      const syncQuickCollapse=collapsed=>{
+        bodyBox.hidden=collapsed;
+        shelf.classList.toggle("is-collapsed",collapsed);
+        toggleBtn.setAttribute("aria-expanded",String(!collapsed));
+        toggleBtn.textContent=collapsed?"펼치기 ▾":"접기 ▴";
+      };
+      let initCollapsed=false;
+      try{initCollapsed=sessionStorage.getItem("dayline-quick-collapsed")==="1";}catch{}
+      syncQuickCollapse(initCollapsed);
+      toggleBtn.addEventListener("click",()=>{
+        const next=!bodyBox.hidden;
+        syncQuickCollapse(next);
+        try{sessionStorage.setItem("dayline-quick-collapsed",next?"1":"0");}catch{}
+      });
+    })();
+    if($("search-disclosure")&&window.innerWidth<=680&&!(state.search||"").trim()){
+      $("search-disclosure").open=false;
+    }
+    $("selected-image").addEventListener("error",()=>{
+      const imgEl=$("selected-image");
+      const path=imgEl.getAttribute("src");
+      if(path)mediaContext.failedImageUrls.add(path);
+      const fbUrl=imgEl.dataset.fallbackSrc||"";
+      if(fbUrl&&fbUrl!==path&&!mediaContext.failedImageUrls.has(fbUrl)){
+        imgEl.removeAttribute("srcset");
+        imgEl.src=fbUrl;
+        return;
+      }
+      if($("selection-media"))$("selection-media").hidden=true;
+      if($("image-missing"))$("image-missing").hidden=false;
+    });
+    for(const btn of document.querySelectorAll("#map-key-switch [data-map-key-kind]")){
+      btn.addEventListener("click",()=>{
+        const kind=btn.dataset.mapKeyKind;
+        if(!["all","replay","youtube","shorts"].includes(kind))return;
+        cancelGestures();
+        applyVideoVersionMode(kind);
+      });
+    }
+    for(const btn of document.querySelectorAll("#quick-kind-switch [data-quick-kind]")){
+      btn.addEventListener("click",()=>{
+        const kind=btn.dataset.quickKind;
+        if(!["all","youtube","replay","shorts"].includes(kind))return;
+        cancelGestures();
+        applyVideoVersionMode(kind);
+      });
+    }
+    for(const chip of document.querySelectorAll("#unified-kind-chips [data-u-kind]")){
+      chip.addEventListener("click",()=>{
+        cancelGestures();
+        const k=chip.dataset.uKind||"";
+        applyVideoVersionMode(k==="youtube_short"?"shorts":(k==="youtube_edit"?"youtube":(k==="replay"?"replay":"all")));
+      });
+    }
+    const scrollToListSection=(targetId,fallbackMode)=>{
+      const elSec=$(targetId);
+      if(elSec){
+        const behavior=window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches?"auto":"smooth";
+        elSec.scrollIntoView({behavior,block:"start"});
+        elSec.querySelector(".broadcast-group-heading")?.focus({preventScroll:true});
+        return;
+      }
+      cancelGestures();
+      applyVideoVersionMode(fallbackMode);
+      requestAnimationFrame(()=>{
+        const nextEl=$(targetId);
+        nextEl?.scrollIntoView({behavior:"auto",block:"start"});
+        nextEl?.querySelector(".broadcast-group-heading")?.focus({preventScroll:true});
+      });
+    };
+    $("jump-edits-btn")?.addEventListener("click",()=>scrollToListSection("list-section-edits","all"));
+    $("jump-replays-btn")?.addEventListener("click",()=>scrollToListSection("list-section-replays","all"));
+    $("unified-load-more")?.addEventListener("click",()=>{
+      unifiedVisibleLimit+=64;
+      renderList();
+    });
+    $("replay-weight-input")?.addEventListener("input", e => {
+      cancelGestures();
+      const clampedRw = Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(e.target.value, V.DEFAULT_REPLAY_KEY_WEIGHT));
+      state = { ...state, replayWeight: clampedRw, allRecords: false, explicitSelected: false };
+      unifiedVisibleLimit = 64;
+      update(false);
+    });
+    $("replay-weight-input")?.addEventListener("change", () => save("push"));
+    $("youtube-weight-input")?.addEventListener("input", e => {
+      cancelGestures();
+      const clampedYw = Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(e.target.value, V.DEFAULT_EDIT_KEY_WEIGHT));
+      state = { ...state, youtubeWeight: clampedYw, allRecords: false, explicitSelected: false };
+      unifiedVisibleLimit = 64;
+      update(false);
+    });
+    $("youtube-weight-input")?.addEventListener("change", () => save("push"));
+    $("weight-reset-btn")?.addEventListener("click", () => {
+      cancelGestures();
+      state = { ...state, replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT, youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT, allRecords: false, explicitSelected: false };
+      unifiedVisibleLimit = 64;
+      update(true);
+    });
+    $("return-to-map-point")?.addEventListener("click",()=>backToMap());
+    $("back-to-browse")?.addEventListener("click",()=>closeDetailSheet(true));
+    $("selection-sheet-close")?.addEventListener("click",()=>closeDetailSheet(true));
+    $("selection-backdrop")?.addEventListener("click",()=>closeDetailSheet(true));
+    document.addEventListener("keydown",e=>{if(e.key==="Escape"&&panel.classList.contains("is-sheet-open")){e.preventDefault();closeDetailSheet(true);}});
+    for(const input of document.querySelectorAll('input[name="months"]'))input.addEventListener("change",()=>{cancelGestures();state=V.presetViewport(data,state,Number(input.value));update(true);});
+    for(const b of document.querySelectorAll("[data-sort]"))b.addEventListener("click",()=>{cancelGestures();state.sort=b.dataset.sort;update(true);});
+    $("search").addEventListener("input",e=>{cancelGestures();state.search=e.target.value;state.explicitSelected=false;state.focusedVideo="";focusedStandaloneEdit=null;update(!searchHistoryOpen);searchHistoryOpen=true;announce(rows.length+"편");});$("search").addEventListener("blur",()=>searchHistoryOpen=false);
+    $("scene-filter").addEventListener("click",()=>{cancelGestures();state.sceneOnly=!state.sceneOnly;state.explicitSelected=false;state.focusedVideo="";focusedStandaloneEdit=null;update(true);});
+    $("close-group").addEventListener("click",()=>closeGroup());$("group-panel").addEventListener("keydown",e=>{if(e.key==="Escape"){e.stopPropagation();closeGroup();}});
+    panel.addEventListener("keydown",e=>{if(e.key==="Escape"){if(panel.classList.contains("is-sheet-open")){e.stopPropagation();closeDetailSheet(true);}else backToMap();}});
+    $("selection-evidence").addEventListener("click",showEvidence);$("image-info").addEventListener("click",showImageEvidence);
+    $("about-button").addEventListener("click",about);$("footer-about").addEventListener("click",about);$("footer-method").addEventListener("click",selectionMethod);$("heatmap-info").addEventListener("click",graphAbout);$("date-button").addEventListener("click",dateSettings);
+    $("response-peak").addEventListener("click",()=>{if(response?.peakDay){setHeatFocus(response.peakDay.date,true);showDay(response.peakDay,heatButtons.get(response.peakDay.date));}});
+    for(const [id,delta]of [["previous-broadcast",-1],["next-broadcast",1]])$(id).addEventListener("click",()=>{const next=V.adjacent(rows,state.selected,delta);if(next)selectBroadcast(next,$(id));});
+    $("map-heatmap")?.addEventListener("click",e=>{
+      const c=e.target instanceof Element?e.target.closest(".heat-cell"):null;
+      const day=c?currentDayMap.get(c.dataset.heatmapDate):null;
+      if(!day)return;
+      setHeatFocus(day.date);showDay(day,c);
+    });
+    $("map-heatmap")?.addEventListener("pointerover",e=>{
+      const c=e.target instanceof Element?e.target.closest(".heat-cell"):null;
+      if(c)responseReadout(currentDayMap.get(c.dataset.heatmapDate));
+    });
+    $("map-heatmap")?.addEventListener("focusin",e=>{
+      const c=e.target instanceof Element?e.target.closest(".heat-cell"):null;
+      if(c)responseReadout(currentDayMap.get(c.dataset.heatmapDate));
+    });
+    $("map-heatmap")?.addEventListener("keydown",e=>{
+      const c=e.target instanceof Element?e.target.closest(".heat-cell"):null;
+      if(!c)return;
+      let t=D.day(c.dataset.heatmapDate);
+      if(!Number.isFinite(t))return;
+      if(e.key==="ArrowRight")t+=D.DAY;
+      else if(e.key==="ArrowLeft")t-=D.DAY;
+      else if(e.key==="Home")t=win.period.start;
+      else if(e.key==="End")t=win.period.end;
+      else return;
+      e.preventDefault();e.stopPropagation();
+      setHeatFocus(D.iso(Math.max(win.period.start,Math.min(win.period.end,t))),true);
+    });
+    function cancelGestures(){if(zoomFrame)cancelAnimationFrame(zoomFrame);zoomFrame=0;queuedZoom=null;clearTimeout(gestureTimer);clearTimeout(viewportSettleTimer);viewportSettleTimer=0;gestureOpen=false;drag=null;for(const id of pointers.keys())if(scroller.hasPointerCapture?.(id))scroller.releasePointerCapture(id);pointers.clear();scroller.classList.remove("is-dragging");if(overviewDrag&&$("overview-track").hasPointerCapture?.(overviewDrag.pointerId))$("overview-track").releasePointerCapture(overviewDrag.pointerId);overviewDrag=null;}
+    function applyViewport(next,gesture=false){if(Math.abs(next.viewStart-state.viewStart)<.5&&Math.abs(next.viewEnd-state.viewEnd)<.5)return;if(gesture&&!gestureOpen){save("push");gestureOpen=true;}state=next;update(!gesture,{viewportOnly:gesture});if(gesture){clearTimeout(viewportSettleTimer);viewportSettleTimer=setTimeout(settleViewportUpdate,120);clearTimeout(gestureTimer);gestureTimer=setTimeout(()=>{if(!drag&&!overviewDrag)gestureOpen=false;},220);}}
+    function queueViewport(next){queuedZoom=next;if(zoomFrame)return;zoomFrame=requestAnimationFrame(()=>{const pending=queuedZoom;queuedZoom=null;zoomFrame=0;if(pending)applyViewport(pending,true);});}
+    function flushViewport(){if(zoomFrame)cancelAnimationFrame(zoomFrame);zoomFrame=0;const pending=queuedZoom;queuedZoom=null;if(pending)applyViewport(pending,true);}
+    for(const [id,factor]of [["zoom-out",1.5],["zoom-in",1/1.5]])$(id).addEventListener("click",()=>{cancelGestures();applyViewport(V.zoomViewport(data,state,factor,.5));});
+    $("show-selected-date").addEventListener("click",()=>{cancelGestures();const b=model.broadcastMap.get(state.selected);if(!b)return;const span=state.viewEnd-state.viewStart,center=b.time+D.DAY/2,v=V.clampViewport(win.domain,center-span/2,center+span/2);applyViewport({...state,viewStart:v.start,viewEnd:v.endExclusive});scroller.focus({preventScroll:true});});
+    const heldMods={ctrl:false,alt:false,meta:false};
+    const syncMods=ev=>{heldMods.ctrl=Boolean(ev.ctrlKey);heldMods.alt=Boolean(ev.altKey);heldMods.meta=Boolean(ev.metaKey);};
+    window.addEventListener("keydown",syncMods,{capture:true});
+    window.addEventListener("keyup",syncMods,{capture:true});
+    window.addEventListener("blur",()=>{heldMods.ctrl=false;heldMods.alt=false;heldMods.meta=false;});
+    const zoomSurface=$("period-map")?.querySelector(".atlas-surface")||scroller;
+    zoomSurface.addEventListener("wheel",e=>{if(!(e.ctrlKey||e.altKey||e.metaKey||heldMods.ctrl||heldMods.alt||heldMods.meta)||!e.deltaY)return;e.preventDefault();const rect=scroller.getBoundingClientRect(),ratio=Math.max(0,Math.min(1,(e.clientX-rect.left)/Math.max(1,rect.width))),unit=e.deltaMode===1?16:e.deltaMode===2?rect.height:1;queueViewport(V.zoomViewport(data,queuedZoom||state,Math.exp(Math.max(-1000,Math.min(1000,e.deltaY*unit))*.0025),ratio));},{passive:false});
+    scroller.addEventListener("keydown",e=>{if(e.target!==scroller||e.metaKey)return;const span=state.viewEnd-state.viewStart;if(["+","=","-","0","ArrowLeft","ArrowRight","Home","End"].includes(e.key)){e.preventDefault();cancelGestures();}if(["+","=","-"].includes(e.key))applyViewport(V.zoomViewport(data,state,e.key==="-"?1.5:1/1.5,.5));else if(e.key==="0")applyViewport(V.presetViewport(data,state,12));else if(e.key==="ArrowLeft"||e.key==="ArrowRight")applyViewport(V.panViewport(data,state,span*(e.key==="ArrowLeft"?-.2:.2)));else if(e.key==="Home")applyViewport(V.panViewport(data,state,win.domain.start-state.viewStart));else if(e.key==="End")applyViewport(V.panViewport(data,state,win.domain.endExclusive-state.viewEnd));});
+    const pair=()=>[...pointers.values()].slice(0,2);
+    scroller.addEventListener("pointerdown",e=>{if(e.pointerType==="mouse"&&e.button!==0||e.target.closest("input,select,textarea,a"))return;flushViewport();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pointers.size===1)drag={kind:"pan",x:e.clientX,y:e.clientY,state:{...state},moved:false};else if(pointers.size===2){const[a,b]=pair();drag={kind:"pinch",x:(a.x+b.x)/2,distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),state:{...state},moved:false};for(const id of pointers.keys())scroller.setPointerCapture?.(id);}});
+    scroller.addEventListener("pointermove",e=>{if(!pointers.has(e.pointerId)||!drag)return;pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});const rect=scroller.getBoundingClientRect(),width=Math.max(1,rect.width);if(drag.kind==="pinch"&&pointers.size>=2){const[a,b]=pair(),center=(a.x+b.x)/2,distance=Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),ratio=Math.max(0,Math.min(1,(drag.x-rect.left)/width));let next=V.zoomViewport(data,drag.state,drag.distance/distance,ratio);next=V.panViewport(data,next,(drag.x-center)/width*(next.viewEnd-next.viewStart));drag.moved=true;e.preventDefault();queueViewport(next);}else{const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&(Math.abs(dx)<6||Math.abs(dx)<Math.abs(dy)))return;drag.moved=true;e.preventDefault();scroller.setPointerCapture?.(e.pointerId);scroller.classList.add("is-dragging");queueViewport(V.panViewport(data,drag.state,-dx/width*(drag.state.viewEnd-drag.state.viewStart)));}},{passive:false});
+    function endPointer(e){if(!pointers.has(e.pointerId))return;const moved=drag?.moved;flushViewport();pointers.delete(e.pointerId);if(scroller.hasPointerCapture?.(e.pointerId))scroller.releasePointerCapture(e.pointerId);if(moved)suppressClickUntil=performance.now()+350;if(pointers.size===1){const a=pair()[0];drag={kind:"pan",x:a.x,y:a.y,state:{...state},moved:false};}else if(!pointers.size){drag=null;gestureOpen=false;scroller.classList.remove("is-dragging");}}
+    scroller.addEventListener("pointerup",endPointer);scroller.addEventListener("pointercancel",endPointer);scroller.addEventListener("click",e=>{if(performance.now()<suppressClickUntil){e.preventDefault();e.stopImmediatePropagation();}},true);
+    const overview=$("overview-track");
+    function overviewMove(x,base,offset=0){const rect=overview.getBoundingClientRect(),ratio=Math.max(0,Math.min(1,(x-rect.left)/Math.max(1,rect.width))),center=win.domain.start+ratio*(win.domain.endExclusive-win.domain.start);return V.panViewport(data,base,center-offset-(base.viewStart+base.viewEnd)/2);}
+    overview.addEventListener("pointerdown",e=>{if(e.button!==0)return;cancelGestures();const rect=overview.getBoundingClientRect(),position=win.domain.start+(e.clientX-rect.left)/Math.max(1,rect.width)*(win.domain.endExclusive-win.domain.start),inside=position>=state.viewStart&&position<=state.viewEnd;overviewDrag={state:{...state},pointerId:e.pointerId,offset:inside?position-(state.viewStart+state.viewEnd)/2:0};overview.setPointerCapture(e.pointerId);applyViewport(overviewMove(e.clientX,overviewDrag.state,overviewDrag.offset),true);e.preventDefault();});
+    overview.addEventListener("pointermove",e=>{if(overviewDrag){e.preventDefault();queueViewport(overviewMove(e.clientX,overviewDrag.state,overviewDrag.offset));}});
+    const endOverview=e=>{if(!overviewDrag)return;flushViewport();overviewDrag=null;gestureOpen=false;if(overview.hasPointerCapture?.(e.pointerId))overview.releasePointerCapture(e.pointerId);};overview.addEventListener("pointerup",endOverview);overview.addEventListener("pointercancel",endOverview);
+    overview.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;e.preventDefault();cancelGestures();applyViewport(V.panViewport(data,state,e.key==="Home"?win.domain.start-state.viewStart:e.key==="End"?win.domain.endExclusive-state.viewEnd:(state.viewEnd-state.viewStart)*(e.key==="ArrowLeft"?-.2:.2)));});
+    const syncThemeAria = t => {
+      $("theme-button").setAttribute("aria-label", t === "light" ? "다크 모드로 전환" : "라이트 모드로 전환");
+      $("theme-button").title = t === "light" ? "다크 모드로 전환" : "라이트 모드로 전환";
+    };
+    const initialTheme = window.DAYLINE_THEME ? window.DAYLINE_THEME.get() : (document.documentElement.dataset.theme === "light" ? "light" : "dark");
+    syncThemeAria(initialTheme);
+    $("theme-button").addEventListener("click", () => {
+      const next = window.DAYLINE_THEME ? window.DAYLINE_THEME.toggle() : (document.documentElement.dataset.theme === "light" ? "dark" : "light");
+      if (!window.DAYLINE_THEME) {
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem(globalThis.DAYLINE_CHANNEL_PACK?.streamer?.themeStorageKey || "cva-dayline-theme", next); } catch {}
+      }
+      syncThemeAria(next);
+    });
+    const isNestedPeriodPage = /\/period\/(?:index\.html)?$/.test(location.pathname);
+    const daylineUrl = isNestedPeriodPage
+      ? new URL("../", location.href).href : D.externalUrl(data.daylineUrl);
+    const timelineBaseUrl = isNestedPeriodPage
+      ? new URL("../timeline/", location.href).href : (daylineUrl ? new URL("timeline/", daylineUrl).href : "");
+    function syncDaylineLink() {
+      const a=$("dayline-link");
+      if(a&&daylineUrl&&win){
+        const u=new URL(daylineUrl);
+        const hasSearchOrFilter=Boolean(state.search||state.category||state.event||state.monthScope||state.selected||state.allRecords||state.videoKind||unifiedReplayOnly||state.playableOnly||state.sceneOnly||V.hasCustomReplayWeight(state)||V.hasCustomEditWeight(state));
+        if(hasSearchOrFilter){
+          u.searchParams.set("view","search");
+          if(win.period?.startDate&&win.period?.endDate){
+            u.searchParams.set("from",win.period.startDate);
+            u.searchParams.set("to",win.period.endDate);
+          }
+          if(state.search)u.searchParams.set("q",state.search);
+          if(state.category)u.searchParams.set("category",state.category);
+          if(state.event&&!model.eventMap.get(state.event)?.isDerivedCollab)u.searchParams.set("activity",state.event);
+          if(state.videoKind)u.searchParams.set("videoKind",state.videoKind);
+          if(state.archiveKind&&state.archiveKind!=="all")u.searchParams.set("kind",state.archiveKind);
+          if(state.playableOnly)u.searchParams.set("playableOnly","1");
+          if(state.sceneOnly)u.searchParams.set("hasScenes","1");
+          if(state.selected)u.searchParams.set("broadcast",state.selected);
+          if(state.focusedVideo)u.searchParams.set("video",state.focusedVideo);
+          if(V.hasCustomReplayWeight(state))u.searchParams.set("rw",String(state.replayWeight));
+          if(V.hasCustomEditWeight(state))u.searchParams.set("yw",String(state.youtubeWeight));
+          if(state.sort==="date")u.searchParams.set("sort","oldest");
+        }
+        if(state.monthScope)u.searchParams.set("month",state.monthScope);
+        a.href=u.href;
+      }
+      if(timelineBaseUrl){
+        const tu=new URL(timelineBaseUrl);
+        const isDefaultAnnualViewport=Boolean(model?.domain&&Math.abs((state.viewStart??0)-model.domain.start)<D.DAY&&Math.abs((state.viewEnd??0)-model.domain.endExclusive)<D.DAY&&!state.monthScope);
+        const hasTimelineScope=Boolean(!isDefaultAnnualViewport||state.explicitSelected||state.focusedVideo||state.search||state.category||state.event||state.monthScope||state.videoKind||unifiedReplayOnly||state.playableOnly||state.sceneOnly);
+        if(hasTimelineScope){
+          const tlState={...state,selected:state.explicitSelected?state.selected:"",scene:state.explicitSelected?state.scene:""};
+          tu.search=V.queryFromState(tlState).toString();
+        }else{
+          tu.search="";
+        }
+        for(const tid of ["timeline-link","map-timeline-link"]){
+          const tl=$(tid);
+          if(tl)tl.href=tu.href;
+        }
+      }
+    }
+    if(daylineUrl){
+      const a=$("dayline-link");a.href=daylineUrl;a.hidden=false;
+      for(const ev of ["focus","pointerdown","contextmenu","click"])a.addEventListener(ev,syncDaylineLink);
+    }
+    for(const tid of ["timeline-link","map-timeline-link"]){
+      const tl=$(tid);
+      if(tl)for(const ev of ["focus","pointerdown","contextmenu","click"])tl.addEventListener(ev,syncDaylineLink);
+    }
+    if(liveApi&&data.corpusRevision){
+      const revisionDs = window.DaylineDataSource?.createDataSource ? window.DaylineDataSource.createDataSource() : null;
+      const checkRevision=async()=>{
+        if(document.visibilityState!=="visible")return;
+        try{
+          const nextRev = revisionDs ? await revisionDs.checkCorpusRevision() : null;
+          if(nextRev&&nextRev!==data.corpusRevision){
+            $("revision-banner").hidden=false;
+          }
+        }catch{}
+      };
+      if(state.sourceRev){
+        const hadStaleRev=state.sourceRev!==data.corpusRevision;
+        state={...state,sourceRev:""};
+        save("replace");
+        if(hadStaleRev)checkRevision();
+      }
+      document.addEventListener("visibilitychange",checkRevision);
+      window.addEventListener("dayline:revision",ev=>{
+        const nextRev=ev?.detail?.corpusRevision;
+        if(nextRev&&nextRev!==data.corpusRevision){$("revision-banner").hidden=false;}
+      });
+      $("reload-revision")?.addEventListener("click",()=>{
+        const u=new URL(location.href);
+        if(u.searchParams.has("rev")){
+          u.searchParams.delete("rev");
+          location.replace(u.href);
+        }else{
+          location.reload();
+        }
+      });
+    }
+    window.addEventListener("popstate",()=>{
+      cancelGestures();overviewDrag=null;
+      const active=focusKey(document.activeElement);
+      const wasScene=!!active?.control.dataset.scene;
+      focusedStandaloneEdit=null;unifiedReplayOnly=false;
+      searchHistoryOpen=false;state=V.stateFromQuery(data,location.search);mapKeyKind=state.videoKind==="youtube_edit"?"youtube":(state.videoKind==="youtube_short"?"shorts":"all");quickKindMode=mapKeyKind;update();
+      const currentScene=wasScene&&$("scene-list").querySelector('[aria-pressed="true"]');
+      const target=currentScene||focusTarget(active)||(wasScene?$("selected-title"):null);
+      target?.focus({preventScroll:true});
+    });
+    window.addEventListener("resize",()=>{clearTimeout(resizeHandle);resizeHandle=setTimeout(()=>renderMap(),100);});
+    const channelName=data.channel?.name?.trim();
+    if(channelName){$("report-channel").textContent=channelName;document.title=channelName+" · 다시 볼 영상 · DAYLINE";}
+    const notice=$("data-notice"), fixture=data.mode==="fixture";
+    if(!bundledFixture)state.dataset="report";
+    if(data.refresh||data.mode==="legacy-readback")$("fixture-link").hidden=true;
+    notice.hidden=false;
+    if(fixture){
+      const subjectName = data.channelPack?.streamer?.fixtureSubjectName || window.DAYLINE_CHANNEL_PACK?.streamer?.fixtureSubjectName || data.channel?.name || "스트리머";
+      notice.classList.add("is-fixture");notice.append(el("strong","","검증용 가상 사례"),el("p","",`방송·수치·활동·장면은 기능 검증을 위한 가상 자료입니다. 실제 ${subjectName} 방송이나 실제 프레임으로 인용하지 마세요.`));
+      if(bundledFixture){const a=el("a","","실제 자료 화면으로 돌아가기");a.href="index.html";notice.append(a);}
+      $("data-download").href=state.dataset==="fixture"?"examples/fixture/data.json":"data.json";$("fixture-link").hidden=true;
+      document.querySelector(".brand").href=state.dataset==="fixture"?"index.html?dataset=fixture":"index.html";
+    }else if(data.mode==="evidence-limited" || !data.broadcasts.length){
+      notice.append(el("strong","","자료 확보 범위 확인 필요"),el("p","",data.coverageNote||data.limitations?.summary||"첨부본에는 운영 export가 없습니다. 확보하지 못한 방송·활동·반응을 휴방이나 0으로 표시하지 않습니다."));
+      $("empty-description").textContent="확인된 방송 자료를 연결하면 이곳에서 원본과 장면을 고를 수 있습니다. 아래의 검증용 가상 사례에서 화면 동작을 확인할 수 있습니다.";
+    }else if(data.mode==="legacy-readback"){
+      notice.classList.add("is-record-note");notice.append(el("span","","저장된 방송 기록"));
+    }else notice.hidden=true;
+    const comparisonNote=$("map-comparison-note");
+    if(comparisonNote&&heat.comparisonConflict){comparisonNote.textContent="같은 비교군 안에 다른 제공자·집계 조건이 있어 반응 막대를 보류했습니다. 각 방송의 원 수치는 근거에서 확인할 수 있습니다.";comparisonNote.hidden=false;}
+    else if(comparisonNote&&heat.excluded.length){comparisonNote.textContent="원본 연결·출처·집계 조건을 확인하지 못한 "+heat.excluded.length+"개 관측은 막대에서 보류했습니다.";comparisonNote.hidden=false;}
+    if($("data-cutoff-note"))$("data-cutoff-note").textContent=`자료 기준일 ${data.defaultEndDate.replaceAll("-",".")}`;
+    $("generated-note").textContent=`${data.defaultEndDate} KST 기준 · ${fixture?"검증용 가상 자료":liveApi?"공개 방송 기록 (실시간)":"저장된 방송 기록"}`;
+    const initSearchParams=new URLSearchParams(location.search);
+    if(state.focusedVideo&&(!state.selected||!initSearchParams.has("broadcast"))){
+      const matchedEdit=collectedEdits().find(e=>e.videoId===state.focusedVideo)||collectedShorts().find(s=>s.videoId===state.focusedVideo);
+      if(matchedEdit){
+        if((matchedEdit.videoKind==="youtube_short"||matchedEdit.isShort)&&state.videoKind!=="youtube_short"){
+          state={...state,videoKind:"youtube_short"};
+          mapKeyKind="shorts";
+          quickKindMode="shorts";
+        }
+        const pInfo=resolveEditPrimary(matchedEdit);
+        if(pInfo?.primaryBroadcast){
+          state={...V.selectInContext(data,model,state,pInfo.primaryBroadcast.id,pInfo.firstSceneId||"",matchedEdit.videoId||""),explicitSelected:true};
+        }else if(!initSearchParams.has("broadcast")){
+          focusedStandaloneEdit=matchedEdit;
+          focusedEditVideoId=matchedEdit.videoId||"";
+        }
+      }
+    }
+    $("report")?.removeAttribute("data-loading");$("report").hidden=false;$("app-status").hidden=true;update();
+    if (!viewerSearchTextReady) {
+      const warmSearch = () => { try { ensureViewerSearchText(); } catch {} };
+      if (typeof requestIdleCallback === "function") requestIdleCallback(warmSearch, { timeout: 2500 });
+      else setTimeout(warmSearch, 250);
+    }
+  }
+  function boot() {
+    $("app-retry").hidden=true;
+    $("app-status-text").textContent="방송 기록을 불러오고 있습니다.";
+    $("app-status").hidden=false;
+    load().then(({data,bundledFixture,liveApi})=>init(data,bundledFixture,liveApi)).catch(error=>{
+      const statusText=$("app-status-text"),retryBtn=$("app-retry");
+      const fallbackMsg=location.protocol==="file:" ? "자료를 읽지 못했습니다. ZIP 전체를 압축 해제해 주세요." : "방송 자료를 불러오지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.";
+      if(statusText)statusText.textContent=error.message||fallbackMsg;
+      if(retryBtn)retryBtn.hidden=location.protocol==="file:";
+      $("report")?.removeAttribute("data-loading");
+      $("app-status").hidden=false;$("report").hidden=true;console.error(error);
+    });
+  }
+  $("app-retry")?.addEventListener("click",boot);
+  boot();
+})();

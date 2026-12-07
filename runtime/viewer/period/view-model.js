@@ -1,0 +1,3733 @@
+/* Presentation rules, shared by the offline viewer and data-driven checks. */
+(function (root, factory) {
+  const cjs = typeof module === "object" && module.exports;
+  const api = factory(cjs ? require("./core.js") : root.DAYLINE_CORE, cjs ? require("./response-score.js") : root.DAYLINE_SCORE);
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.DAYLINE_VIEW = api;
+})(typeof window !== "undefined" ? window : globalThis, function (D, S) {
+  "use strict";
+  const metricTypes = [
+    ["peakViewers", "관측 최고 동접", "명"], ["averageViewers", "관측 평균 동접", "명"],
+    ["vodViews", "VOD 조회", "회"], ["vodLikes", "VOD 좋아요", "개"],
+    ["editViews", "연결 편집본 조회", "회"], ["editLikes", "연결 편집본 좋아요", "개"],
+    ["chatPeak", "채팅 최고 구간", "건"], ["chatTotal", "수집 채팅", "건"]
+  ];
+  const isPlaceholderRecordTitle = t => /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보)$/.test(String(t || "").trim());
+  const isGreetingOrVagueTitle = t => /^(?:ㅎㅇ|하이|안녕(?:하세요|하세기|하세욤)?|안뇽|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(String(t || "").trim());
+  const stripBroadcasterWrap = t => String(t || "").replace(/^【[^】]{1,40}】\s*[-–—]?\s*/, "").trim();
+  const resolveBroadcastCardTitle = (b, copy = null) => {
+    if (!b) return "방송 정보";
+    if (copy?.isWutheringStory && copy.title) return stripBroadcasterWrap(copy.title);
+    const rawTitle = stripBroadcasterWrap(b.title);
+    const copyTitle = stripBroadcasterWrap(copy?.title);
+    const dispTitle = stripBroadcasterWrap(b.displayTitle);
+    const vodTitle = stripBroadcasterWrap(b.links?.vod?.title);
+    if (dispTitle && !isPlaceholderRecordTitle(dispTitle) && (dispTitle !== rawTitle || !rawTitle || isPlaceholderRecordTitle(rawTitle) || isGreetingOrVagueTitle(rawTitle))) {
+      return dispTitle;
+    }
+    if (copyTitle && !isPlaceholderRecordTitle(copyTitle) && (copyTitle !== rawTitle || !rawTitle || isPlaceholderRecordTitle(rawTitle) || isGreetingOrVagueTitle(rawTitle))) {
+      return copyTitle;
+    }
+    if (vodTitle && !isPlaceholderRecordTitle(vodTitle) && (!rawTitle || isPlaceholderRecordTitle(rawTitle) || isGreetingOrVagueTitle(rawTitle) || vodTitle !== rawTitle)) {
+      return vodTitle;
+    }
+    const singleRep = (b.links?.youtubeReplays || []).find(r => r && r.matchStatus !== "held" && r.relationScope !== "same_day_shared" && r.title);
+    if (singleRep?.title) {
+      const repClean = stripBroadcasterWrap(singleRep.title)
+        .replace(/^\d{4}\.\d{2}\.\d{2}\s*(?:\/\s*)?/, "")
+        .replace(/\s*[-–—]?\s*다시보기\s*$/, "")
+        .trim();
+      if (repClean && !isPlaceholderRecordTitle(repClean) && (!rawTitle || isPlaceholderRecordTitle(rawTitle) || isGreetingOrVagueTitle(rawTitle))) {
+        return repClean;
+      }
+    }
+    const changeAlt = (b.contentChanges || []).map(c => stripBroadcasterWrap(c?.title)).find(t => t && !isPlaceholderRecordTitle(t) && !isGreetingOrVagueTitle(t));
+    if (changeAlt && (!rawTitle || isPlaceholderRecordTitle(rawTitle) || isGreetingOrVagueTitle(rawTitle))) {
+      return changeAlt;
+    }
+    if (rawTitle && !isPlaceholderRecordTitle(rawTitle)) return rawTitle;
+    if (copyTitle && !isPlaceholderRecordTitle(copyTitle)) return copyTitle;
+    return b.broadcastDate ? `${b.broadcastDate.replaceAll("-", ".")} 방송` : "방송 정보";
+  };
+  const title = b => resolveBroadcastCardTitle(b, null);
+  const why = b => b.whyWatch || b.whatHappened || (b.isKey ? b.selectionReason : null) || "확보한 방송 기록 · 원본에서 내용을 확인하세요";
+  const seekSec = (start, end) => {
+    if (!Number.isFinite(start) || start < 0) return 0;
+    let s = Math.ceil(start - 1e-9);
+    if (Number.isFinite(end) && end > start && s >= end) s = Math.max(0, Math.floor(start));
+    return Math.max(0, s);
+  };
+  function isUnplayableDeadVideo(v) {
+    if (!v) return true;
+    if (v.playbackStatus === "restricted") return true;
+    if (v.playbackStatus === "unverified" && !v.thumbnailUrl && v.metrics?.views?.value == null) return true;
+    return false;
+  }
+  function youtubeThumbUrl(v) {
+    if (!v) return null;
+    if (v.thumbnailUrl) return v.thumbnailUrl;
+    if (!isUnplayableDeadVideo(v) && v.videoId) {
+      return `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
+    }
+    return null;
+  }
+  function compactThumbUrl(url, variant = "card") {
+    if (typeof url !== "string" || !url || variant !== "card") return url;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:" && /(?:^|\.)pstatic\.net$/i.test(parsed.hostname) && !parsed.search) {
+        return url + "?type=w480";
+      }
+      if (parsed.protocol === "https:" && /^(?:i|img)\d*\.ytimg\.com$/i.test(parsed.hostname) && /\/hqdefault\.jpg$/.test(parsed.pathname)) {
+        return url.replace(/\/hqdefault\.jpg$/, "/mqdefault.jpg");
+      }
+    } catch {}
+    return url;
+  }
+  function youtubeThumbSrcset(urlOrId) {
+    if (typeof urlOrId !== "string" || !urlOrId) return "";
+    let videoId = /^[A-Za-z0-9_-]{11}$/.test(urlOrId) ? urlOrId : "";
+    if (!videoId) {
+      const m = /^https:\/\/(?:i|img)\d*\.ytimg\.com\/vi\/([A-Za-z0-9_-]{11})\/(?:mq|hq|sd|maxres)default\.jpg$/.exec(urlOrId);
+      if (m) videoId = m[1];
+    }
+    if (!videoId) return "";
+    return `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg 320w, https://i.ytimg.com/vi/${videoId}/hqdefault.jpg 480w`;
+  }
+  function resolveIntervalEditUrl(iv, videoId, fallbackUrl = null) {
+    if (!iv) return fallbackUrl || null;
+    if (iv.editSeekUrl) {
+      const s = Number.isFinite(iv.editStart) ? seekSec(iv.editStart, iv.editEnd) : null;
+      if (s != null && Number.isFinite(iv.editSeekSec) && iv.editSeekSec < s && videoId) {
+        return `https://www.youtube.com/watch?v=${videoId}&t=${s}s`;
+      }
+      return iv.editSeekUrl;
+    }
+    if (videoId && Number.isFinite(iv.editStart)) {
+      return `https://www.youtube.com/watch?v=${videoId}&t=${seekSec(iv.editStart, iv.editEnd)}s`;
+    }
+    return fallbackUrl || null;
+  }
+  function resolveIntervalSourceUrl(iv, b = null) {
+    if (!iv) return null;
+    const s = seekSec(iv.sourceStart, iv.sourceEnd);
+    if (iv.sourceSeekUrl && (!Number.isFinite(iv.sourceSeekSec) || iv.sourceSeekSec >= s)) {
+      return iv.sourceSeekUrl;
+    }
+    if (iv.sourcePlatform === "chzzk" && iv.sourceVideoId) {
+      return `https://chzzk.naver.com/video/${iv.sourceVideoId}?currentTime=${s}`;
+    }
+    if (iv.sourcePlatform === "youtube" && iv.sourceVideoId) {
+      return `https://www.youtube.com/watch?v=${iv.sourceVideoId}&t=${s}s`;
+    }
+    if (b?.links?.vod?.matchStatus === "verified" && b.links?.vod?.url) {
+      return `${b.links.vod.url}?currentTime=${s}`;
+    }
+    return null;
+  }
+  function normalizeDisplayRole(role) {
+    const trimmed = String(role || "").trim();
+    return !trimmed || /^(?:핵심\s*반응|정량\s*후보|반응\s*후보|실측\s*후보)$/.test(trimmed) ? "" : trimmed;
+  }
+  function isUsableWatchProse(text) {
+    const t = String(text || "").trim();
+    if (!t) return false;
+    if (/^(?:핵심\s*반응|정량\s*후보|반응\s*후보|실측\s*후보)$/.test(t)) return false;
+    return !t.includes("아직 정리되지 않았습니다") && !t.includes("남아 있는 기록");
+  }
+  function conciseWatchContext(b, copy = {}, eventMap = null) {
+    const lead = isUsableWatchProse(copy.watchLead) ? String(copy.watchLead).trim()
+      : (isUsableWatchProse(b?.whyWatch) ? String(b.whyWatch).trim()
+        : (isUsableWatchProse(b?.whatHappened) ? String(b.whatHappened).trim() : ""));
+    const durMin = Number.isFinite(b?.durationSeconds) && b.durationSeconds > 0 ? Math.round(b.durationSeconds / 60) : 0;
+    const durH = Math.floor(durMin / 60);
+    const durM = durMin % 60;
+    const durText = durH > 0 ? (durM > 0 ? `${durH}시간 ${durM}분` : `${durH}시간`) : (durM > 0 ? `${durM}분` : "");
+    const cats = Array.isArray(b?.categories) ? b.categories.map(categoryLabel).filter(Boolean) : [];
+    const nonTalkCats = cats.filter(c => c !== "소통");
+    const catList = nonTalkCats.length ? nonTalkCats : cats;
+    const catSummary = catList.slice(0, 3).join(" · ") + (catList.length > 3 ? ` 외 ${catList.length - 3}개` : "");
+    const eventTitle = b?.eventIds?.[0] && eventMap ? (eventMap.get(b.eventIds[0])?.title.split(" · ")[0] || "") : "";
+    const autoContext = String(b?.viewerContext || "").trim() || (
+      catSummary && durText ? `${catSummary} · ${durText} 방송`
+        : (eventTitle && durText ? `${eventTitle} · ${durText} 방송`
+          : (catSummary || durText ? `${catSummary || durText} 다시보기` : ""))
+    );
+    if (!lead) return autoContext;
+    const rawCats = Array.isArray(b?.categories) ? b.categories : [];
+    const seenTitleLeadNorm = categoryKey(`${copy?.title || ""} ${b?.displayTitle || ""} ${b?.title || ""} ${lead}`);
+    const extraGameLabels = [];
+    for (const c of rawCats) {
+      const canon = CANONICAL_BY_ALIAS_KEY.get(categoryKey(c)) || c;
+      if (!canon || canon === "talk" || canon === "종합 게임") continue;
+      const lbl = categoryLabel(canon);
+      const aliases = categoryAliasesFor(canon);
+      const covered = aliases.some(a => {
+        const ak = categoryKey(a);
+        return ak.length >= 2 && seenTitleLeadNorm.includes(ak);
+      });
+      if (!covered && !extraGameLabels.includes(lbl)) {
+        extraGameLabels.push(lbl);
+      }
+    }
+    const enrichedLead = extraGameLabels.length
+      ? `${lead} · ${extraGameLabels.slice(0, 2).join(" · ")} 포함`
+      : lead;
+    if (b?.durationSeconds >= 36000 && !/[시간분]/.test(enrichedLead) && autoContext) {
+      return `${enrichedLead} (${autoContext})`;
+    }
+    return enrichedLead;
+  }
+  function resolveTargetVideo(b, state = {}) {
+    if (!b) return { kind: "none", primary: null, secondary: [] };
+    const focusedId = String(state.focusedVideo || "").trim();
+    const verifiedVod = b.links?.vod?.matchStatus === "verified" ? b.links.vod : null;
+    const activeReplays = (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held");
+    const activeEdits = (b.links?.edits || []).filter(e => e.matchStatus !== "held");
+    const playableReplays = activeReplays.filter(r => r.playbackStatus !== "restricted");
+    const matchedReplay = focusedId ? activeReplays.find(r => r.videoId === focusedId) : null;
+    const matchedEdit = focusedId ? activeEdits.find(e => e.videoId === focusedId) : null;
+    const matchesVod = focusedId && b.originalVodId && String(b.originalVodId) === focusedId;
+
+    let primaryKind = "chzzk_vod";
+    let primaryVideo = verifiedVod;
+    if (matchedReplay) {
+      primaryKind = "youtube_full_replay";
+      primaryVideo = matchedReplay;
+    } else if (matchedEdit) {
+      primaryKind = "youtube_edit";
+      primaryVideo = matchedEdit;
+    } else if (matchesVod && verifiedVod) {
+      primaryKind = "chzzk_vod";
+      primaryVideo = verifiedVod;
+    } else if (state.videoKind === "youtube_edit" && activeEdits.length) {
+      primaryKind = "youtube_edit";
+      primaryVideo = activeEdits[0];
+    } else if (state.videoKind === "youtube_full_replay" && (playableReplays[0] || activeReplays[0])) {
+      primaryKind = "youtube_full_replay";
+      primaryVideo = playableReplays[0] || activeReplays[0];
+    } else if ((!verifiedVod || verifiedVod.playbackStatus === "restricted") && playableReplays[0]) {
+      primaryKind = "youtube_full_replay";
+      primaryVideo = playableReplays[0];
+    } else if (!verifiedVod && activeReplays[0]) {
+      primaryKind = "youtube_full_replay";
+      primaryVideo = activeReplays[0];
+    }
+    return {
+      kind: primaryVideo ? primaryKind : "none",
+      primary: primaryVideo,
+      verifiedVod,
+      activeReplays,
+      activeEdits
+    };
+  }
+  const approvedPreviewOrigin = "";
+  function isAllowedPublicImageUrl(url) {
+    if (typeof url !== "string" || !url) return false;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return false;
+      return /^(?:(?:i|img)\d*\.ytimg\.com|(?:[a-z0-9-]+\.)*pstatic\.net)$/i.test(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+  function imagePath(thumbnail, context = {}) {
+    if (!thumbnail) return null;
+    const local=D.imagePath(thumbnail.localPath);if(local&&!context.failedImageUrls?.has(local))return local;
+    const rawUrl = thumbnail.sourceUrl || thumbnail.url || "";
+    if (thumbnail.rightsStatus === "public-cdn" && isAllowedPublicImageUrl(rawUrl) && !context.failedImageUrls?.has(rawUrl)) {
+      return rawUrl;
+    }
+    const right = thumbnail?.rightsStatus === "confirmed" ||
+      (thumbnail?.rightsStatus === "provided-for-local-report" && thumbnail?.localReadback === true);
+    const provenance = right && /^[a-f0-9]{64}$/i.test(thumbnail.sha256 || "")
+      && thumbnail.originalVodId && Number.isFinite(thumbnail.timestampSeconds) && thumbnail.timestampSeconds >= 0
+      && thumbnail.sourceIds?.length;
+    if (!provenance) {
+      if (isAllowedPublicImageUrl(rawUrl) && !context.failedImageUrls?.has(rawUrl)) return rawUrl;
+      return null;
+    }
+    // User approved original-host image display for this private preview, not redistribution.
+    const stagedLocal=context.protocol==="http:" && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::[0-9]+)?$/.test(context.origin)
+      && /(?:^|\/)(?:period|timeline)\/(?:index\.html)?$/.test(context.pathname);
+    const packOrigin = activePack()?.streamer?.publicOrigin || "";
+    const samePublicSite=context.protocol==="https:" && ((approvedPreviewOrigin && context.origin===approvedPreviewOrigin) || (packOrigin && context.origin===packOrigin) || context.origin==="https://ttaem.com");
+    const allowedContext=context.protocol==="file:" || stagedLocal || samePublicSite;
+    const expected=`https://ttaem.com/vods/${thumbnail.originalVodId}/images/${thumbnail.sha256}.webp`;
+    return allowedContext&&(thumbnail.rightsStatus==="confirmed" || (thumbnail.rightsStatus==="provided-for-local-report"&&thumbnail.localReadback===true))
+      && /^[0-9]+$/.test(String(thumbnail.originalVodId))&&thumbnail.sourceUrl===expected
+      && !context.failedImageUrls?.has(expected)?expected:null;
+  }
+  function sceneMatchesBroadcastSource(b, s) {
+    if (!b || !s) return false;
+    if (b.originalVodId && String(s.originalVodId || "") === String(b.originalVodId)) return true;
+    const isYtSource = s.sourcePlatform === "youtube"
+      || String(s.originalVodId || "").startsWith("youtube:")
+      || /^https:\/\/(?:www\.|m\.)?youtube\.com\/watch\?/.test(String(s.url || ""));
+    if (!isYtSource) return false;
+    const ytRepIds = new Set((b.links?.youtubeReplays || []).map(r => r?.videoId).filter(Boolean));
+    if (s.sourceVideoId && ytRepIds.has(String(s.sourceVideoId))) return true;
+    const orig = String(s.originalVodId || "");
+    if (orig.startsWith("youtube:") && ytRepIds.has(orig.slice(8))) return true;
+    return (s.sourceIds || []).some(sid => typeof sid === "string" && sid.startsWith("youtube-replay:") && ytRepIds.has(sid.slice(15)));
+  }
+  function scenes(b) {
+    return (b?.links?.scenes || []).filter(s => s.id && D.externalUrl(s.url)
+      && s.approvalStatus === "approved" && s.matchStatus === "verified" && s.clock === "vod"
+      && sceneMatchesBroadcastSource(b, s)
+      && Number.isFinite(s.offsetSeconds) && s.offsetSeconds >= 0 && s.sourceIds?.length
+      && Array.isArray(s.source_spans) && s.source_spans.length);
+  }
+  function thumbnailFor(b, scene, context = {}) {
+    const scThumb = (scene && scene.kind !== "vodmatch-segment") ? scene.thumbnail : null;
+    const isUncroppedEarlyFrame = Boolean(
+      scThumb && !scThumb.displayCrop && Number.isFinite(scene?.offsetSeconds) && scene.offsetSeconds < 600
+      && b?.vodThumbnail && imagePath(b.vodThumbnail, context)
+    );
+    const candidates = isUncroppedEarlyFrame
+      ? [b.vodThumbnail, scThumb, b.thumbnail].filter(Boolean)
+      : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean);
+    for (const t of candidates) {
+      if (imagePath(t, context) && (!t.originalVodId || !b.originalVodId || String(t.originalVodId) === String(b.originalVodId) || String(t.originalVodId).startsWith("youtube:"))) {
+        return t;
+      }
+    }
+    return null;
+  }
+  function knownMetric(key, metric) {
+    if (!Number.isFinite(metric?.value) || metric.value < 0) return false;
+    if (["peakViewers", "averageViewers"].includes(key) && metric.value === 0 && metric.zeroConfirmed !== true) return false;
+    if (["editViews", "editLikes"].includes(key) && metric.attribution !== "single-broadcast-verified") return false;
+    if (key === "chatPeak") {
+      const located = Number.isFinite(metric.offsetSeconds) || (metric.timestampMeaning === "provider-bin-label-start-end-unverified"
+        && D.validTimestamp(metric.bucketLabelAt) && Number.isFinite(metric.bucketLabelOffsetSeconds));
+      if (!located || !Number.isFinite(metric.windowSeconds) || metric.windowSeconds <= 0) return false;
+    }
+    return true;
+  }
+  function metricForDisplay(b, key) {
+    const metric=b.metrics?.[key];if(!metric)return metric;
+    const selectionUse=b.selectionReview?.metricUse?.[key]||null;
+    return {...metric,usedForSelection:b.selectionReview?selectionUse?.used===true:metric.usedForSelection===true,selectionUse};
+  }
+  function metrics(b, limit = 2) {
+    const keys = [...new Set([...(b.quickMetricKeys || []), ...metricTypes.map(m => m[0])])];
+    return keys.filter(k => metricTypes.some(m => m[0] === k) && knownMetric(k, b.metrics?.[k]))
+      .sort((a, c) => Number(metricForDisplay(b,c).usedForSelection) - Number(metricForDisplay(b,a).usedForSelection))
+      .slice(0, limit).map(key => {
+        const [, label, unit] = metricTypes.find(m => m[0] === key), metric = metricForDisplay(b,key);
+        return { key, label: key === "chatPeak" ? `${metric.windowSeconds}초 채팅 최고` : label, unit, ...metric, displayUnit: unit };
+      });
+  }
+  function editEvidence(broadcast, sourceIds) {
+    if (broadcast.links?.vod?.matchStatus !== "verified" || !broadcast.originalVodId) return [];
+    return (broadcast.links.edits || []).filter(edit => {
+      const {views, likes} = edit.metrics || {};
+      const url = D.externalUrl(edit.url);
+      const watch = url && new URL(url);
+      return edit.matchStatus === "verified" && edit.verificationScope === "published-relation"
+        && edit.originalVodId === broadcast.originalVodId && watch?.hostname === "www.youtube.com"
+        && watch.pathname === "/watch" && /^[A-Za-z0-9_-]{11}$/.test(edit.videoId)
+        && watch.searchParams.getAll("v").join(",") === edit.videoId
+        && edit.sourceIds?.length >= 3 && edit.sourceIds.every(id => sourceIds.has(id))
+        && edit.verifiedIntervals?.some(interval =>
+          [interval.editStart, interval.editEnd, interval.sourceStart, interval.sourceEnd].every(Number.isFinite)
+          && interval.editStart >= 0 && interval.sourceStart >= 0
+          && interval.editEnd > interval.editStart && interval.sourceEnd > interval.sourceStart)
+        && [["views", views], ["likes", likes]].every(([key, metric]) => Number.isInteger(metric?.value)
+          && metric.value >= 0 && metric.targetVideoId === edit.videoId && metric.targetUrl === edit.url
+          && metric.platform === "YouTube" && metric.kind === "video_" + key && metric.scope === "whole-video-only"
+          && D.validTimestamp(metric.observedAt) && edit.sourceIds.includes(metric.sourceId))
+        && views.metricSnapshotId && views.metricSnapshotId === likes.metricSnapshotId
+        && views.observedAt === likes.observedAt && views.sourceId === likes.sourceId;
+    });
+  }
+  function domainFor(data) {
+    const range = D.periodRange(data.defaultEndDate, 12);
+    const month = D.periodRange(data.defaultEndDate, 1);
+    if (!range || !month) throw new Error("Invalid snapshot reference date");
+    return { ...range, endExclusive: range.end + D.DAY, minSpan: Math.min(month.days, 7) * D.DAY };
+  }
+  function clampViewport(domain, start, endExclusive, minSpanOverride = null) {
+    const first = domain.start, last = domain.endExclusive ?? domain.end + D.DAY;
+    const total = last - first, baseMin = minSpanOverride != null && minSpanOverride > 0 ? minSpanOverride : (domain.minSpan || D.DAY);
+    const minimum = Math.min(total, baseMin);
+    if (!Number.isFinite(start) || !Number.isFinite(endExclusive) || endExclusive <= start) {
+      start = first; endExclusive = last;
+    }
+    const requested = endExclusive - start;
+    const span = Math.max(minimum, Math.min(total, requested));
+    const centered = start + (requested - span) / 2;
+    const left = Math.max(first, Math.min(last - span, centered));
+    return { start: left, endExclusive: left + span, end: left + span - D.DAY, days: span / D.DAY };
+  }
+  function initialViewport(data, months = data.defaultMonths) {
+    const range = D.periodRange(data.defaultEndDate, D.MONTHS.includes(months) ? months : 3);
+    return clampViewport(domainFor(data), range.start, range.end + D.DAY);
+  }
+  function viewportFor(data, state = {}) {
+    const initial = initialViewport(data);
+    return clampViewport(domainFor(data), state.viewStart ?? initial.start, state.viewEnd ?? initial.endExclusive, state.customMinSpan || null);
+  }
+  function withViewport(state, viewport, preserveCustomMin = false) {
+    const { months, end, zoom, pan, customMinSpan, ...rest } = state;
+    const span = viewport.endExclusive - viewport.start;
+    const next = { ...rest, viewStart: viewport.start, viewEnd: viewport.endExclusive };
+    if (preserveCustomMin && Number.isFinite(customMinSpan) && customMinSpan > 0 && span <= customMinSpan + 1) {
+      next.customMinSpan = customMinSpan;
+    }
+    return next;
+  }
+  function fraction(value, fallback = .5) {
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
+  }
+  function presetViewport(data, state, months, anchorFraction = .5) {
+    const current = viewportFor(data, state), domain = domainFor(data);
+    const preset = D.periodRange(data.defaultEndDate, months);
+    if (!preset) return withViewport(state, current);
+    // Keep the latest edge when already there; elsewhere a preset changes scale at the current anchor.
+    const ratio = Math.abs(current.endExclusive - domain.endExclusive) <= 1 ? 1 : fraction(anchorFraction);
+    const anchor = current.start + ratio * current.days * D.DAY;
+    const span = preset.days * D.DAY;
+    return withViewport(state, clampViewport(domain, anchor - ratio * span, anchor + (1 - ratio) * span));
+  }
+  function zoomViewport(data, state, factor, anchorFraction = .5) {
+    const current = viewportFor(data, state), domain = domainFor(data);
+    const amount = typeof factor === "number" && factor >= 0 ? factor : 1;
+    const span = Math.max(domain.minSpan, Math.min(domain.endExclusive - domain.start, current.days * D.DAY * amount));
+    const ratio = fraction(anchorFraction), anchor = current.start + ratio * current.days * D.DAY;
+    return withViewport(state, clampViewport(domain, anchor - ratio * span, anchor + (1 - ratio) * span));
+  }
+  function panViewport(data, state, deltaMs) {
+    const current = viewportFor(data, state), delta = Number.isFinite(deltaMs) ? deltaMs : 0;
+    return withViewport(state, clampViewport(domainFor(data), current.start + delta, current.endExclusive + delta, state.customMinSpan || null), true);
+  }
+  function currentPreset(data, state) {
+    const span = viewportFor(data, state).days * D.DAY;
+    return D.MONTHS.find(months => Math.abs(D.periodRange(data.defaultEndDate, months).days * D.DAY - span) <= 2) ?? null;
+  }
+  function periodForViewport(domain, viewport) {
+    const start = Math.max(domain.start, Math.floor(viewport.start / D.DAY) * D.DAY);
+    const endExclusive = Math.min(domain.endExclusive, Math.ceil(viewport.endExclusive / D.DAY) * D.DAY);
+    const end = endExclusive - D.DAY;
+    return { start, end, endExclusive, startDate: D.iso(start), endDate: D.iso(end), days: (endExclusive - start) / D.DAY };
+  }
+  const categoryNames = new Map([
+    ["talk", ["소통", "talk", "토크", "저스트채팅", "Just Chatting", "Just_Chatting"]],
+    ["리그 오브 레전드", ["리그 오브 레전드", "롤", "LoL", "League of Legends", "League_of_Legends"]],
+    ["데드 바이 데이라이트", ["데드 바이 데이라이트", "데바데", "DbD", "Dead by Daylight", "Dead_by_Daylight"]],
+    ["명조:워더링 웨이브", ["명조:워더링 웨이브", "명조", "Wuthering Waves", "Wuthering_Waves"]],
+    ["메이플스토리", ["메이플스토리", "메이플", "MapleStory"]],
+    ["구스 구스 덕", ["구스 구스 덕", "구스구스덕", "Goose Goose Duck", "Goose_Goose_Duck"]],
+    ["마인크래프트", ["마인크래프트", "마크", "Minecraft"]],
+    ["오버워치", ["오버워치", "옵치", "Overwatch"]],
+    ["스타크래프트2", ["스타크래프트2", "스타크래프트 2", "스타크래프트 II", "스타크래프트 II : 자유의 날개", "스타2", "StarCraft II", "StarCraft 2"]],
+    ["스타크래프트 : 리마스터", ["스타크래프트 : 리마스터", "스타크래프트", "스타", "StarCraft"]],
+    ["원스휴먼", ["원스휴먼", "원스 휴먼", "Once Human", "Once_Human"]],
+    ["완더버그", ["완더버그", "Wanderburg"]],
+    ["한게임 섯다&맞고", ["한게임 섯다&맞고", "섯다"]],
+    ["봄바나나!", ["봄바나나!", "봄바나나", "BOMBANANA!"]],
+    ["덤 웨이즈 투 빌드", ["덤 웨이즈 투 빌드", "Dumb Ways to Build"]],
+    ["빌스 머스트 비 페이드", ["빌스 머스트 비 페이드", "Bills Must Be Paid"]],
+    ["디피컬트", ["디피컬트", "Difficult"]],
+    ["요트 다이스", ["요트 다이스", "Yacht Dice", "야추"]],
+    ["애니모", ["애니모", "Aniimo"]],
+    ["테트리오", ["테트리오", "TETR.IO", "tetrio", "테트리스"]],
+    ["아기와 나", ["아기와 나", "Baby & Me"]],
+    ["더 캐빈 게임", ["더 캐빈 게임", "the cabin game", "캐빈 게임"]],
+    ["하이드 앤 무!", ["하이드 앤 무!", "하이드 앤 무", "Hide and Moo!", "Hide and Moo", "동물 울음소리 따라하는"]],
+    ["볼트 프로토콜", ["볼트 프로토콜", "V.A.U.L.T. PROTOCOL", "VAULT PROTOCOL"]],
+    ["갓필드", ["갓필드", "GodField"]],
+    ["크랙", ["크랙", "CRACK"]],
+    ["메챠 카멜레온", ["메챠 카멜레온", "메챠카멜레온", "MECCHA CHAMELEON", "Meccha Chameleon"]],
+    ["전략적 팀 전투", ["전략적 팀 전투", "롤체", "TFT", "Teamfight Tactics"]],
+    ["더브 나이트 라이브", ["더브 나이트 라이브", "더빙 게임", "더빙하는 게임", "Dub Night Live"]],
+    ["언레일드 2: 백 온 트랙", ["언레일드 2: 백 온 트랙", "언레일드 2", "언레일드2", "Unrailed 2"]],
+    ["슬레이 더 스파이어 2", ["슬레이 더 스파이어 2", "슬레이 더 스파이어2", "슬더스2", "슬더스", "Slay the Spire 2"]],
+    ["FC온라인", ["FC온라인", "FC 온라인"]],
+    ["두근두근타운", ["두근두근타운", "두두타", "Heartopia"]],
+    ["배틀그라운드", ["배틀그라운드", "배그", "PUBG"]],
+    ["도깨비의 세계", ["도깨비의 세계", "도깨비의세계"]],
+    ["마리오 카트 월드", ["마리오 카트 월드", "마리오 카트"]],
+    ["아이온2", ["아이온2", "아이온 2", "AION 2"]],
+    ["마비노기 모바일", ["마비노기 모바일"]],
+    ["캡처드 2", ["캡처드 2", "Captured 2"]],
+    ["팀파이트 매니저 2", ["팀파이트 매니저 2", "Teamfight Manager 2"]],
+    ["빅 워크", ["빅 워크", "빅워크", "Big Walk"]],
+    ["증강 윷놀이", ["증강 윷놀이"]],
+    ["VR챗", ["VR챗", "VRChat", "VR방탈출", "VR 방탈출"]],
+    ["축구", ["축구"]],
+    ["카운터 스트라이크 온라인", ["카운터 스트라이크 온라인", "카스온라인", "카스 온라인", "CSO"]],
+    ["음악/노래", ["음악/노래", "싱크룸", "SYNCROOM"]],
+    ["이환", ["이환", "NTE", "Neverness to Everness"]]
+  ]);
+  const CATEGORY_KEY_CACHE = new Map();
+  const categoryKey = value => {
+    const raw = String(value || "");
+    if (!raw) return "";
+    let cached = CATEGORY_KEY_CACHE.get(raw);
+    if (cached !== undefined) return cached;
+    cached = raw.normalize("NFKC").toLowerCase().replace(/[_:·\-!\s]+/g, "");
+    if (CATEGORY_KEY_CACHE.size >= 4096) {
+      CATEGORY_KEY_CACHE.delete(CATEGORY_KEY_CACHE.keys().next().value);
+    }
+    CATEGORY_KEY_CACHE.set(raw, cached);
+    return cached;
+  };
+  const CANONICAL_BY_ALIAS_KEY = new Map();
+  const CATEGORY_ALIASES_CACHE = new Map();
+  for (const [canonical, aliases] of categoryNames.entries()) {
+    const ck = categoryKey(canonical);
+    if (ck) CANONICAL_BY_ALIAS_KEY.set(ck, canonical);
+    for (const a of aliases) {
+      const ak = categoryKey(a);
+      if (ak && !CANONICAL_BY_ALIAS_KEY.has(ak)) CANONICAL_BY_ALIAS_KEY.set(ak, canonical);
+    }
+  }
+  function packCategoryAliasMaps(pack = null) {
+    const p = pack || activePack();
+    const additions = Array.isArray(p?.taxonomy?.categoryAliasAdditions) ? p.taxonomy.categoryAliasAdditions : [];
+    const byAlias = new Map();
+    const byCanon = new Map();
+    for (const entry of additions) {
+      const [canon, extra] = Array.isArray(entry) ? entry : [];
+      if (!canon || !Array.isArray(extra)) continue;
+      const base = categoryNames.get(canon) || [canon];
+      byCanon.set(canon, [...new Set([...base, ...extra])]);
+      const ck = categoryKey(canon);
+      if (ck) byAlias.set(ck, canon);
+      for (const a of extra) {
+        const ak = categoryKey(a);
+        if (ak && !byAlias.has(ak)) byAlias.set(ak, canon);
+      }
+    }
+    return { byAlias, byCanon };
+  }
+  function canonicalCategoryKey(value, pack = null) {
+    const q = categoryKey(value);
+    if (!q) return "";
+    const canon = CANONICAL_BY_ALIAS_KEY.get(q) || packCategoryAliasMaps(pack).byAlias.get(q);
+    return canon ? categoryKey(canon) : q;
+  }
+  const categoryLabel = category => categoryNames.get(category)?.[0] || category;
+  const hasCategory = (b, category, model = null) => {
+    if (!category) return true;
+    const pack = activePack(model);
+    const targetKey = canonicalCategoryKey(category, pack);
+    if (!targetKey) return false;
+    const cats = b?.categories;
+    if (!Array.isArray(cats) || !cats.length) return false;
+    if (!b._catKeySet || b._catRef !== cats || b._catLen !== cats.length || b._catPack !== pack) {
+      b._catRef = cats;
+      b._catLen = cats.length;
+      b._catPack = pack;
+      b._catKeySet = new Set(cats.map(c => canonicalCategoryKey(c, pack)).filter(Boolean));
+    }
+    return b._catKeySet.has(targetKey);
+  };
+  function categoryChapter(b, category, sources) {
+    const number=b?.originalVodId, vod=b?.links?.vod;
+    if(!category || !hasCategory(b,category) || !/^[1-9][0-9]*$/.test(number || "")
+      || vod?.matchStatus!=="verified" || vod.url!=="https://chzzk.naver.com/video/"+number) return null;
+    const choices=Array.isArray(b.gameChapters)?b.gameChapters:[];
+    const chapter=choices.find(item=>{
+      const source=sources.get(item.sourceId);
+      return item.category===category && item.clock==="vod" && item.originalVodId===number
+        && source?.url==="https://ttaem.com/vods/"+number+"/loki-page.json" && /^[a-f0-9]{64}$/.test(source.sha256)
+        && Number.isInteger(item.startSeconds) && Number.isInteger(item.endSeconds)
+        && item.startSeconds>=0 && item.startSeconds<item.endSeconds && item.endSeconds<=b.durationSeconds;
+    });
+    return chapter?{...chapter,url:vod.url+"?currentTime="+chapter.startSeconds}:null;
+  }
+  function resolveCategory(choices, input) {
+    const targetKey = canonicalCategoryKey(input);
+    if (!targetKey) return "";
+    const list = Array.isArray(choices) ? choices : [];
+    const matched = list.find(c => canonicalCategoryKey(c) === targetKey);
+    return matched || CANONICAL_BY_ALIAS_KEY.get(targetKey) || packCategoryAliasMaps().byAlias.get(targetKey) || "";
+  }
+  function categoryAliasesFor(category) {
+    const k = String(category || "");
+    const { byAlias, byCanon } = packCategoryAliasMaps();
+    const canon = CANONICAL_BY_ALIAS_KEY.get(canonicalCategoryKey(k)) || byAlias.get(canonicalCategoryKey(k)) || k;
+    const list = byCanon.get(canon) || categoryNames.get(canon) || [canon];
+    return [...new Set([canon, ...list].filter(Boolean))];
+  }
+  function computeConcaveAnnualKeyBudget(editCount = 0, replayCount = 0, sp = {}) {
+    const rawTarget = Number(sp?.targetAnnualKeyCount);
+    const target = Number.isFinite(rawTarget) ? Math.min(80, Math.max(36, Math.round(rawTarget))) : 56;
+    const ne = Math.max(0, Math.round(Number(editCount) || 0));
+    const nr = Math.max(0, Math.round(Number(replayCount) || 0));
+    const totalPlayable = ne + nr;
+    const scale = target / 56;
+    const fallbackRatio = Number.isFinite(Number(sp?.keyQuotaRatio)) ? Math.min(0.45, Math.max(0.15, Number(sp.keyQuotaRatio))) : 0.28;
+    if (totalPlayable <= 0) {
+      return { totalPlayable: 0, budget: 0, editCount: 0, replayCount: 0, editTarget: 0, replayTarget: 0, editKeyRatio: fallbackRatio, replayKeyRatio: fallbackRatio };
+    }
+    const minB = Math.round(18 * scale);
+    const maxB = Math.min(80, Math.round(64 * scale));
+    const rawB = Math.round(Math.min(maxB, Math.max(minB, scale * 3.85 * Math.pow(totalPlayable, 0.435))));
+    const cap45 = Math.max(1, Math.round(totalPlayable * 0.45));
+    const budget = Math.min(totalPlayable, cap45, rawB);
+    let editTarget = 0;
+    let replayTarget = 0;
+    if (ne === 0) {
+      replayTarget = budget;
+    } else if (nr === 0) {
+      editTarget = budget;
+    } else {
+      const we = Math.pow(ne, 0.65);
+      const wr = Math.pow(nr, 0.65);
+      const maxE = Math.max(1, Math.round(ne * 0.45));
+      const maxR = Math.max(1, Math.round(nr * 0.45));
+      editTarget = Math.min(ne, maxE, Math.max(1, Math.round((budget * we) / (we + wr))));
+      replayTarget = Math.min(nr, maxR, Math.max(0, budget - editTarget));
+      if (editTarget + replayTarget < budget) {
+        editTarget = Math.min(ne, maxE, budget - replayTarget);
+      }
+    }
+    const r4 = v => Math.round(v * 10000) / 10000;
+    return {
+      totalPlayable,
+      budget: editTarget + replayTarget,
+      editCount: ne,
+      replayCount: nr,
+      editTarget,
+      replayTarget,
+      editKeyRatio: ne > 0 ? r4(Math.min(0.45, Math.max(0.04, editTarget / ne))) : fallbackRatio,
+      replayKeyRatio: nr > 0 ? r4(Math.min(0.45, Math.max(0.04, replayTarget / nr))) : fallbackRatio
+    };
+  }
+  function collectEdits(data, model, options = {}) {
+    const byId = new Map();
+    const viewerCopyFn = options.viewerCopy || (b => ({ title: title(b), watchLead: b.whyWatch || b.whatHappened || "" }));
+    const normalizeInterval = (iv, videoId, b) => ({
+      ...iv,
+      broadcastId: iv.broadcastId || b?.id || null,
+      broadcastTitle: iv.broadcastTitle || (b ? viewerCopyFn(b).title : null),
+      broadcastDate: iv.broadcastDate || b?.broadcastDate || null,
+      editSeekSec: Number.isFinite(iv.editStart) ? seekSec(iv.editStart, iv.editEnd) : iv.editSeekSec,
+      sourceSeekSec: Number.isFinite(iv.sourceStart) ? seekSec(iv.sourceStart, iv.sourceEnd) : iv.sourceSeekSec,
+      editSeekUrl: resolveIntervalEditUrl(iv, videoId),
+      sourceSeekUrl: resolveIntervalSourceUrl(iv, b)
+    });
+    for (const e of data.editCandidates || []) {
+      if ((!e?.videoId && !e?.url) || e.matchStatus === "held" || e.playbackStatus === "withdrawn") continue;
+      if (e.videoKind === "youtube_short" || e.isShort) continue;
+      const key = e.videoId || e.url;
+      const related = Array.isArray(e.relatedBroadcasts) ? e.relatedBroadcasts : [];
+      const normIvs = (e.verifiedIntervals || []).map(iv => {
+        const tb = model.broadcastMap.get(iv.broadcastId) || (iv.sourceVideoId ? model.broadcastMap.get(`chzzk:${iv.sourceVideoId}`) : null);
+        return normalizeInterval(iv, e.videoId, tb);
+      });
+      byId.set(key, {
+        ...e,
+        _cohortBounds: model?.editCohortBounds || lastEditCohortBounds || null,
+        categories: Array.isArray(e.categories) ? [...e.categories] : [],
+        ownCategories: Array.isArray(e.ownCategories) ? [...e.ownCategories] : (Array.isArray(e.categories) ? [...e.categories] : []),
+        broadcastDates: Array.isArray(e.broadcastDates) ? [...e.broadcastDates] : undefined,
+        sourceReplays: Array.isArray(e.sourceReplays) ? e.sourceReplays.map(sr => ({ ...sr })) : undefined,
+        verifiedIntervals: normIvs,
+        relatedBroadcasts: related.map(rb => ({
+          ...rb,
+          intervals: (rb.intervals || []).map(iv => normalizeInterval(iv, e.videoId, model.broadcastMap.get(rb.broadcastId)))
+        }))
+      });
+    }
+    for (const b of model.broadcasts) {
+      for (const e of b.links?.edits || []) {
+        if (e.matchStatus === "held") continue;
+        const key = e.videoId || e.url;
+        const bIvs = (e.verifiedIntervals || []).map(iv => normalizeInterval(iv, e.videoId, b));
+        const firstReplay = (b.links?.youtubeReplays || []).find(r => r.matchStatus !== "held") || null;
+        const rbEntry = {
+          broadcastId: b.id,
+          broadcastDate: b.broadcastDate,
+          broadcastTitle: viewerCopyFn(b).title,
+          categories: b.categories || [],
+          eventIds: b.eventIds || [],
+          vodUrl: b.links?.vod?.matchStatus === "verified" ? b.links.vod.url : null,
+          vodId: b.originalVodId || null,
+          youtubeReplayUrl: firstReplay?.url || null,
+          youtubeReplayExactClock: Boolean(firstReplay?.exactClockVerified),
+          matchStatus: e.matchStatus,
+          relationScope: e.relationScope || (bIvs.length ? "vodmatch_interval" : "date_only"),
+          intervals: bIvs
+        };
+        const existing = byId.get(key);
+        const bNonTalk = (b.categories || []).filter(c => c !== "talk");
+        const bSingleGame = bNonTalk.length === 1 && bNonTalk[0] !== "종합 게임" ? [bNonTalk[0]] : [];
+        const initCats = (rbEntry.relationScope !== "same_day_shared" || bIvs.length)
+          ? bSingleGame
+          : [];
+        if (!existing) {
+          byId.set(key, {
+            ...e,
+            _cohortBounds: model?.editCohortBounds || lastEditCohortBounds || null,
+            publishedDate: e.publishedOn || null,
+            broadcastId: b.id,
+            broadcastDate: b.broadcastDate,
+            categories: initCats,
+            ownCategories: [],
+            verifiedIntervals: bIvs,
+            relatedBroadcasts: [rbEntry]
+          });
+        } else {
+          if (!existing.relatedBroadcasts.some(r => r.broadcastId === b.id)) {
+            existing.relatedBroadcasts.push(rbEntry);
+          }
+          const isWeeklyHighlight = /하이라이트|핫클립/.test(existing.title || "");
+          const ownGames = (existing.ownCategories || []).filter(c => c !== "talk");
+          const canInherit = (rbEntry.relationScope !== "same_day_shared" || bIvs.length)
+            && !ownGames.length
+            && (isWeeklyHighlight || (!(existing.ownCategories || []).includes("talk") && bSingleGame.length === 1));
+          if (canInherit) {
+            existing.categories = [...new Set([...(existing.categories || []), ...(isWeeklyHighlight ? (b.categories || []) : bSingleGame)])];
+          }
+          for (const iv of bIvs) {
+            if (!existing.verifiedIntervals.some(x => x.intervalId && x.intervalId === iv.intervalId)) {
+              existing.verifiedIntervals.push(iv);
+            }
+          }
+        }
+      }
+    }
+    const hasDerivedModelEvents = (model.events || []).some(ev => ev.isDerivedCollab);
+    const isLinked = e => (e.verifiedIntervals?.length || 0) > 0 || (e.relatedBroadcasts?.length || 0) > 0 || (e.sourceReplays?.length || 0) > 0;
+    const resultList = [...byId.values()];
+    const derivedIds = hasDerivedModelEvents ? new Set(model.events.filter(ev => ev.isDerivedCollab).map(ev => ev.id)) : new Set();
+    const aliasMod = (typeof window !== "undefined" ? window : globalThis)?.DaylineCategoryAliases || null;
+    const derivedIdSet = taxSet(model, "derivedCollabIds");
+    const foldMap = taxObj(model, "collabEventFoldMap");
+    const explicitCollabMap = Object.keys(curObj(model, "explicitEditCollabTopics")).length
+      ? curObj(model, "explicitEditCollabTopics")
+      : (aliasMod?.EXPLICIT_EDIT_COLLAB_TOPICS || {});
+    const excludedCollabMap = Object.keys(curObj(model, "excludedEditCollabTopics")).length
+      ? curObj(model, "excludedEditCollabTopics")
+      : (aliasMod?.EXCLUDED_EDIT_COLLAB_TOPICS || {});
+    for (const e of resultList) {
+      const ownGames = (e.ownCategories || []).filter(c => c !== "talk");
+      const directBroadcastIds = new Set();
+      for (const iv of (e.verifiedIntervals || [])) if (iv.broadcastId) directBroadcastIds.add(iv.broadcastId);
+      for (const rb of (e.relatedBroadcasts || [])) {
+        if (rb.relationScope !== "same_day_shared" || (rb.intervals && rb.intervals.length)) {
+          if (rb.broadcastId) directBroadcastIds.add(rb.broadcastId);
+        }
+      }
+      const matchedTopics = new Set(e.topicActivityIds || []);
+      for (const tid of explicitCollabMap[e.videoId] || []) {
+        if (!derivedIdSet.has(tid) || derivedIds.has(tid)) matchedTopics.add(tid);
+      }
+      if (hasDerivedModelEvents && !/하이라이트|핫클립/.test(e.title || "")) {
+        for (const bid of directBroadcastIds) {
+          const b = model.broadcastMap.get(bid);
+          if (!b) continue;
+          const bEvs = (b.eventIds || []).filter(eid => derivedIds.has(eid));
+          for (const eid of bEvs) {
+            if (ownGames.length && !editCollabGameCompatible(eid, ownGames, e.title || "", e.videoId, model)) continue;
+            matchedTopics.add(eid);
+          }
+        }
+      }
+      for (const eid of [...matchedTopics]) {
+        const folded = foldMap[eid];
+        if (folded && (!derivedIdSet.has(folded) || derivedIds.has(folded))) matchedTopics.add(folded);
+      }
+      for (const exId of excludedCollabMap[e.videoId] || []) {
+        matchedTopics.delete(exId);
+      }
+      if (matchedTopics.size) e.topicActivityIds = [...matchedTopics];
+    }
+
+    // Streamer-adaptive concave annual key budget + Open-Tail Log-Z edit scoring.
+    if (data?.mode !== "fixture" && resultList.length >= 8) {
+      const sp = activePack(model, data).scoringProfile || {};
+      const playableEdits = resultList.filter(e => !isUnplayableDeadVideo(e));
+      const replayPoolCount = Number.isFinite(model?._playableReplayCount) ? model._playableReplayCount : (model?.catalog?.length || 0);
+      if (S?.openTail?.scoreEditOpenTailCohort && playableEdits.length >= 2) {
+        const editOt = S.openTail.scoreEditOpenTailCohort(playableEdits, { replayPoolCount, scoringProfile: sp });
+        for (const e of playableEdits) {
+          const entry = editOt.results.get(e);
+          const rb = rawEditScoreBreakdown(e);
+          if (entry) {
+            e._rawBreakdown = rb;
+            e._calibratedTotal = entry.score;
+            e._otMeta = entry;
+            e._hitAnchor = entry.hitAnchor;
+            e._megaAnchor = entry.megaAnchor;
+          }
+        }
+      } else {
+        const megaQ = Number.isFinite(Number(sp.megaQuotaRatio)) ? Math.min(0.18, Math.max(0.10, Number(sp.megaQuotaRatio))) : 0.14;
+        const hitQ = Number.isFinite(Number(sp.hitQuotaRatio)) ? Math.min(0.44, Math.max(0.34, Number(sp.hitQuotaRatio))) : 0.40;
+        const megaPlusHit = Math.min(0.58, Math.max(0.50, megaQ + hitQ));
+        const editBudget = computeConcaveAnnualKeyBudget(playableEdits.length, replayPoolCount, sp);
+        const keyQ = editBudget.editKeyRatio;
+        const effMegaQ = Math.min(megaQ, Math.max(0.04, keyQ * 0.58));
+        const rawMap = new Map();
+        for (const e of playableEdits) rawMap.set(e, rawEditScoreBreakdown(e));
+        const nonWeeklyRaw = playableEdits.filter(e => !/하이라이트|핫클립/.test(e.title || "")).map(e => rawMap.get(e).total).filter(Number.isFinite);
+        const allRaw = playableEdits.map(e => rawMap.get(e).total).filter(Number.isFinite).sort((a, b) => a - b);
+        const qSrc = (nonWeeklyRaw.length >= 8 ? nonWeeklyRaw : allRaw).sort((a, b) => a - b);
+        if (qSrc.length >= 8 && allRaw.length >= 8) {
+          let qKey = Math.max(8, sortedQuantile(allRaw, 1 - keyQ));
+          let qMega = Math.max(qKey + 0.6, sortedQuantile(qSrc, 1 - effMegaQ));
+          let qHit = Math.min(qKey - 0.8, sortedQuantile(allRaw, 1 - megaPlusHit));
+          if (qHit < 2) qHit = Math.max(1, qKey * 0.5);
+          const maxRaw = Math.max(99, qMega + 0.8, allRaw[allRaw.length - 1] || 99);
+          const anchors = [[0, 0], [qHit, 60], [qKey, 80], [qMega, 86], [maxRaw, 99]];
+          for (const e of playableEdits) {
+            const rb = rawMap.get(e);
+            const calTotal = Math.round(piecewiseLinearCalibrate(rb.total, anchors) * 10) / 10;
+            e._rawBreakdown = rb;
+            e._calibratedTotal = calTotal;
+            e._hitAnchor = 60;
+            e._megaAnchor = 86;
+          }
+        }
+      }
+    }
+
+    return resultList.sort((a, b) =>
+      ((b.verifiedIntervals?.length > 0 ? 1 : 0) - (a.verifiedIntervals?.length > 0 ? 1 : 0)) ||
+      ((isLinked(b) ? 1 : 0) - (isLinked(a) ? 1 : 0)) ||
+      ((b.editRecommendationScore ?? -1) - (a.editRecommendationScore ?? -1)) ||
+      String(b.publishedDate || "").localeCompare(String(a.publishedDate || "")) ||
+      String(a.videoId || a.id || "").localeCompare(String(b.videoId || b.id || ""))
+    );
+  }
+  function editBroadcastDates(e) {
+    const dates = new Set();
+    if (e.broadcastDate) dates.add(e.broadcastDate);
+    for (const d of e.broadcastDates || []) if (d) dates.add(d);
+    for (const sr of e.sourceReplays || []) if (sr?.broadcastDate) dates.add(sr.broadcastDate);
+    for (const rb of e.relatedBroadcasts || []) if (rb?.broadcastDate) dates.add(rb.broadcastDate);
+    for (const iv of e.verifiedIntervals || []) if (iv?.broadcastDate) dates.add(iv.broadcastDate);
+    return [...dates].sort();
+  }
+  function describeEditDate(e) {
+    const shortMd = iso => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+      return m ? `${Number(m[2])}.${Number(m[3])}` : "";
+    };
+    const bDates = editBroadcastDates(e);
+    const pubIso = e?.publishedDate || e?.publishedOn || "";
+    if (bDates.length === 1) {
+      const mainDate = shortMd(bDates[0]);
+      const fullB = bDates[0].replaceAll("-", ".");
+      const fullPub = pubIso ? pubIso.replaceAll("-", ".") : "";
+      return {
+        kind: "broadcast",
+        mainDate,
+        subLabel: "방송일",
+        inlineLabel: mainDate ? `방송 ${mainDate}` : "",
+        detailLabel: fullPub && pubIso !== bDates[0] ? `방송 ${fullB} · 업로드 ${fullPub}` : `방송 ${fullB}`,
+        isoDate: bDates[0]
+      };
+    }
+    if (bDates.length >= 2) {
+      const first = bDates[0], last = bDates.at(-1);
+      const sameMonth = first.slice(0, 7) === last.slice(0, 7);
+      const spanShort = sameMonth ? `${shortMd(first)}~${Number(last.slice(8, 10))}` : `${shortMd(first)}~${shortMd(last)}`;
+      const fullPub = pubIso ? pubIso.replaceAll("-", ".") : "";
+      return {
+        kind: "broadcast_span",
+        mainDate: spanShort,
+        subLabel: "방송일",
+        inlineLabel: `방송 ${spanShort}`,
+        detailLabel: `방송 ${first.replaceAll("-", ".")}~${last.replaceAll("-", ".")}` + (fullPub ? ` · 업로드 ${fullPub}` : ""),
+        isoDate: first
+      };
+    }
+    const pubShort = shortMd(pubIso);
+    const fullPub = pubIso ? pubIso.replaceAll("-", ".") : "";
+    return {
+      kind: "upload",
+      mainDate: pubShort,
+      subLabel: pubShort ? "업로드" : "",
+      inlineLabel: pubShort ? `업로드 ${pubShort}` : "",
+      detailLabel: fullPub ? `업로드 ${fullPub} (원방송 날짜 미연결)` : "",
+      isoDate: pubIso
+    };
+  }
+  function editInPeriod(e, startDate, endDate, activeEvent = null, domainStartDate = "") {
+    const bDates = editBroadcastDates(e);
+    if (bDates.length) {
+      if (bDates.some(d => d >= startDate && d <= endDate)) return true;
+      if (domainStartDate && bDates.every(d => d < domainStartDate)) {
+        return Boolean(e.publishedDate && e.publishedDate >= startDate && e.publishedDate <= endDate);
+      }
+      return false;
+    }
+    if (activeEvent && (e.topicActivityIds || []).includes(activeEvent.id)) {
+      const ranges = activeEvent.confirmedRanges || activeEvent.ranges || [];
+      if (ranges.some(r => r.startDate <= endDate && r.endDate >= startDate)) return true;
+    }
+    return Boolean(e.publishedDate && e.publishedDate >= startDate && e.publishedDate <= endDate);
+  }
+  const shortAliasRegexCache = new Map();
+  const shortAliasExcludes = {
+    "롤": "(?!링|러|케이|모델|플레|체)",
+    "스타": "(?!2|일|트|터|토치|벅스|디움|워즈|포스|레일|듀|필드|라이|더스|그램)"
+  };
+  const shortAliasJosa = "(?:은|는|이|가|을|를|의|도|만|랑|과|와|로|으로|에|에서|야|요|이나|나|부터|까지|처럼|보다|마다)";
+  const shortAliasAllowedCompounds = {
+    "롤": "(?:내전|솔랭|듀오|자랭|칼바람|입중계|같이보기|관전|대회|스크림|스파링|전)",
+    "스타": "(?:1|원|유즈맵|생컨|내전|합방|밀리|빨무|투혼|헌터)",
+    "마크": "(?:서버|합방|하드코어|야생)",
+    "옵치": "(?:2|내전|합방|경쟁전|빠대)"
+  };
+  const sc2StripForSc1Re = /스타\s*캠페인\s*1\s*같이\s*보기\s*후\s*2|스타\s*1\s*같이\s*보기\s*후\s*2|스타크래프트\s*(?:2|II(?:\s*[:：]\s*자유의\s*날개)?)|starcraft\s*(?:2|II)|스타\s*2|자유의\s*날개/gi;
+  const lolWaitStripRe = /롤\s*(?:전까지|기다리면서)/gi;
+  let customChannelPack = null;
+  let lastActivePack = null;
+  let lastEditCohortBounds = null;
+  let lastShortCohortBounds = null;
+  const DEFAULT_LONG_EDIT_BOUNDS = Object.freeze({ viewLogMin: 3.6, viewLogMax: 5.4, likeLogMin: 2.0, likeLogMax: 3.5 });
+  const DEFAULT_SHORT_BOUNDS = Object.freeze({ viewLogMin: 4.0, viewLogMax: 5.8, likeLogMin: 2.6, likeLogMax: 4.2 });
+  function piecewiseLinearCalibrate(val, anchors) {
+    const x = Number(val);
+    if (!Number.isFinite(x) || !anchors?.length) return 0;
+    if (x <= anchors[0][0]) return anchors[0][1];
+    for (let i = 0; i < anchors.length - 1; i++) {
+      const [x0, y0] = anchors[i];
+      const [x1, y1] = anchors[i + 1];
+      if (x <= x1) {
+        if (x1 <= x0) return y1;
+        return y0 + ((x - x0) / (x1 - x0)) * (y1 - y0);
+      }
+    }
+    return anchors[anchors.length - 1][1];
+  }
+  function sortedQuantile(sortedArr, q) {
+    if (!sortedArr.length) return 0;
+    const pos = Math.max(0, Math.min(1, q)) * (sortedArr.length - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    if (lo === hi) return sortedArr[lo];
+    return sortedArr[lo] + (sortedArr[hi] - sortedArr[lo]) * (pos - lo);
+  }
+  function computeVideoCohortBounds(items = [], fallback = DEFAULT_LONG_EDIT_BOUNDS, { minQ = 0.20, maxQ = 0.96 } = {}) {
+    const viewLogs = [];
+    const likeLogs = [];
+    const viewsList = [];
+    const rawViewsList = [];
+    const likeRates = [];
+    for (const it of items) {
+      if (!it || it.playbackStatus === "withdrawn" || it.matchStatus === "held") continue;
+      const v = Number(it?.metrics?.views?.matureValue ?? it?.metrics?.views?.value);
+      const l = Number(it?.metrics?.likes?.matureValue ?? it?.metrics?.likes?.value);
+      const rawV = Number(it?.metrics?.views?.value);
+      const rawL = Number(it?.metrics?.likes?.value);
+      if (Number.isFinite(rawV) && rawV > 0) rawViewsList.push(rawV);
+      if (Number.isFinite(v) && v > 0) {
+        viewLogs.push(Math.log10(v));
+        viewsList.push(v);
+      }
+      if (Number.isFinite(l) && l > 0) likeLogs.push(Math.log10(l));
+      if (Number.isFinite(rawV) && rawV > 0 && Number.isFinite(rawL) && rawL > 0) {
+        likeRates.push(rawL / rawV);
+      }
+    }
+    viewLogs.sort((a, b) => a - b);
+    likeLogs.sort((a, b) => a - b);
+    viewsList.sort((a, b) => a - b);
+    rawViewsList.sort((a, b) => a - b);
+    likeRates.sort((a, b) => a - b);
+    let viewLogMin = fallback.viewLogMin;
+    let viewLogMax = fallback.viewLogMax;
+    if (viewLogs.length >= 6) {
+      const rawMin = Math.round(sortedQuantile(viewLogs, minQ) * 1000) / 1000;
+      const rawMax = Math.round(sortedQuantile(viewLogs, maxQ) * 1000) / 1000;
+      viewLogMax = Math.max(rawMin + 0.35, rawMax);
+      viewLogMin = Math.round(Math.min(rawMin, viewLogMax - 0.6) * 1000) / 1000;
+    }
+    let likeLogMin = fallback.likeLogMin;
+    let likeLogMax = fallback.likeLogMax;
+    if (likeLogs.length >= 5) {
+      const rawLMin = Math.round(sortedQuantile(likeLogs, minQ) * 1000) / 1000;
+      const rawLMax = Math.round(sortedQuantile(likeLogs, maxQ) * 1000) / 1000;
+      likeLogMax = Math.max(rawLMin + 0.35, rawLMax);
+      likeLogMin = Math.round(Math.min(rawLMin, likeLogMax - 0.55) * 1000) / 1000;
+    }
+    const medianViews = viewsList.length >= 4 ? Math.round(sortedQuantile(viewsList, 0.5)) : null;
+    const medianLikeRate = likeRates.length >= 4 ? sortedQuantile(likeRates, 0.5) : null;
+    const p88Views = rawViewsList.length >= 6 ? Math.round(sortedQuantile(rawViewsList, 0.88)) : null;
+    return {
+      viewLogMin,
+      viewLogMax,
+      likeLogMin,
+      likeLogMax,
+      ...(medianViews ? { medianViews } : {}),
+      ...(medianLikeRate ? { medianLikeRate } : {}),
+      ...(p88Views ? { p88Views } : {})
+    };
+  }
+  function activePack(model = null, data = null) {
+    const g = typeof window !== "undefined" ? window : globalThis;
+    const raw = data?.channelPack || model?.channelPack || customChannelPack || lastActivePack || g?.DAYLINE_CHANNEL_PACK || g?.DaylineCategoryAliases?.CHANNEL_PACK || null;
+    if (!raw || typeof raw !== "object") {
+      return { streamer: {}, taxonomy: {}, curation: {} };
+    }
+    return {
+      streamer: raw.streamer || {},
+      taxonomy: raw.taxonomy || {},
+      curation: raw.curation || {},
+      scoringProfile: data?.scoringProfile || raw.scoringProfile || raw.streamer?.scoringProfile || null
+    };
+  }
+  function withChannelPack(pack) {
+    customChannelPack = pack || null;
+    lastActivePack = pack || null;
+    return apiRef;
+  }
+  const taxSet = (model, key) => new Set(activePack(model).taxonomy?.[key] || []);
+  const taxObj = (model, key) => activePack(model).taxonomy?.[key] || {};
+  const curObj = (model, key) => activePack(model).curation?.[key] || {};
+  const isCanonicalCollabEvent = (id, model = null) => taxSet(model, "canonicalCollabIds").has(id);
+  const compileSafeRe = (pat, flags = "i") => {
+    if (!pat || typeof pat !== "string") return null;
+    try { return new RegExp(pat, flags); } catch { return null; }
+  };
+  function editCollabGameCompatible(eid, ownGames = [], title = "", videoId = "", model = null) {
+    const excluded = curObj(model, "excludedEditCollabTopics");
+    if (videoId && (excluded[videoId] || []).includes(eid)) return false;
+    if (!ownGames.length) return true;
+    const compat = taxObj(model, "editCollabCompatRules")?.[eid];
+    if (!compat) return true;
+    const cats = new Set([
+      ...(compat.categories || []),
+      ...(compat.extraCategories || []),
+      ...(compat.useVarietyCollabCats ? (activePack(model).taxonomy?.varietyGameCollabCats || []) : []),
+      ...(compat.useGonggemdongCats ? (activePack(model).taxonomy?.gonggemdongCats || []) : [])
+    ]);
+    const t = String(title || "");
+    const re = compileSafeRe(compat.titlePattern);
+    return ownGames.some(g => cats.has(g)) || Boolean(re && re.test(t));
+  }
+  function compilationWindowDates(title, publishedOn) {
+    const raw = String(title || "");
+    const pub = String(publishedOn || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pub)) return null;
+    const pubYear = Number(pub.slice(0, 4));
+    const pubMonth = Number(pub.slice(5, 7));
+    const inferYear = mo => (mo > pubMonth ? pubYear - 1 : pubYear);
+    const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
+    const mCross = raw.match(/(\d{1,2})월\s*(\d)주차\s*[~-]\s*(\d{1,2})월\s*(\d)주차/);
+    if (mCross) {
+      const [, mo1, w1, mo2, w2] = mCross.map(Number);
+      if (mo1 >= 1 && mo1 <= 12 && mo2 >= 1 && mo2 <= 12) {
+        const yr1 = inferYear(mo1);
+        const yr2 = inferYear(mo2);
+        const lastDay1 = new Date(Date.UTC(yr1, mo1, 0)).getUTCDate();
+        const lastDay2 = new Date(Date.UTC(yr2, mo2, 0)).getUTCDate();
+        const startDay1 = w1 <= 1 ? 1 : Math.min(lastDay1, Math.max(1, (w1 - 1) * 7 - 1));
+        const endDay2 = w2 >= 5 ? lastDay2 : Math.min(lastDay2, w2 * 7 + 1);
+        return { startDate: isoDay(Date.UTC(yr1, mo1 - 1, startDay1)), endDate: isoDay(Date.UTC(yr2, mo2 - 1, endDay2)) };
+      }
+    }
+    const mWk = raw.match(/(\d{1,2})월\s*(\d)(?:\s*[~-]\s*(\d))?주차/);
+    if (mWk) {
+      const mo = Number(mWk[1]);
+      const w1 = Number(mWk[2]);
+      const w2 = Number(mWk[3] || mWk[2]);
+      if (mo >= 1 && mo <= 12) {
+        const yr = inferYear(mo);
+        const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+        const startDay = w1 <= 1 ? 1 : Math.min(lastDay, Math.max(1, (w1 - 1) * 7 - 1));
+        const endDay = w2 >= 5 ? lastDay : Math.min(lastDay, w2 * 7 + 1);
+        return { startDate: isoDay(Date.UTC(yr, mo - 1, startDay)), endDate: isoDay(Date.UTC(yr, mo - 1, endDay)) };
+      }
+    }
+    const mMo = raw.match(/(\d{1,2})월\s*(?:하이라이트|핫클립|월간)/);
+    if (mMo) {
+      const mo = Number(mMo[1]);
+      if (mo >= 1 && mo <= 12) {
+        const yr = inferYear(mo);
+        const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+        return { startDate: isoDay(Date.UTC(yr, mo - 1, 1)), endDate: isoDay(Date.UTC(yr, mo - 1, lastDay)) };
+      }
+    }
+    return null;
+  }
+  function editMatchesCategory(e, model, category) {
+    if (!category) return true;
+    const ownCats = Array.isArray(e.ownCategories) ? e.ownCategories : [];
+    const isWeeklyHighlight = /하이라이트|핫클립/.test(e.title || "");
+    if (isWeeklyHighlight) {
+      if (!ownCats.length) return false;
+      if (!e._ownCatHolder || e._ownCatHolder.categories !== ownCats) e._ownCatHolder = { categories: ownCats };
+      return hasCategory(e._ownCatHolder, category);
+    }
+    if (ownCats.length > 0) {
+      if (!e._ownCatHolder || e._ownCatHolder.categories !== ownCats) e._ownCatHolder = { categories: ownCats };
+      return hasCategory(e.categories?.length ? e : e._ownCatHolder, category);
+    }
+    if (Array.isArray(e.categories) && e.categories.length) {
+      return hasCategory(e, category);
+    }
+    const verifiedBroadcasts = [];
+    for (const iv of e.verifiedIntervals || []) {
+      const b = iv.broadcastId ? model.broadcastMap.get(iv.broadcastId) : null;
+      if (b && !verifiedBroadcasts.includes(b)) verifiedBroadcasts.push(b);
+    }
+    for (const rb of e.relatedBroadcasts || []) {
+      if (rb.relationScope === "same_day_shared" && !(rb.intervals && rb.intervals.length)) continue;
+      const b = model.broadcastMap.get(rb.broadcastId);
+      if (b && !verifiedBroadcasts.includes(b)) verifiedBroadcasts.push(b);
+    }
+    if (verifiedBroadcasts.length) {
+      return verifiedBroadcasts.some(b => {
+        const nonTalk = (b.categories || []).filter(c => c !== "talk");
+        return nonTalk.length === 1 && nonTalk[0] !== "종합 게임" && hasCategory(b, category);
+      });
+    }
+    if (e._rawTitleHint === undefined) {
+      const txt = [e.title, e.topicHint].filter(Boolean).join(" ");
+      e._rawTitleHint = txt;
+      e._normTitleHint = categoryKey(txt);
+      e._lowerTitleHint = txt.toLocaleLowerCase("ko-KR");
+      const stripped = txt.replace(sc2StripForSc1Re, " ");
+      e._normTitleHintNoSc2 = categoryKey(stripped);
+      e._lowerTitleHintNoSc2 = stripped.toLocaleLowerCase("ko-KR");
+      const strippedLolWait = txt.replace(lolWaitStripRe, " ");
+      e._normTitleHintNoLolWait = categoryKey(strippedLolWait);
+      e._lowerTitleHintNoLolWait = strippedLolWait.toLocaleLowerCase("ko-KR");
+    }
+    const canonCat = canonicalCategoryKey(category);
+    const isSc1 = canonCat === canonicalCategoryKey("스타크래프트 : 리마스터");
+    const isLol = canonCat === canonicalCategoryKey("리그 오브 레전드");
+    const normTxt = isSc1 ? e._normTitleHintNoSc2 : (isLol ? e._normTitleHintNoLolWait : e._normTitleHint);
+    const lowerTxt = isSc1 ? e._lowerTitleHintNoSc2 : (isLol ? e._lowerTitleHintNoLolWait : e._lowerTitleHint);
+    return categoryAliasesFor(category).some(alias => {
+      if (alias.length <= 2) {
+        const cleanAlias = alias.toLocaleLowerCase("ko-KR");
+        let re = shortAliasRegexCache.get(cleanAlias);
+        if (!re) {
+          const esc = cleanAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const negTail = shortAliasExcludes[cleanAlias] || "";
+          const tailAllowed = [shortAliasJosa, shortAliasAllowedCompounds[cleanAlias] || ""].filter(Boolean).join("|");
+          re = new RegExp(`(?:^|[^가-힣a-z0-9])${esc}${negTail}(?:(?:${tailAllowed})(?=[^가-힣a-z0-9]|$)|[^가-힣a-z0-9]|$)`, "i");
+          shortAliasRegexCache.set(cleanAlias, re);
+        }
+        return re.test(lowerTxt);
+      }
+      const k = categoryKey(alias);
+      return k.length >= 2 && normTxt.includes(k);
+    });
+  }
+  function editMatchesScope(e, model, state, options = {}) {
+    if (options.unifiedReplayOnly) return false;
+    const targetKind = options.targetVideoKind || "youtube_edit";
+    if (state.videoKind && state.videoKind !== targetKind) return false;
+    if (state.archiveKind === "record") return false;
+    if (state.playableOnly && e.playbackStatus !== "playable") return false;
+    const linkedBroadcasts = [];
+    for (const rb of e.relatedBroadcasts || []) {
+      const b = model.broadcastMap.get(rb.broadcastId);
+      if (b && !linkedBroadcasts.includes(b)) linkedBroadcasts.push(b);
+    }
+    for (const iv of e.verifiedIntervals || []) {
+      if (iv.broadcastId) {
+        const b = model.broadcastMap.get(iv.broadcastId);
+        if (b && !linkedBroadcasts.includes(b)) linkedBroadcasts.push(b);
+      }
+    }
+    if (state.event) {
+      const exMap = Object.keys(curObj(model, "excludedEditCollabTopics")).length
+        ? curObj(model, "excludedEditCollabTopics")
+        : ((typeof window !== "undefined" ? window : globalThis)?.DaylineCategoryAliases?.EXCLUDED_EDIT_COLLAB_TOPICS || {});
+      const exList = exMap[e.videoId] || [];
+      if (exList.includes(state.event)) return false;
+      const hasExplicitTopic = (e.topicActivityIds || []).includes(state.event);
+      const isWeeklyHighlight = /하이라이트|핫클립/.test(e.title || "");
+      const compWin = isWeeklyHighlight ? compilationWindowDates(e.title, e.publishedDate) : null;
+      const ownCats = Array.isArray(e.ownCategories) ? e.ownCategories : [];
+      const ownGames = ownCats.filter(c => c !== "talk");
+      const ownTalkOnly = ownCats.includes("talk") && ownGames.length === 0;
+      const storyRules = taxObj(model, "storyActivityRules");
+      const storyRule = storyRules[state.event] || null;
+      const linkedMatchesEvent = linkedBroadcasts.some(b => {
+        if (!(b.eventIds || []).includes(state.event)) return false;
+        if (storyRule) {
+          const allowedCats = Array.isArray(storyRule.allowAliasCategories) && storyRule.allowAliasCategories.length
+            ? storyRule.allowAliasCategories
+            : (storyRule.category ? [storyRule.category] : []);
+          const inclRe = compileSafeRe(storyRule.titleIncludePattern);
+          const exclRe = compileSafeRe(storyRule.titleExcludePattern);
+          if (isWeeklyHighlight && (!inclRe || !inclRe.test(e.title || ""))) return false;
+          if ((allowedCats.length > 0 && ownGames.length > 0 && !ownGames.some(g => allowedCats.includes(g))) || (exclRe && exclRe.test(e.title || ""))) {
+            return false;
+          }
+        }
+        if (isWeeklyHighlight && !hasExplicitTopic) {
+          if (taxSet(model, "derivedCollabIds").has(state.event)) return false;
+          if (!compWin || !b.broadcastDate || b.broadcastDate < compWin.startDate || b.broadcastDate > compWin.endDate) {
+            return false;
+          }
+        }
+        if (!isWeeklyHighlight && taxSet(model, "derivedCollabIds").has(state.event) && ownGames.length > 0 && !editCollabGameCompatible(state.event, ownGames, e.title || "", e.videoId, model)) {
+          return false;
+        }
+        if (!isWeeklyHighlight && !hasExplicitTopic && (b.categories || []).length > 1) {
+          const ivOnB = (e.verifiedIntervals || []).some(iv => iv.broadcastId === b.id);
+          if (!ivOnB) {
+            if (ownTalkOnly) return false;
+            if (taxSet(model, "lolTournamentEvents").has(state.event) && ownGames.length > 0 && !ownGames.includes("리그 오브 레전드")) {
+              return false;
+            }
+            const guardCats = taxObj(model, "specialEventCategoryGuards")?.[state.event];
+            if (Array.isArray(guardCats) && guardCats.length > 0 && ownGames.length > 0 && !ownGames.some(g => guardCats.includes(g))) {
+              return false;
+            }
+          }
+        }
+        return true;
+      });
+      if (!hasExplicitTopic && !linkedMatchesEvent) return false;
+    }
+    if (state.sceneOnly && !linkedBroadcasts.some(b => scenes(b).length)) return false;
+    if (!editMatchesCategory(e, model, state.category)) return false;
+    if (state.monthScope) {
+      const bDates = editBroadcastDates(e);
+      const targetDates = bDates.length ? bDates : (e.publishedDate ? [e.publishedDate] : []);
+      if (!targetDates.some(d => d.startsWith(state.monthScope))) return false;
+    }
+    const qLower = (state.search || "").trim().toLocaleLowerCase("ko-KR");
+    if (qLower) {
+      const selfMatch = [e.title, e.topicHint, e.videoId].filter(Boolean).join(" ").toLocaleLowerCase("ko-KR").includes(qLower);
+      const activeRowIds = options.activeRowIds;
+      const linkedMatch = activeRowIds
+        ? linkedBroadcasts.some(b => activeRowIds.has(b.id))
+        : linkedBroadcasts.some(b => searchableText(b, model.eventMap).includes(qLower));
+      if (!selfMatch && !linkedMatch) return false;
+    }
+    return true;
+  }
+  const DEFAULT_REPLAY_KEY_WEIGHT = 70;
+  const DEFAULT_EDIT_KEY_WEIGHT = 70;
+  const DEFAULT_REPLAY_SCORE_CUTOFF = 88;
+  const DEFAULT_EDIT_SCORE_CUTOFF = 80;
+  const MIN_PERIOD_KEY_WEIGHT = 25;
+  function normalizeKeyWeight(value, fallback) {
+    if (value === null || value === undefined || value === "") return fallback;
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, Math.min(95, Math.round(n))) : fallback;
+  }
+  function normalizeScoreCutoff(value, fallback) {
+    if (value === null || value === undefined || value === "") return fallback;
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : fallback;
+  }
+  function interpPiecewise(x, pts) {
+    if (x <= pts[0][0]) return pts[0][1];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+      if (x <= x1) return Math.round((y0 + ((x - x0) / (x1 - x0)) * (y1 - y0)) * 100) / 100;
+    }
+    return pts[pts.length - 1][1];
+  }
+  function replayScoreThreshold(weight) {
+    const w = normalizeKeyWeight(weight, DEFAULT_REPLAY_KEY_WEIGHT);
+    if (w <= 0) return 0;
+    return interpPiecewise(w, [[0, 0], [25, 25], [50, 68], [58, 75], [62, 80], [66, 84], [70, 88], [82, 94], [95, 98.8]]);
+  }
+  function editScoreThreshold(weight) {
+    const w = normalizeKeyWeight(weight, DEFAULT_EDIT_KEY_WEIGHT);
+    if (w <= 0) return 0;
+    return interpPiecewise(w, [[0, 0], [25, 42], [50, 63], [58, 68], [62, 72], [66, 76], [70, 80], [82, 88.5], [95, 95]]);
+  }
+  function shortScoreThreshold(weight) {
+    const w = normalizeKeyWeight(weight, DEFAULT_EDIT_KEY_WEIGHT);
+    if (w <= 0) return 0;
+    return interpPiecewise(w, [[0, 0], [25, 20], [35, 38], [50, 56], [58, 65], [62, 69], [66, 73], [70, 78], [82, 86.5], [90, 91.5], [95, 94.5]]);
+  }
+  function hasCustomReplayWeight(state = {}) {
+    return Number.isFinite(state.replayWeight) && normalizeKeyWeight(state.replayWeight, DEFAULT_REPLAY_KEY_WEIGHT) !== DEFAULT_REPLAY_KEY_WEIGHT;
+  }
+  function hasCustomEditWeight(state = {}) {
+    return Number.isFinite(state.youtubeWeight) && normalizeKeyWeight(state.youtubeWeight, DEFAULT_EDIT_KEY_WEIGHT) !== DEFAULT_EDIT_KEY_WEIGHT;
+  }
+  function effectiveReplayWeight(state = {}, viewportDays = 365) {
+    if (hasCustomReplayWeight(state)) return normalizeKeyWeight(state?.replayWeight, DEFAULT_REPLAY_KEY_WEIGHT);
+    if (!Number.isFinite(viewportDays) || viewportDays > 210) return DEFAULT_REPLAY_KEY_WEIGHT;
+    if (viewportDays > 105) return 66;
+    if (viewportDays > 45) return 62;
+    return 58;
+  }
+  function effectiveEditWeight(state = {}, viewportDays = 365) {
+    if (hasCustomEditWeight(state)) return normalizeKeyWeight(state?.youtubeWeight, DEFAULT_EDIT_KEY_WEIGHT);
+    if (!Number.isFinite(viewportDays) || viewportDays > 210) return DEFAULT_EDIT_KEY_WEIGHT;
+    if (viewportDays > 105) return 66;
+    if (viewportDays > 45) return 62;
+    return 58;
+  }
+  function effectiveReplayCutoff(state = {}, viewportDays = 365) {
+    return replayScoreThreshold(effectiveReplayWeight(state, viewportDays));
+  }
+  function effectiveEditCutoff(state = {}, viewportDays = 365) {
+    return editScoreThreshold(effectiveEditWeight(state, viewportDays));
+  }
+  function effectiveShortCutoff(state = {}, viewportDays = 365) {
+    return shortScoreThreshold(effectiveEditWeight(state, viewportDays));
+  }
+  function useAllReplaysInScope(state = {}) {
+    if (state.allRecords) return true;
+    const rw = normalizeKeyWeight(state.replayWeight, DEFAULT_REPLAY_KEY_WEIGHT);
+    if (rw <= 0) return true;
+    if (hasCustomReplayWeight(state)) return false;
+    return includeAllMatching(state);
+  }
+  function useAllEditsInScope(state = {}) {
+    if (state.allRecords) return true;
+    const yw = normalizeKeyWeight(state.youtubeWeight, DEFAULT_EDIT_KEY_WEIGHT);
+    if (yw <= 0) return true;
+    if (hasCustomEditWeight(state)) return false;
+    return includeAllMatching(state);
+  }
+  function hasContentScope(state = {}) {
+    return Boolean(
+      state.category
+      || state.event
+      || state.monthScope
+      || state.sceneOnly
+      || state.playableOnly
+      || (state.search || "").trim()
+      || (state.videoKind && state.videoKind !== "youtube_edit" && state.videoKind !== "youtube_short")
+    );
+  }
+  function expectedEditLikeRate(views, bounds = null) {
+    const b = bounds || lastEditCohortBounds || DEFAULT_LONG_EDIT_BOUNDS;
+    const refViews = Number.isFinite(Number(b?.medianViews)) && Number(b.medianViews) > 0
+      ? Number(b.medianViews)
+      : Math.round(Math.pow(10, ((Number(b?.viewLogMin) || DEFAULT_LONG_EDIT_BOUNDS.viewLogMin) + (Number(b?.viewLogMax) || DEFAULT_LONG_EDIT_BOUNDS.viewLogMax)) / 2));
+    const refRate = Number.isFinite(Number(b?.medianLikeRate)) && Number(b.medianLikeRate) > 0
+      ? Number(b.medianLikeRate)
+      : 0.012;
+    const v = Math.max(Number.isFinite(views) ? views : 0, Math.max(1000, refViews * 0.3));
+    return Math.min(refRate * 1.45, Math.max(refRate * 0.55, refRate * Math.pow(refViews / v, 0.25)));
+  }
+  const softCap99 = raw => raw <= 90 ? Math.max(0, raw) : 90 + 9.5 * Math.tanh((raw - 90) / 14);
+  function wilsonLowerBound(likes, views, z = 1.96) {
+    if (!(views > 0) || !(likes > 0)) return 0;
+    const p = Math.min(1, likes / views), n = views, z2 = z * z;
+    return Math.max(0, (p + z2 / (2 * n) - z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n)) / (1 + z2 / n));
+  }
+  function resolveEditScoringBounds(e) {
+    const packBounds = activePack()?.streamer?.editScoringBounds;
+    const explicit = e?._cohortBounds || (
+      packBounds &&
+      Number.isFinite(Number(packBounds.viewLogMin)) &&
+      Number.isFinite(Number(packBounds.viewLogMax)) &&
+      Number.isFinite(Number(packBounds.likeLogMin)) &&
+      Number.isFinite(Number(packBounds.likeLogMax))
+        ? packBounds
+        : null
+    );
+    return explicit || lastEditCohortBounds || DEFAULT_LONG_EDIT_BOUNDS;
+  }
+  function rawEditScoreBreakdown(e) {
+    if (!e || isUnplayableDeadVideo(e)) {
+      return { total: 0, viewScore: 0, likeScore: 0, ratioScore: 0, adjRatio: 0, ratioLift: 0, hasLikes: false };
+    }
+    const bounds = resolveEditScoringBounds(e);
+    const vMin = Number(bounds.viewLogMin);
+    const vSpan = Math.max(0.4, Number(bounds.viewLogMax) - vMin);
+    const lMin = Number(bounds.likeLogMin);
+    const lSpan = Math.max(0.4, Number(bounds.likeLogMax) - lMin);
+    const views = Number.isFinite(e?.metrics?.views?.value) ? e.metrics.views.value : 0;
+    const likes = Number.isFinite(e?.metrics?.likes?.value) ? e.metrics.likes.value : 0;
+    const matureViews = Number.isFinite(e?.metrics?.views?.matureValue) ? e.metrics.views.matureValue : views;
+    const matureLikes = Number.isFinite(e?.metrics?.likes?.matureValue) ? e.metrics.likes.matureValue : likes;
+    const rec = Number.isFinite(e?.editRecommendationScore) ? e.editRecommendationScore : 0;
+    const isWeekly = /하이라이트|핫클립/.test(e.title || "");
+    const contextBonus = isWeekly ? -2.2 : (((e.verifiedIntervals?.length || 0) > 0 || (e.topicActivityIds?.length || 0) > 0) ? 0.8 : 0);
+    const clamp100 = v => Math.min(100, Math.max(0, v));
+    const refViews = Number.isFinite(Number(bounds?.medianViews)) && Number(bounds.medianViews) > 0
+      ? Number(bounds.medianViews)
+      : Math.round(Math.pow(10, (vMin + Number(bounds.viewLogMax)) / 2));
+    const hasCohortStats = Boolean(e?._cohortBounds && Number.isFinite(bounds.medianViews) && Number.isFinite(bounds.medianLikeRate));
+    if (likes > 0) {
+      const viewScore = matureViews > 0 ? clamp100(((Math.log10(matureViews) - vMin) / vSpan) * 100) : 0;
+      const likeScore = matureLikes > 0 ? clamp100(((Math.log10(matureLikes) - lMin) / lSpan) * 100) : 0;
+      const expRate = expectedEditLikeRate(views, bounds);
+      const bayesScale = Math.max(1500, Math.round(refViews * 0.12));
+      const wilsonScale = Math.max(750, Math.round(bayesScale * 0.5));
+      // Empirical Bayes shrinkage + Wilson lower-bound confidence blend
+      const bayesRatio = views > 0 ? (likes + bayesScale * expRate) / (views + bayesScale) : expRate;
+      const wilsonRate = wilsonLowerBound(likes, views + wilsonScale);
+      const adjRatio = bayesRatio * 0.65 + wilsonRate * 0.35;
+      const ratioLift = expRate > 0 ? (adjRatio / expRate) : 1;
+      const liftScore = clamp100(((ratioLift - 0.48) / (1.38 - 0.48)) * 100);
+      const rateLo = hasCohortStats ? expRate * 0.45 : 0.0038;
+      const rateHi = hasCohortStats ? expRate * 1.55 : 0.0140;
+      const rawRateScore = clamp100(((adjRatio - rateLo) / Math.max(0.002, rateHi - rateLo)) * 100);
+      const ratioScore = liftScore * 0.72 + rawRateScore * 0.28;
+      // Strict priority: 1st Views (55%), 2nd Likes (30%), 3rd Likes-to-Views Ratio (15%) + smooth continuous synergy
+      const viralSynergy = !isWeekly && viewScore >= 70 && likeScore >= 60
+        ? ((viewScore - 70) / 30) * ((likeScore - 60) / 40) * 24.0
+        : 0;
+      const convictionSynergy = !isWeekly && viewScore >= 60 && ratioScore >= 82 && likeScore >= 82
+        ? ((ratioScore - 82) / 18) * ((likeScore - 82) / 18) * 14.0
+        : 0;
+      const baseLocalRaw = viewScore * 0.55 + likeScore * 0.30 + ratioScore * 0.15 + contextBonus + viralSynergy + convictionSynergy;
+      const peakViews = Math.max(views, matureViews);
+      const peakViewScore = peakViews > 0 ? clamp100(((Math.log10(peakViews) - vMin) / vSpan) * 100) : viewScore;
+      const isTopViewDominant = !isWeekly && (peakViewScore >= 86 || (Number.isFinite(bounds.p88Views) && bounds.p88Views > 0 && peakViews >= bounds.p88Views));
+      const effDomLike = Math.max(likeScore, peakViewScore * 0.65);
+      const viewDomFloor = isTopViewDominant ? (peakViewScore * 0.94 + effDomLike * 0.06 + Math.max(0, contextBonus) + 12.0) : 0;
+      const localRaw = Math.max(baseLocalRaw, viewDomFloor);
+      // Never ignore backend adaptive editRecommendationScore when normalized channel data provides it.
+      const effectiveRec = isTopViewDominant ? Math.max(rec, localRaw) : rec;
+      const raw = (hasCohortStats && effectiveRec > 0) ? (localRaw * 0.72 + effectiveRec * 0.28) : localRaw;
+      const total = Math.round(softCap99(raw) * 10) / 10;
+      return { total, viewScore, likeScore, ratioScore, adjRatio, ratioLift, hasLikes: true };
+    }
+    const viewScore = matureViews > 0 ? clamp100(((Math.log10(matureViews) - vMin) / vSpan) * 100) : 0;
+    const raw = (rec > 0 ? viewScore * 0.65 + rec * 0.35 : viewScore) + contextBonus;
+    const total = Math.round(softCap99(raw) * 10) / 10;
+    return { total, viewScore, likeScore: 0, ratioScore: 0, adjRatio: 0, ratioLift: 0, hasLikes: false };
+  }
+  function editScoreBreakdown(e) {
+    if (!e || isUnplayableDeadVideo(e)) {
+      return { total: 0, viewScore: 0, likeScore: 0, ratioScore: 0, adjRatio: 0, ratioLift: 0, hasLikes: false };
+    }
+    if (Number.isFinite(e._calibratedTotal)) {
+      const rb = e._rawBreakdown || {};
+      return { ...rb, total: e._calibratedTotal };
+    }
+    return rawEditScoreBreakdown(e);
+  }
+  const DEFAULT_SHORT_HIT_WEIGHT = 68;
+  const DEFAULT_SHORT_SCORE_CUTOFF = 84;
+  function rawShortScoreBreakdown(s) {
+    if (!s || isUnplayableDeadVideo(s)) {
+      return { total: 0, viewScore: 0, likeScore: 0, ratioScore: 0, adjRatio: 0, ratioLift: 0, hasLikes: false };
+    }
+    const bounds = s?._cohortBounds || lastShortCohortBounds || DEFAULT_SHORT_BOUNDS;
+    const vMin = Number(bounds.viewLogMin);
+    const vSpan = Math.max(0.4, Number(bounds.viewLogMax) - vMin);
+    const lMin = Number(bounds.likeLogMin);
+    const lSpan = Math.max(0.4, Number(bounds.likeLogMax) - lMin);
+    const views = Number.isFinite(s?.metrics?.views?.value) ? s.metrics.views.value : 0;
+    const likes = Number.isFinite(s?.metrics?.likes?.value) ? s.metrics.likes.value : 0;
+    const matureViews = Number.isFinite(s?.metrics?.views?.matureValue) ? s.metrics.views.matureValue : views;
+    const matureLikes = Number.isFinite(s?.metrics?.likes?.matureValue) ? s.metrics.likes.matureValue : likes;
+    const rec = Number.isFinite(s?.shortRecommendationScore) ? s.shortRecommendationScore : (Number.isFinite(s?.editRecommendationScore) ? s.editRecommendationScore : 0);
+    const clamp100 = v => Math.min(100, Math.max(0, v));
+    const hasCohortStats = Boolean(s?._cohortBounds && Number.isFinite(bounds.medianViews) && Number.isFinite(bounds.medianLikeRate));
+    if (likes > 0) {
+      const viewScore = matureViews > 0 ? clamp100(((Math.log10(matureViews) - vMin) / vSpan) * 100) : 0;
+      const likeScore = matureLikes > 0 ? clamp100(((Math.log10(matureLikes) - lMin) / lSpan) * 100) : 0;
+      const expRate = hasCohortStats ? Math.min(bounds.medianLikeRate * 1.4, Math.max(bounds.medianLikeRate * 0.6, bounds.medianLikeRate)) : 0.026;
+      const bayesScale = hasCohortStats ? Math.max(3000, Math.round(bounds.medianViews * 0.12)) : 40000;
+      const wilsonScale = hasCohortStats ? Math.max(1500, Math.round(bayesScale * 0.5)) : 20000;
+      const bayesRatio = views > 0 ? (likes + bayesScale * expRate) / (views + bayesScale) : expRate;
+      const wilsonRate = wilsonLowerBound(likes, views + wilsonScale);
+      const adjRatio = bayesRatio * 0.65 + wilsonRate * 0.35;
+      const ratioLift = expRate > 0 ? (adjRatio / expRate) : 1;
+      const liftScore = clamp100(((ratioLift - 0.50) / (1.45 - 0.50)) * 100);
+      const rateLo = hasCohortStats ? expRate * 0.42 : 0.010;
+      const rateHi = hasCohortStats ? expRate * 1.55 : 0.040;
+      const rawRateScore = clamp100(((adjRatio - rateLo) / Math.max(0.004, rateHi - rateLo)) * 100);
+      const ratioScore = liftScore * 0.70 + rawRateScore * 0.30;
+      const viralSynergy = viewScore >= 72 && likeScore >= 62
+        ? ((viewScore - 72) / 28) * ((likeScore - 62) / 38) * 20.0
+        : 0;
+      const localRaw = viewScore * 0.55 + likeScore * 0.30 + ratioScore * 0.15 + viralSynergy;
+      const raw = (hasCohortStats && rec > 0) ? (localRaw * 0.72 + rec * 0.28) : localRaw;
+      const total = Math.round(softCap99(raw) * 10) / 10;
+      return { total, viewScore, likeScore, ratioScore, adjRatio, ratioLift, hasLikes: true };
+    }
+    const viewScore = matureViews > 0 ? clamp100(((Math.log10(matureViews) - vMin) / vSpan) * 100) : 0;
+    const viewSpike = viewScore >= 75 ? ((viewScore - 75) / 25) * 14.0 : 0;
+    const raw = (rec > 0 ? viewScore * 0.68 + rec * 0.32 : viewScore) + viewSpike;
+    const total = Math.round(softCap99(raw) * 10) / 10;
+    return { total, viewScore, likeScore: 0, ratioScore: 0, adjRatio: 0, ratioLift: 0, hasLikes: false };
+  }
+  function shortScoreBreakdown(s) {
+    if (!s || isUnplayableDeadVideo(s)) {
+      return { total: 0, viewScore: 0, likeScore: 0, ratioScore: 0, adjRatio: 0, ratioLift: 0, hasLikes: false };
+    }
+    if (Number.isFinite(s._calibratedTotal)) {
+      const rb = s._rawBreakdown || {};
+      return { ...rb, total: s._calibratedTotal };
+    }
+    return rawShortScoreBreakdown(s);
+  }
+  function shortKeyWeight(s) {
+    return shortScoreBreakdown(s).total;
+  }
+  function shortHitTier(s, minHitWeight = null) {
+    if (!s || isUnplayableDeadVideo(s)) return "";
+    const bd = shortScoreBreakdown(s);
+    const defaultHit = Number.isFinite(s?._hitAnchor) ? s._hitAnchor : DEFAULT_SHORT_HIT_WEIGHT;
+    const baseMega = Number.isFinite(s?._megaAnchor) ? s._megaAnchor : DEFAULT_SHORT_SCORE_CUTOFF;
+    const baseHit = (minHitWeight === null || minHitWeight === undefined)
+      ? defaultHit
+      : Math.min(95, Math.max(20, normalizeKeyWeight(minHitWeight, DEFAULT_EDIT_HIT_WEIGHT) + (defaultHit - DEFAULT_EDIT_HIT_WEIGHT)));
+    const delta = baseHit - defaultHit;
+    const megaCut = delta >= 0
+      ? Math.max(baseHit + 3.5, baseMega + delta * 0.35)
+      : Math.max(68.0, baseMega + delta * 0.22);
+    if (bd.total >= megaCut) return "mega";
+    if (bd.total >= baseHit) return "hit";
+    return "";
+  }
+  function editKeyWeight(e) {
+    return editScoreBreakdown(e).total;
+  }
+  const DEFAULT_EDIT_HIT_WEIGHT = 60;
+  function editHitTier(e, minHitWeight = null) {
+    if (!e || isUnplayableDeadVideo(e)) return "";
+    const bd = editScoreBreakdown(e);
+    const defaultHit = Number.isFinite(e?._hitAnchor) ? e._hitAnchor : DEFAULT_EDIT_HIT_WEIGHT;
+    const baseMega = Number.isFinite(e?._megaAnchor) ? e._megaAnchor : 78.0;
+    const w = minHitWeight === null || minHitWeight === undefined
+      ? defaultHit
+      : normalizeKeyWeight(minHitWeight, defaultHit);
+    const isWeekly = /하이라이트|핫클립/.test(e.title || "");
+    const delta = w - defaultHit;
+    const megaCut = delta >= 0
+      ? Math.max(w + 3.5, baseMega + delta * 0.42)
+      : Math.max(66.0, baseMega + delta * 0.20);
+    if (!isWeekly && bd.total >= megaCut) return "mega";
+    if (bd.total >= w) return "hit";
+    return "";
+  }
+  function isSurfacedKeyEdit(e, totalCorpusCount = 0, minWeight = null, isCustom = null) {
+    if (!e || isUnplayableDeadVideo(e)) return false;
+    const w = minWeight === null || minWeight === undefined ? DEFAULT_EDIT_SCORE_CUTOFF : normalizeScoreCutoff(minWeight, DEFAULT_EDIT_SCORE_CUTOFF);
+    if (w <= 0) return true;
+    const custom = typeof isCustom === "boolean" ? isCustom : (minWeight !== null && minWeight !== undefined && w !== DEFAULT_EDIT_SCORE_CUTOFF);
+    if (!custom && totalCorpusCount > 0 && totalCorpusCount <= 20) return true;
+    if (!e.metrics && !Number.isFinite(e.editRecommendationScore)) return false;
+    return editKeyWeight(e) >= w;
+  }
+  function isSurfacedKeyShort(s, totalCorpusCount = 0, minWeight = null, isCustom = null) {
+    if (!s || isUnplayableDeadVideo(s)) return false;
+    const defCut = shortScoreThreshold(DEFAULT_EDIT_KEY_WEIGHT);
+    const w = minWeight === null || minWeight === undefined ? defCut : normalizeScoreCutoff(minWeight, defCut);
+    if (w <= 0) return true;
+    const custom = typeof isCustom === "boolean" ? isCustom : (minWeight !== null && minWeight !== undefined && w !== defCut);
+    if (totalCorpusCount > 0 && totalCorpusCount <= 12 && (!custom || w <= defCut)) return true;
+    if (!s.metrics && !Number.isFinite(s.shortRecommendationScore) && !Number.isFinite(s.editRecommendationScore)) return false;
+    return shortKeyWeight(s) >= w;
+  }
+  function filterScopedEdits(allEdits, model, state, win, options = {}) {
+    const unifiedReplayOnly = Boolean(options.unifiedReplayOnly);
+    const isShortCohort = Boolean(options.isShortCohort);
+    const ywCut = isShortCohort ? effectiveShortCutoff(state, win?.viewport?.days) : effectiveEditCutoff(state, win?.viewport?.days);
+    const customEdit = hasCustomEditWeight(state);
+    const allowDeadArchive = Boolean(state?.allRecords) || Boolean((state?.search || "").trim());
+    const hasFilter = Boolean(state.category || state.event || state.monthScope || state.sceneOnly || state.videoKind || unifiedReplayOnly || state.playableOnly || (state.search || "").trim());
+    const activeEvent = state.event ? model.eventMap.get(state.event) : null;
+    const domainStartDate = model?.domain?.startDate || (Number.isFinite(model?.domain?.start) ? D.iso(model.domain.start) : "");
+    const strictInPeriod = allEdits.filter(e =>
+      editInPeriod(e, win.period.startDate, win.period.endDate, activeEvent, domainStartDate)
+      && (allowDeadArchive || !isUnplayableDeadVideo(e) || Boolean(state?.focusedVideo && e.videoId === state.focusedVideo))
+    );
+    const allowUploadFallback = strictInPeriod.length === 0 && !activeEvent && !state?.monthScope && win.viewport.days <= 45;
+    const inPeriod = allowUploadFallback
+      ? allEdits.filter(e =>
+          Boolean(e.publishedDate && e.publishedDate >= win.period.startDate && e.publishedDate <= win.period.endDate)
+          && (allowDeadArchive || !isUnplayableDeadVideo(e) || Boolean(state?.focusedVideo && e.videoId === state.focusedVideo))
+        )
+      : strictInPeriod;
+    const periodOutsideFilter = allEdits.length - inPeriod.length;
+    const scopedAll = hasFilter
+      ? inPeriod.filter(e => editMatchesScope(e, model, state, options))
+      : inPeriod;
+    const rawKeys = scopedAll.filter(e => (
+      isShortCohort
+        ? isSurfacedKeyShort(e, allEdits.length, ywCut, customEdit)
+        : isSurfacedKeyEdit(e, allEdits.length, ywCut, customEdit)
+    ) || Boolean(state?.focusedVideo && e.videoId === state.focusedVideo));
+    const useAllEdits = useAllEditsInScope(state);
+    const smallPoolBypass = scopedAll.length <= 10 && (!customEdit || normalizeKeyWeight(state?.youtubeWeight, DEFAULT_EDIT_KEY_WEIGHT) <= DEFAULT_EDIT_KEY_WEIGHT);
+    const bypass = useAllEdits || smallPoolBypass || (!customEdit && win.viewport.days <= 35 && rawKeys.length === 0);
+    const scopedKeys = bypass
+      ? scopedAll
+      : rawKeys;
+    const scopedLinked = scopedAll.filter(e => (e.verifiedIntervals?.length || 0) > 0 || (e.relatedBroadcasts?.length || 0) > 0 || (e.sourceReplays?.length || 0) > 0);
+    return { allItems: allEdits, inPeriod, periodOutsideFilter, scopedAll, scopedKeys, scopedLinked, hasFilter };
+  }
+  function categoryFacetCounts(data, model, allEdits, win, state, options = {}) {
+    const result = new Map();
+    const isPartial = win.viewport.days < model.domain.days - 1;
+    const annualWin = { period: periodForViewport(model.domain, model.domain), viewport: { ...model.domain, days: model.domain.days } };
+    const winPeriodSet = win.candidates || [];
+    const baseScope = { ...state, category: "", monthScope: "", search: "" };
+    const isShortMode = state.videoKind === "youtube_short";
+    const includeReplays = !options.unifiedReplayOnly && state.videoKind !== "youtube_edit" && !isShortMode;
+    const includeEdits = !options.unifiedReplayOnly && (!state.videoKind || state.videoKind === "youtube_edit" || isShortMode);
+    const facetEditOptions = isShortMode ? { ...options, targetVideoKind: "youtube_short" } : options;
+    const winBaseReplays = includeReplays
+      ? winPeriodSet.filter(b => (!state.event || (b.eventIds || []).includes(state.event)) && broadcastHasVideoKind(b, state.videoKind) && (!state.playableOnly || broadcastIsPlayable(b)))
+      : [];
+    const activeEvt = baseScope.event ? model.eventMap.get(baseScope.event) : null;
+    const domainStartDate = model?.domain?.startDate || (Number.isFinite(model?.domain?.start) ? D.iso(model.domain.start) : "");
+    const winBaseEdits = includeEdits
+      ? allEdits.filter(e => editInPeriod(e, win.period.startDate, win.period.endDate, activeEvt, domainStartDate) && editMatchesScope(e, model, baseScope, facetEditOptions))
+      : [];
+    const annBaseReplays = (isPartial && includeReplays)
+      ? model.catalog.filter(b => (!state.event || (b.eventIds || []).includes(state.event)) && broadcastHasVideoKind(b, state.videoKind) && (!state.playableOnly || broadcastIsPlayable(b)))
+      : [];
+    const annBaseEdits = (isPartial && includeEdits)
+      ? allEdits.filter(e => editInPeriod(e, annualWin.period.startDate, annualWin.period.endDate, activeEvt, domainStartDate) && editMatchesScope(e, model, baseScope, facetEditOptions))
+      : [];
+    for (const cat of model.categories) {
+      const winReplays = winBaseReplays.filter(b => hasCategory(b, cat)).length;
+      const winEdits = winBaseEdits.filter(e => editMatchesCategory(e, model, cat)).length;
+      const windowCount = winReplays + winEdits;
+      let annualCount = windowCount;
+      if (isPartial) {
+        const annReplays = annBaseReplays.filter(b => hasCategory(b, cat)).length;
+        const annEdits = annBaseEdits.filter(e => editMatchesCategory(e, model, cat)).length;
+        annualCount = annReplays + annEdits;
+      }
+      result.set(cat, { windowCount, annualCount, isPartial });
+    }
+    return result;
+  }
+  function emptyRecoveryOptions(data, model, allEdits, win, state, options = {}) {
+    const unifiedReplayOnly = Boolean(options.unifiedReplayOnly);
+    const isShortMode = state.videoKind === "youtube_short";
+    const isYoutubeOnlyMode = state.videoKind === "youtube_edit" || isShortMode;
+    const recoveryEditOpts = isShortMode ? { ...options, targetVideoKind: "youtube_short", isShortCohort: true } : options;
+    const out = { annualCount: 0, canExpandAnnual: false, otherKindCount: 0, otherKind: "" };
+    const isPartial = win.viewport.days < model.domain.days - 1 || Boolean(state.monthScope);
+    if (isPartial) {
+      const annWin = windowFor(model, { ...state, viewStart: model.domain.start, viewEnd: model.domain.endExclusive, monthScope: "", allRecords: true });
+      const annRows = unifiedReplayOnly || !isYoutubeOnlyMode
+        ? visible(annWin.keys, { ...state, viewStart: model.domain.start, viewEnd: model.domain.endExclusive, monthScope: "", allRecords: true }, data, model.eventMap)
+        : [];
+      const annEdits = filterScopedEdits(allEdits, model, { ...state, monthScope: "" }, annWin, recoveryEditOpts).scopedAll;
+      const annCount = (isYoutubeOnlyMode ? 0 : annRows.length) + annEdits.length;
+      if (annCount > 0) {
+        out.canExpandAnnual = true;
+        out.annualCount = annCount;
+      }
+    }
+    if (isYoutubeOnlyMode) {
+      const replayRows = visible(win.candidates, { ...state, videoKind: "", allRecords: true }, data, model.eventMap);
+      if (replayRows.length > 0) {
+        out.otherKind = "replay";
+        out.otherKindCount = replayRows.length;
+      } else if (out.canExpandAnnual === false) {
+        const annReplayRows = visible(model.catalog, { ...state, videoKind: "", monthScope: "", allRecords: true }, data, model.eventMap);
+        if (annReplayRows.length > 0) {
+          out.otherKind = "replay_annual";
+          out.otherKindCount = annReplayRows.length;
+        }
+      }
+    } else if (unifiedReplayOnly || state.videoKind === "chzzk_vod" || state.videoKind === "youtube_full_replay") {
+      const editMatches = filterScopedEdits(allEdits, model, { ...state, videoKind: "youtube_edit" }, win, { unifiedReplayOnly: false }).scopedAll;
+      if (editMatches.length > 0) {
+        out.otherKind = "youtube_edit";
+        out.otherKindCount = editMatches.length;
+      }
+    }
+    return out;
+  }
+  function normalize(data) {
+    let cachedScoreAudit = null;
+    let cachedDiscovery = null;
+    const getScoreAudit = () => (cachedScoreAudit || (cachedScoreAudit = S.evaluate(data)));
+    const getDiscovery = () => (cachedDiscovery || (cachedDiscovery = S.discover(data)));
+    const domain = domainFor(data);
+    const events = data.events.map(e => ({ ...e, ranges: D.eventRanges(e) }));
+    const eventMap = new Map(events.map(e => [e.id, e]));
+    const sourceIds = new Set(data.sources?.map(s => s.id));
+    const broadcasts = data.broadcasts.map(b => {
+      const snapshotScore = Number.isFinite(b.scoreSnapshot?.value) && b.scoreSnapshot.value >= 0 && b.scoreSnapshot.value <= 100
+        ? {
+            value: b.scoreSnapshot.value,
+            cohortSize: b.scoreSnapshot.cohortSize || 0,
+            comparisonGroup: b.scoreSnapshot.comparisonGroup || "",
+            ...(Number.isFinite(b.scoreSnapshot.tier1MomentScore) ? { tier1MomentScore: b.scoreSnapshot.tier1MomentScore } : {}),
+            ...(b.scoreSnapshot.formulaVersion ? { formulaVersion: b.scoreSnapshot.formulaVersion } : {}),
+            ...(b.scoreSnapshot.components ? { components: b.scoreSnapshot.components } : {})
+          }
+        : null;
+      const item = { ...b, time: D.broadcastDay(b), _domainEndMs: domain.endExclusive - D.DAY, eventIds: b.eventIds || [],
+        editEvidence: editEvidence(b, sourceIds),
+        featuredOrder:(data.featuredIds||[]).indexOf(b.id),
+        activityLabel: eventMap.get(b.eventIds?.[0])?.title.split(" · ")[0] || "방송" };
+      Object.defineProperties(item, {
+        responseScore: {
+          enumerable: true,
+          configurable: true,
+          get() { return snapshotScore || getScoreAudit().results.get(b.id) || null; }
+        },
+        discoveryScore: {
+          enumerable: true,
+          configurable: true,
+          get() { return getDiscovery().results.get(b.id) || null; }
+        },
+        isResponseCandidate: {
+          enumerable: true,
+          configurable: true,
+          get() { return getDiscovery().results.get(b.id)?.nominated === true; }
+        }
+      });
+      return item;
+    }).sort((a, b) => a.time - b.time || (a.startedAt || "").localeCompare(b.startedAt || "") || a.id.localeCompare(b.id));
+    const resolvedPack = activePack(null, data);
+    lastActivePack = resolvedPack;
+    const explicitEditBounds = (
+      resolvedPack.streamer?.editScoringBounds &&
+      Number.isFinite(Number(resolvedPack.streamer.editScoringBounds.viewLogMin)) &&
+      Number.isFinite(Number(resolvedPack.streamer.editScoringBounds.viewLogMax)) &&
+      Number.isFinite(Number(resolvedPack.streamer.editScoringBounds.likeLogMin)) &&
+      Number.isFinite(Number(resolvedPack.streamer.editScoringBounds.likeLogMax))
+    ) ? resolvedPack.streamer.editScoringBounds : null;
+    const computedEditBounds = computeVideoCohortBounds(
+      (data.editCandidates || []).filter(e => e?.videoKind !== "youtube_short" && !e?.isShort),
+      DEFAULT_LONG_EDIT_BOUNDS,
+      { minQ: 0.20, maxQ: 0.96 }
+    );
+    const editCohortBounds = explicitEditBounds ? { ...computedEditBounds, ...explicitEditBounds } : computedEditBounds;
+    const shortCohortBounds = computeVideoCohortBounds(
+      data.shortCandidates || [],
+      DEFAULT_SHORT_BOUNDS,
+      { minQ: 0.25, maxQ: 0.98 }
+    );
+    lastEditCohortBounds = editCohortBounds;
+    lastShortCohortBounds = shortCohortBounds;
+    const activeChannelId = resolvedPack.streamer?.channelId || "";
+    const applyPackDerivation = data.mode !== "fixture" && (!activeChannelId || broadcasts.some(b => b.channelId === activeChannelId));
+    const suppressedSet = new Set(resolvedPack.taxonomy?.suppressedMicroCollabIds || []);
+    const varietyCollabCatSet = new Set(resolvedPack.taxonomy?.varietyGameCollabCats || []);
+    if (applyPackDerivation) {
+      const specialRules = resolvedPack.curation?.specialBroadcastEventRules || {};
+      const addEventDates = (evId, newDates) => {
+        const ev = eventMap.get(evId);
+        if (!ev) return;
+        const nextDates = [...new Set([...(ev.dates || []), ...newDates.filter(Boolean)])].sort();
+        ev.dates = nextDates;
+        ev.confirmedRanges = nextDates.map(d => ({ startDate: d, endDate: d }));
+        ev.ranges = D.eventRanges(ev);
+      };
+      const removeByVod = specialRules.removeEventIdsByVod || {};
+      const addByVod = specialRules.addEventIdsByVod || {};
+      for (const b of broadcasts) {
+        const rmList = removeByVod[b.originalVodId];
+        if (Array.isArray(rmList) && rmList.length) {
+          b.eventIds = (b.eventIds || []).filter(eid => !rmList.includes(eid));
+        }
+        const addList = addByVod[b.originalVodId];
+        if (Array.isArray(addList) && addList.length) {
+          for (const eid of addList) {
+            if (eventMap.has(eid) && !(b.eventIds || []).includes(eid)) {
+              b.eventIds = [...(b.eventIds || []), eid];
+            }
+          }
+        }
+      }
+      for (const [evId, extraDates] of Object.entries(specialRules.extraEventDates || {})) {
+        if (Array.isArray(extraDates)) addEventDates(evId, extraDates);
+      }
+      for (const supId of suppressedSet) {
+        const supEv = eventMap.get(supId);
+        if (supEv) supEv.isSuppressedMicroCollab = true;
+      }
+      const ignoreTitleVodSet = new Set(specialRules.forceIgnoreTitleVodIds || []);
+      const deriveSpecs = resolvedPack.taxonomy?.derivedCollabSpecs || [];
+      for (const spec of deriveSpecs) {
+        if (!spec?.id || eventMap.has(spec.id)) continue;
+        const exclEv = new Set(spec.excludeEventIds || []);
+        const inclEv = new Set(spec.includeEventIds || []);
+        const forceVod = new Set(spec.forceVodIds || []);
+        const exclVod = new Set(spec.excludeVodIds || []);
+        const titleRe = compileSafeRe(spec.titlePattern);
+        const exclTitleRe = compileSafeRe(spec.excludeTitlePattern);
+        const catTextRules = (spec.categoryTextRules || []).map(r => ({ category: r.category, re: compileSafeRe(r.pattern) }));
+        const matchedBroadcasts = [];
+        for (const b of broadcasts) {
+          const evIds = Array.isArray(b.eventIds) ? b.eventIds : [];
+          const cleanReplayTitles = (b.links?.youtubeReplays || [])
+            .filter(r => r && r.matchStatus !== "held" && r.relationScope !== "same_day_shared")
+            .map(r => r.title || "");
+          const hay = [
+            ignoreTitleVodSet.has(b.originalVodId) ? "" : b.title,
+            b.displayTitle,
+            b.links?.vod?.title,
+            ...(b.contentChanges || []).filter(c => !c?.isLeftoverSnapshot).map(c => c.title || ""),
+            ...cleanReplayTitles
+          ].filter(Boolean).join(" | ");
+          let matched = false;
+          if (evIds.some(id => inclEv.has(id))) matched = true;
+          else if (exclVod.has(b.originalVodId)) matched = false;
+          else if (evIds.some(id => exclEv.has(id))) matched = false;
+          else if ((spec.excludeEventUnlessTitle || []).some(rule => evIds.includes(rule.eventId) && !compileSafeRe(rule.pattern)?.test(hay))) matched = false;
+          else if (forceVod.has(b.originalVodId)) matched = true;
+          else if (exclTitleRe && exclTitleRe.test(hay)) matched = false;
+          else if (Array.isArray(spec.requireAnyCategories) && spec.requireAnyCategories.length) {
+            const hasReq = spec.requireAnyCategories.some(c => hasCategory(b, c));
+            matched = hasReq && Boolean(titleRe && titleRe.test(hay));
+          } else {
+            const cats = Array.isArray(b.categories) ? b.categories : [];
+            if (spec.useVarietyCollabCats && cats.some(c => varietyCollabCatSet.has(c) && !(c === "더 게임 오브 라이프 포 닌텐도 스위치" && /혼자|솔플/.test(hay)))) matched = true;
+            else if (Array.isArray(spec.includeAnyCategories) && spec.includeAnyCategories.some(c => hasCategory(b, c))) matched = true;
+            else if (catTextRules.some(r => hasCategory(b, r.category) && r.re?.test(hay))) matched = true;
+            else if (titleRe && titleRe.test(hay)) matched = true;
+          }
+          if (matched) {
+            matchedBroadcasts.push(b);
+            if (!evIds.includes(spec.id)) b.eventIds = [...evIds, spec.id];
+          }
+        }
+        const minRequired = spec.minBroadcasts ?? 2;
+        if (matchedBroadcasts.length >= minRequired) {
+          const dates = [...new Set(matchedBroadcasts.map(b => b.broadcastDate || D.iso(b.time)).filter(Boolean))].sort();
+          const rawEv = {
+            id: spec.id,
+            title: spec.title,
+            activityType: "collab",
+            isDerivedCollab: true,
+            aliases: spec.aliases || [],
+            dates,
+            confirmedRanges: dates.map(d => ({ startDate: d, endDate: d }))
+          };
+          const evObj = { ...rawEv, ranges: D.eventRanges(rawEv) };
+          events.push(evObj);
+          eventMap.set(spec.id, evObj);
+        } else {
+          for (const b of matchedBroadcasts) {
+            b.eventIds = (b.eventIds || []).filter(eid => eid !== spec.id);
+          }
+        }
+      }
+      for (const b of broadcasts) {
+        const primaryEvId = (b.eventIds || []).find(eid => !suppressedSet.has(eid)) || b.eventIds?.[0];
+        b.activityLabel = eventMap.get(primaryEvId)?.title.split(" · ")[0] || "방송";
+      }
+    }
+    const catalog = broadcasts.filter(b => b.time >= domain.start && b.time < domain.endExclusive);
+    const isPlayableOrReplay = b => (b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted")
+      || (b.links?.youtubeReplays || []).some(r => r.matchStatus !== "held");
+    const playableCatalog = catalog.filter(b => isPlayableOrReplay(b) && broadcastPureViews(b) > 0);
+    let leftIdx = 0, rightIdx = 0;
+    for (let i = 0; i < playableCatalog.length; i++) {
+      const cur = playableCatalog[i];
+      while (leftIdx < playableCatalog.length && cur.time - playableCatalog[leftIdx].time > 24 * D.DAY) leftIdx++;
+      while (rightIdx < playableCatalog.length && playableCatalog[rightIdx].time - cur.time <= 24 * D.DAY) rightIdx++;
+      const winLen = rightIdx - leftIdx;
+      if (winLen >= 6) {
+        const pv = broadcastPureViews(cur);
+        let le = 0;
+        for (let j = leftIdx; j < rightIdx; j++) {
+          if (broadcastPureViews(playableCatalog[j]) <= pv) le++;
+        }
+        cur._eraVodPct = Math.round((le / winLen) * 1000) / 10;
+      }
+    }
+    const landmarkVods = new Set((resolvedPack?.curation?.timelineLandmarkVodIds || []).map(v => String(v || "").trim()).filter(Boolean));
+    for (const b of broadcasts) {
+      const vodId = String(b.originalVodId || (String(b.id || "").startsWith("chzzk:") ? String(b.id).slice(6) : "")).trim();
+      if (vodId && landmarkVods.has(vodId)) b.isLandmark = true;
+      if (resolveWatchpartyFlag(b, resolvedPack, eventMap)) b.isWatchparty = true;
+    }
+    const arcRefMed = Math.max(500, (cohortReferenceMedians(null, playableCatalog).replayViews || 4000) * 0.4);
+    for (const ev of events) {
+      if (taxSet(resolvedPack, "watchpartyActivityIds").has(ev.id) || ev.isWatchparty || ev.activityType === "watchparty") continue;
+      const members = playableCatalog
+        .filter(b => !b.isWatchparty && (b.eventIds || []).includes(ev.id))
+        .sort((a, b) => {
+          const sa = broadcastPureViews(a) + (a.metrics?.peakViewers?.value || 0) * 0.9 + (a.isKey ? arcRefMed : 0);
+          const sb = broadcastPureViews(b) + (b.metrics?.peakViewers?.value || 0) * 0.9 + (b.isKey ? arcRefMed : 0);
+          return sb - sa;
+        });
+      if (members[0]) members[0]._arcRank = Math.min(members[0]._arcRank || 99, 1);
+      if (members.length >= 6 && members[1]) members[1]._arcRank = Math.min(members[1]._arcRank || 99, 2);
+    }
+    const categoryCounts = new Map();
+    for(const b of catalog)for(const category of new Set(Array.isArray(b.categories)?b.categories:[])){
+      if(typeof category==="string"&&category.trim())categoryCounts.set(category,(categoryCounts.get(category)||0)+1);
+    }
+    const categories=[...categoryCounts.keys()].sort((a,b)=>categoryCounts.get(b)-categoryCounts.get(a)||categoryLabel(a).localeCompare(categoryLabel(b),"ko"));
+    const seenPlayableEditKeys = new Set();
+    const seenPlayableEditList = [];
+    for (const e of data.editCandidates || []) {
+      if ((!e?.videoId && !e?.url) || e.matchStatus === "held" || e.playbackStatus === "withdrawn") continue;
+      if (e.videoKind === "youtube_short" || e.isShort || isUnplayableDeadVideo(e)) continue;
+      const k = e.videoId || e.url;
+      if (!seenPlayableEditKeys.has(k)) {
+        seenPlayableEditKeys.add(k);
+        seenPlayableEditList.push(e);
+      }
+    }
+    for (const b of catalog) {
+      for (const e of b.links?.edits || []) {
+        if ((!e?.videoId && !e?.url) || e.matchStatus === "held" || e.playbackStatus === "withdrawn") continue;
+        if (e.videoKind === "youtube_short" || e.isShort || isUnplayableDeadVideo(e)) continue;
+        const k = e.videoId || e.url;
+        if (!seenPlayableEditKeys.has(k)) {
+          seenPlayableEditKeys.add(k);
+          seenPlayableEditList.push(e);
+        }
+      }
+    }
+    const modelObj = { events, eventMap, broadcasts, catalog, categories, categoryCounts: Object.fromEntries(categoryCounts), domain, broadcastMap: new Map(broadcasts.map(b => [b.id, b])), channelPack: resolvedPack, editCohortBounds, shortCohortBounds, _playableEditCount: seenPlayableEditKeys.size, _playableReplayCount: playableCatalog.length };
+
+    // Streamer-adaptive replay cohort bounds + Open-Tail Log-Z & concave annual key budget calibration
+    if (data?.mode !== "fixture" && playableCatalog.length >= 8) {
+      const pvLogs = playableCatalog.map(b => broadcastPureViews(b)).filter(v => v > 0).map(v => Math.log10(v)).sort((a, b) => a - b);
+      const peakLogs = playableCatalog.map(b => Math.max(0, b?.metrics?.peakViewers?.value || 0, b?.metrics?.concurrentPeak?.value || 0)).filter(v => v > 0).map(v => Math.log10(v)).sort((a, b) => a - b);
+      const editViewsArr = playableCatalog.flatMap(b => (b?.links?.edits || []).filter(e => e.matchStatus !== "held").map(e => e?.metrics?.views?.value || 0)).filter(v => v > 0).sort((a, b) => a - b);
+      const broadcastCohortBounds = {
+        pvLogMin: pvLogs.length >= 4 ? sortedQuantile(pvLogs, 0.12) : 3.0,
+        pvLogMax: pvLogs.length >= 4 ? Math.max(sortedQuantile(pvLogs, 0.12) + 0.45, sortedQuantile(pvLogs, 0.96)) : 5.0,
+        pvQ35: pvLogs.length >= 4 ? Math.pow(10, sortedQuantile(pvLogs, 0.35)) : 2500,
+        pvMedian: pvLogs.length >= 4 ? Math.pow(10, sortedQuantile(pvLogs, 0.50)) : 4000,
+        pvP75: pvLogs.length >= 4 ? Math.pow(10, sortedQuantile(pvLogs, 0.75)) : 8000,
+        peakLogMin: peakLogs.length >= 4 ? sortedQuantile(peakLogs, 0.20) : 3.0,
+        peakLogMax: peakLogs.length >= 4 ? Math.max(sortedQuantile(peakLogs, 0.20) + 0.45, sortedQuantile(peakLogs, 0.96)) : 4.5,
+        peakLogP88: peakLogs.length >= 4 ? sortedQuantile(peakLogs, 0.88) : 4.0,
+        peakP75: peakLogs.length >= 4 ? Math.pow(10, sortedQuantile(peakLogs, 0.75)) : 5000,
+        peakP88: peakLogs.length >= 4 ? Math.pow(10, sortedQuantile(peakLogs, 0.88)) : 8000,
+        editP80: editViewsArr.length >= 4 ? sortedQuantile(editViewsArr, 0.80) : 80000,
+        editP90: editViewsArr.length >= 4 ? sortedQuantile(editViewsArr, 0.90) : 160000,
+      };
+      modelObj.broadcastCohortBounds = broadcastCohortBounds;
+      for (const b of broadcasts) b._broadcastBounds = broadcastCohortBounds;
+
+      const sp = resolvedPack?.scoringProfile || {};
+      if (S?.openTail?.scoreBroadcastOpenTailCohort) {
+        const editOtForBroadcasts = (S.openTail.scoreEditOpenTailCohort && seenPlayableEditList.length)
+          ? S.openTail.scoreEditOpenTailCohort(seenPlayableEditList, { replayPoolCount: playableCatalog.length, scoringProfile: sp })
+          : null;
+        const broadcastOt = S.openTail.scoreBroadcastOpenTailCohort(broadcasts, {
+          editResults: editOtForBroadcasts?.results || null,
+          totalEditCount: seenPlayableEditKeys.size,
+          scoringProfile: sp,
+        });
+        modelObj.annualKeyBudget = broadcastOt.budget;
+        for (const b of broadcasts) {
+          const otEntry = broadcastOt.results.get(b);
+          if (!otEntry) continue;
+          if (otEntry.isLowRetention) b._isLowRetentionRelay = true;
+          b._calibratedReplayWeight = otEntry.score;
+          b._otBroadcastMeta = otEntry;
+          b._hitAnchor = otEntry.hitAnchor;
+          b._megaAnchor = otEntry.megaAnchor;
+        }
+      } else {
+        const megaQ = Number.isFinite(Number(sp.megaQuotaRatio)) ? Math.min(0.18, Math.max(0.10, Number(sp.megaQuotaRatio))) : 0.14;
+        const hitQ = Number.isFinite(Number(sp.hitQuotaRatio)) ? Math.min(0.44, Math.max(0.34, Number(sp.hitQuotaRatio))) : 0.40;
+        const megaPlusHit = Math.min(0.58, Math.max(0.50, megaQ + hitQ));
+        const annualBudget = computeConcaveAnnualKeyBudget(seenPlayableEditKeys.size, playableCatalog.length, sp);
+        modelObj.annualKeyBudget = annualBudget;
+        const keyQ = annualBudget.replayKeyRatio;
+        const effMegaQ = Math.min(megaQ, Math.max(0.04, keyQ * 0.58));
+
+        const rawMap = new Map();
+        const rawScores = [];
+        for (const b of playableCatalog) {
+          const raw = rawReplayKeyWeight(b, true);
+          rawMap.set(b.id, raw);
+          rawScores.push(raw);
+        }
+        rawScores.sort((a, b) => a - b);
+        if (rawScores.length >= 8) {
+          let qKey = Math.max(10, sortedQuantile(rawScores, 1 - keyQ));
+          let qMega = Math.max(qKey + 0.6, sortedQuantile(rawScores, 1 - effMegaQ));
+          let qHit = Math.min(qKey - 0.8, sortedQuantile(rawScores, 1 - megaPlusHit));
+          if (qHit < 2) qHit = Math.max(1, qKey * 0.5);
+          const loPivot = Math.min(50, Math.max(3, qHit * 0.72));
+          const maxRaw = Math.max(99, qMega + 0.8, (rawScores[rawScores.length - 1] || 99) + 0.5);
+          const anchors = [[0, 0], [loPivot, Math.min(50, loPivot)], [qHit, 76], [qKey, 88], [qMega, 94], [maxRaw, 99]];
+          for (const b of broadcasts) {
+            const raw = rawMap.has(b.id) ? rawMap.get(b.id) : rawReplayKeyWeight(b, true);
+            const cal = b._isLowRetentionRelay ? Math.min(48, raw) : Math.round(piecewiseLinearCalibrate(raw, anchors) * 10) / 10;
+            b._calibratedReplayWeight = Math.min(99, cal);
+            b._hitAnchor = 76;
+            b._megaAnchor = 94;
+          }
+        }
+      }
+    }
+    Object.defineProperties(modelObj, {
+      scoreAudit: { enumerable: true, configurable: true, get: getScoreAudit },
+      discovery: { enumerable: true, configurable: true, get: getDiscovery }
+    });
+    return modelObj;
+  }
+  function searchableText(b, eventMap) {
+    const g = typeof window !== "undefined" ? window : globalThis;
+    const wuwa = g?.DAYLINE_DISPLAY_COPY?.wutheringEpisode ? g.DAYLINE_DISPLAY_COPY.wutheringEpisode(b, { mode: b?.mode }) : null;
+    const copy = (!b?.viewerSearchText && g?.DAYLINE_DISPLAY_COPY?.broadcastText) ? g.DAYLINE_DISPLAY_COPY.broadcastText(b, { mode: b?.mode }) : null;
+    return [
+      b.title,
+      title(b),
+      copy?.title,
+      copy?.watchLead,
+      copy?.searchTerms,
+      wuwa?.title,
+      wuwa?.watchLead,
+      wuwa?.searchTerms,
+      b.viewerSearchText || why(b),
+      b.originalVodId,
+      b.links?.vod?.title,
+      b.links?.loki?.title,
+      ...(b.links?.youtubeReplays || []).flatMap(r => [r.title, r.videoId]),
+      ...(b.links?.edits || []).flatMap(e => [e.title, e.videoId]),
+      ...(b.gameChapters || []).map(ch => ch.title),
+      ...(Array.isArray(b.categories) ? b.categories.flatMap(c => categoryAliasesFor(c)) : []),
+      ...scenes(b).flatMap(s => [s.title, s.shortTitle, s.whyWatch || s.why]),
+      ...(b.eventIds || []).map(id => eventMap.get(id)?.title)
+    ].filter(Boolean).join(" ").toLocaleLowerCase("ko-KR");
+  }
+  function broadcastHasVideoKind(b, videoKind) {
+    if (!videoKind) return true;
+    if (videoKind === "chzzk_vod") return Boolean(b.links?.vod);
+    if (videoKind === "youtube_full_replay") return (b.links?.youtubeReplays || []).some(r => r.matchStatus !== "held");
+    if (videoKind === "youtube_edit") return (b.links?.edits || []).some(e => e.matchStatus !== "held");
+    return true;
+  }
+  function broadcastIsPlayable(b) {
+    if (b.links?.vod?.playbackStatus === "playable") return true;
+    if ((b.links?.youtubeReplays || []).some(r => r.playbackStatus === "playable")) return true;
+    if ((b.links?.edits || []).some(e => e.playbackStatus === "playable")) return true;
+    return false;
+  }
+  function stateFromQuery(data, query) {
+    const p = new URLSearchParams(query), domain = domainFor(data);
+    const requestedCategory=p.get("category");
+    const category=requestedCategory
+      ? resolveCategory([...new Set(data.broadcasts.flatMap(b=>Array.isArray(b.categories)?b.categories:[]))].filter(x=>typeof x==="string"),requestedCategory)
+      : "";
+    const explicit=p.has("viewStart")&&p.has("viewEnd")&&Number.isFinite(Number(p.get("viewStart")))&&Number.isFinite(Number(p.get("viewEnd")))&&Number(p.get("viewEnd"))>Number(p.get("viewStart"));
+    const fromDay=D.day(p.get("from")), toDay=D.day(p.get("to"));
+    const hasFromTo=Number.isFinite(fromDay)&&Number.isFinite(toDay)&&toDay>=fromDay;
+    const rawBroadcast=p.get("broadcast")||"", rawVideo=p.get("video")||"";
+    const initialVideoKind = p.get("videoKind") || (p.get("tab") === "edits" ? "youtube_edit" : "");
+    const hasCustomScope=Boolean(explicit||hasFromTo||p.get("month")||category||(p.get("event")||p.get("activity"))||(p.get("q")||"").trim()||initialVideoKind||p.get("playable")==="1");
+    let state = { selected:rawBroadcast || (!hasCustomScope && !rawVideo ? (data.defaultBroadcastId || "") : ""),
+      explicitSelected:Boolean(rawBroadcast || rawVideo), focusedVideo:rawVideo, scene:p.get("scene") || "",
+      event:p.get("event") || p.get("activity") || "", category, search:p.get("q") || "", sceneOnly:p.get("scenes")==="1",
+      allRecords:false, videoKind:initialVideoKind, playableOnly:p.get("playable")==="1",
+      replayWeight: p.has("rw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("rw"), DEFAULT_REPLAY_KEY_WEIGHT)) : DEFAULT_REPLAY_KEY_WEIGHT,
+      youtubeWeight: p.has("yw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("yw"), DEFAULT_EDIT_KEY_WEIGHT)) : DEFAULT_EDIT_KEY_WEIGHT,
+      archiveKind:p.get("kind")||"", sourceRev:p.get("rev")||"",
+      monthScope:/^\d{4}-(?:0[1-9]|1[0-2])$/.test(p.get("month")||"")?p.get("month"):"",
+      sort:["date","score","signal","views"].includes(p.get("sort"))?p.get("sort"):"recommended", dataset:"report",
+      graphMetric:"reaction", scale:"compressed" };
+    let view;
+    if(explicit){
+      view=clampViewport(domain,Number(p.get("viewStart")),Number(p.get("viewEnd")),D.DAY);
+      if(view.endExclusive-view.start<domain.minSpan)state.customMinSpan=view.endExclusive-view.start;
+    }else if(hasFromTo){
+      view=clampViewport(domain,fromDay,toDay+D.DAY,D.DAY);
+      if(view.endExclusive-view.start<domain.minSpan)state.customMinSpan=view.endExclusive-view.start;
+    }else {
+      const months=D.MONTHS.includes(Number(p.get("months")))?Number(p.get("months")):data.defaultMonths;
+      const end=Number.isFinite(D.day(p.get("end")))&&p.get("end")<=data.defaultEndDate?p.get("end"):data.defaultEndDate;
+      const range=D.periodRange(end,months),zoom=Math.max(0,Math.min(6,Number(p.get("zoom"))||0)),pan=fraction(Number(p.get("pan"))||0,0);
+      const span=range.days*D.DAY/(1.5**zoom),start=range.start+pan*(range.days*D.DAY-span);
+      view=clampViewport(domain,start,start+span);
+    }
+    state=withViewport(state,view,true);
+    if(state.monthScope&&p.has("monthFrom")&&p.has("monthTo")&&Number.isFinite(Number(p.get("monthFrom")))&&Number(p.get("monthTo"))>Number(p.get("monthFrom"))){
+      const before=clampViewport(domain,Number(p.get("monthFrom")),Number(p.get("monthTo")));state.monthReturnStart=before.start;state.monthReturnEnd=before.endExclusive;
+    }
+    const requested=rawBroadcast
+      ? (data.broadcasts.find(b=>b.id===rawBroadcast) || data.broadcasts.find(b=>b.originalBroadcastId===rawBroadcast||b.recordKey===rawBroadcast||"chzzk:"+b.originalVodId===rawBroadcast))
+      : (rawVideo ? data.broadcasts.find(b=>String(b.originalVodId||"")===rawVideo||(b.links?.youtubeReplays||[]).some(r=>r.videoId===rawVideo)||(b.links?.edits||[]).some(e=>e.videoId===rawVideo)) : null);
+    if(rawBroadcast&&!requested)state.unmatchedBroadcastKey=rawBroadcast;
+    if(requested){state.selected=requested.id;state.explicitSelected=true;const center=D.broadcastDay(requested)+D.DAY/2;
+      if(!explicit&&!hasFromTo&&(center<view.start||center>=view.endExclusive)){const span=view.endExclusive-view.start;state=withViewport(state,clampViewport(domain,center-span/2,center+span/2));}}
+    else if(!explicit&&!hasFromTo&&state.event){
+      const actBroadcasts=data.broadcasts.filter(b=>(b.eventIds||[]).includes(state.event));
+      const evt=data.events.find(e=>e.id===state.event);
+      const actRanges=evt?D.eventRanges(evt):[];
+      const times=[...actBroadcasts.map(b=>D.broadcastDay(b)),...actRanges.flatMap(r=>[r.start,r.end])].filter(Number.isFinite);
+      if(times.length&&!actBroadcasts.some(b=>{const c=D.broadcastDay(b)+D.DAY/2;return c>=view.start&&c<view.endExclusive;})){
+        const first=Math.min(...times)-2*D.DAY,last=Math.max(...times)+3*D.DAY;
+        state=withViewport(state,clampViewport(domain,first,Math.max(last,first+(view.endExclusive-view.start))));
+      }
+    }else if(!explicit&&!hasFromTo&&!p.has("months")&&!p.has("month")&&(state.search||"").trim()){
+      const qLower=state.search.trim().toLocaleLowerCase("ko-KR");
+      const eventMap=new Map((data.events||[]).map(e=>[e.id,e]));
+      const period=periodForViewport(domain,view);
+      const inViewMatch=data.broadcasts.some(b=>{
+        const c=D.broadcastDay(b)+D.DAY/2;
+        if(c<view.start||c>=view.endExclusive)return false;
+        return searchableText(b,eventMap).includes(qLower);
+      })||(data.editCandidates||[]).some(e=>{
+        const d=e.broadcastDate||e.publishedDate||"";
+        if(!d||d<period.startDate||d>period.endDate)return false;
+        return [e.title,e.topicHint,e.videoId].filter(Boolean).join(" ").toLocaleLowerCase("ko-KR").includes(qLower);
+      });
+      if(!inViewMatch){
+        const inDomainMatch=data.broadcasts.some(b=>searchableText(b,eventMap).includes(qLower))
+          ||(data.editCandidates||[]).some(e=>[e.title,e.topicHint,e.videoId].filter(Boolean).join(" ").toLocaleLowerCase("ko-KR").includes(qLower));
+        if(inDomainMatch){
+          state=withViewport(state,domain);
+          state.autoExpandedForQuery=true;
+        }
+      }
+    }
+    return state;
+  }
+  function queryFromState(state) {
+    const p=new URLSearchParams({viewStart:String(Math.round(state.viewStart)),viewEnd:String(Math.round(state.viewEnd))});
+    for(const [key,value] of [["broadcast",state.selected],["video",state.focusedVideo],["scene",state.scene],["event",state.event],["category",state.category],["videoKind",state.videoKind],["q",state.search],["month",state.monthScope]])if(value)p.set(key,value);
+    if(state.monthScope&&Number.isFinite(state.monthReturnStart)&&Number.isFinite(state.monthReturnEnd)){p.set("monthFrom",String(Math.round(state.monthReturnStart)));p.set("monthTo",String(Math.round(state.monthReturnEnd)));}
+    if(state.sceneOnly)p.set("scenes","1");if(state.playableOnly)p.set("playable","1");if(hasCustomReplayWeight(state))p.set("rw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.replayWeight,DEFAULT_REPLAY_KEY_WEIGHT))));if(hasCustomEditWeight(state))p.set("yw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.youtubeWeight,DEFAULT_EDIT_KEY_WEIGHT))));if(state.archiveKind&&state.archiveKind!=="all")p.set("kind",state.archiveKind);if(state.sort!=="recommended")p.set("sort",state.sort);
+    return p;
+  }
+  function selectMonth(data,input,month) {
+    const state={...input},domain=domainFor(data);
+    if(!month||month===state.monthScope){
+      const previous=Number.isFinite(state.monthReturnStart)&&Number.isFinite(state.monthReturnEnd)?clampViewport(domain,state.monthReturnStart,state.monthReturnEnd):initialViewport(data);
+      state.monthScope="";delete state.monthReturnStart;delete state.monthReturnEnd;return withViewport(state,previous);
+    }
+    if(!state.monthScope){state.monthReturnStart=state.viewStart;state.monthReturnEnd=state.viewEnd;}
+    state.monthScope=month;const start=D.day(month+"-01"),next=new Date(start);next.setUTCMonth(next.getUTCMonth()+1);
+    return withViewport(state,clampViewport(domain,start,next.getTime()));
+  }
+  function nonGameOrWatchCats(pack) {
+    const out = new Set(["talk", "종합 게임"]);
+    for (const c of taxSet(pack, "nonGameCategories")) out.add(c);
+    for (const c of taxSet(pack, "watchpartyCategories")) out.add(c);
+    return out;
+  }
+  function resolveWatchpartyFlag(b, pack, evMap = null) {
+    if (!b) return false;
+    if (typeof b.isWatchparty === "boolean") return b.isWatchparty;
+    const rp = pack || activePack(null);
+    const vodId = String(b.originalVodId || (String(b.id || "").startsWith("chzzk:") ? String(b.id).slice(6) : "")).trim();
+    const overrideSet = new Set((rp?.curation?.originalOverrideVodIds || []).map(v => String(v || "").trim()).filter(Boolean));
+    if (vodId && overrideSet.has(vodId)) return false;
+    const watchVodSet = new Set((rp?.curation?.watchpartyVodIds || []).map(v => String(v || "").trim()).filter(Boolean));
+    if (vodId && watchVodSet.has(vodId)) return true;
+    const roleStr = String(b.role || "").trim();
+    if (/^(?:spectating|.*(?:입중계|같이\s*보기|관전|응원방).*)$/i.test(roleStr)) return true;
+    const evIds = Array.isArray(b.eventIds) ? b.eventIds : [];
+    const excludeActs = taxSet(rp, "watchpartyExcludeActivityIds");
+    if (evIds.some(id => excludeActs.has(id))) return false;
+    const wpActs = taxSet(rp, "watchpartyActivityIds");
+    if (evIds.some(id => wpActs.has(id))) return true;
+    if (evMap && evIds.some(id => evMap.get(id)?.isWatchparty || evMap.get(id)?.activityType === "watchparty")) return true;
+    const wpCats = taxSet(rp, "watchpartyCategories");
+    const bCats = Array.isArray(b.categories) ? b.categories : [];
+    const primaryCat = bCats.find(c => c && c !== "talk" && c !== "종합 게임") || bCats[0] || "";
+    if (wpCats.size && primaryCat && wpCats.has(primaryCat)) return true;
+    const patterns = Array.isArray(rp?.taxonomy?.watchpartyTitlePatterns) ? rp.taxonomy.watchpartyTitlePatterns : [];
+    if (patterns.length) {
+      const titleStr = `${b.title || ""} ${b.displayTitle || ""}`;
+      for (const pat of patterns) {
+        try { if (pat && new RegExp(pat, "i").test(titleStr)) return true; } catch {}
+      }
+    }
+    return false;
+  }
+  function rawReplayKeyWeight(b, uncalibrated = false) {
+    if (!b) return 0;
+    const hasUnified = Boolean(b?.hasUnifiedSignal && Number.isFinite(b?.unifiedRecommendationScore));
+    if (hasUnified && !uncalibrated) {
+      return Math.min(99, Math.max(0, Math.round(b.unifiedRecommendationScore * 10) / 10));
+    }
+    const cb = b._broadcastBounds || null;
+    const pv = broadcastPureViews(b);
+    const rec = hasUnified
+      ? b.unifiedRecommendationScore
+      : (Number.isFinite(b?.unifiedRecommendationScore) && b.unifiedRecommendationScore > 0
+        ? b.unifiedRecommendationScore
+        : (Number.isFinite(b?.recommendationScore)
+          ? b.recommendationScore
+          : (Number.isFinite(b?.responseScore?.value)
+            ? b.responseScore.value
+            : (Number.isFinite(b?.scoreSnapshot?.value) ? b.scoreSnapshot.value : 0))));
+    const peak = Math.max(0, b?.metrics?.peakViewers?.value || 0, b?.metrics?.concurrentPeak?.value || 0);
+
+    let directEditViews = 0, sharedEditViews = 0, maxLinkedEditViews = 0;
+    for (const e of (b?.links?.edits || [])) {
+      if (e.matchStatus === "held") continue;
+      const ev = e?.metrics?.views?.value || 0;
+      if (ev > maxLinkedEditViews) maxLinkedEditViews = ev;
+      if (e.attribution === "single-broadcast-verified") directEditViews = Math.max(directEditViews, ev);
+      else if (e.attribution === "same-day-unattributed") directEditViews = Math.max(directEditViews, ev * 0.72);
+      else sharedEditViews = Math.max(sharedEditViews, ev * 0.5);
+    }
+    const effectiveEditViews = Math.max(directEditViews, (b._arcRank <= 2 || b.isKey) ? sharedEditViews : 0);
+
+    const highEditOverrideCut = cb ? Math.max(cb.editP90 * 1.4, 250000) : 250000;
+    const isSportsOrMatchRelay = resolveWatchpartyFlag(b, null, null);
+    const retentionRatio = peak > 0 ? (pv / peak) : 1;
+    const lowPvRelayCut = cb ? cb.pvQ35 : 8500;
+    const isLowRetentionRelay = isSportsOrMatchRelay && maxLinkedEditViews < highEditOverrideCut && (pv < lowPvRelayCut || retentionRatio < 0.18);
+    if (isLowRetentionRelay) b._isLowRetentionRelay = true;
+
+    const pvLog = cb
+      ? (pv > 0 ? Math.min(100, Math.max(0, ((Math.log10(pv) - cb.pvLogMin) / Math.max(0.45, cb.pvLogMax - cb.pvLogMin)) * 100)) : 0)
+      : (pv > 0 ? Math.min(100, Math.max(0, (Math.log10(pv) - 3.35) * 62)) : 0);
+    const peakSpike = cb
+      ? ((!isLowRetentionRelay && cb.peakP88 > 0 && peak >= cb.peakP88)
+        ? Math.min(96, 78 + ((Math.log10(peak) - cb.peakLogP88) / Math.max(0.25, cb.peakLogMax - cb.peakLogP88)) * 18)
+        : 0)
+      : ((!isLowRetentionRelay && peak >= 14500) ? Math.min(96, 78 + (Math.log10(peak) - 4.16) * 22) : 0);
+    const eraPvCut = cb ? cb.pvQ35 : 8500;
+    const eraVod = (!isLowRetentionRelay && Number.isFinite(b._eraVodPct) && pv >= eraPvCut && b._eraVodPct >= 80)
+      ? Math.max(pvLog, pvLog * 0.48 + b._eraVodPct * 0.52)
+      : pvLog;
+    const vodSignal = Math.max(eraVod, peakSpike);
+
+    const bestCohortPct = Math.max(
+      b?.cohortBreakdown?.peakPercentile || 0,
+      b?.cohortBreakdown?.vodPercentile || 0,
+      b?.cohortBreakdown?.chatPercentile || 0,
+      b?.cohortBreakdown?.platformReplayPercentile || 0,
+      b?.youtubeReaction?.replayPercentile || 0
+    );
+    const peakLog = cb
+      ? ((!isLowRetentionRelay && peak > 0 && cb.peakLogMax > cb.peakLogMin)
+        ? Math.min(100, Math.max(0, ((Math.log10(peak) - cb.peakLogMin) / Math.max(0.45, cb.peakLogMax - cb.peakLogMin)) * 100))
+        : 0)
+      : ((!isLowRetentionRelay && peak > 0) ? Math.min(100, Math.max(0, (Math.log10(peak) - 3.5) * 80)) : 0);
+    let reactionSignal = rec;
+    if (bestCohortPct >= 88 && !isLowRetentionRelay) reactionSignal = Math.max(reactionSignal, rec * 0.48 + bestCohortPct * 0.52);
+    const evIds = Array.isArray(b.eventIds) ? b.eventIds : [];
+    const primaryStoryEntry = Object.entries(taxObj(null, "storyActivityRules")).find(([, r]) => r?.isPrimaryStory) || null;
+    const primaryStoryId = primaryStoryEntry?.[0] || [...taxSet(null, "timelineStoryEventIds")][0] || "";
+    const isWutheringStory = Boolean(primaryStoryId && evIds.includes(primaryStoryId));
+    const wuwaPvCut = cb ? cb.pvMedian : 8800;
+    if (!isLowRetentionRelay && (peak === 0 || isWutheringStory) && Number.isFinite(b._eraVodPct) && pv >= wuwaPvCut && b._eraVodPct >= 82) {
+      reactionSignal = Math.max(reactionSignal, reactionSignal * 0.42 + b._eraVodPct * 0.58);
+    }
+    if (peakLog > reactionSignal) reactionSignal = reactionSignal * 0.62 + peakLog * 0.38;
+    if (peakSpike > reactionSignal) reactionSignal = Math.max(reactionSignal, peakSpike);
+
+    const editBonusMin = cb ? Math.max(40000, cb.editP80) : 180000;
+    const editBonus = effectiveEditViews >= editBonusMin
+      ? Math.min(6.2, Math.max(0, ((Math.log10(effectiveEditViews) - Math.log10(editBonusMin)) / 0.72) * 6.2))
+      : 0;
+
+    const eraPct = b._eraVodPct || 0;
+    const pvHiCut = cb ? cb.pvP75 : 15500;
+    const peakMidCut = cb ? cb.peakP75 : 11000;
+    const isKeyWuwaChapter = isWutheringStory && b.isKey && rec >= 74 && (pv >= pvHiCut || (peak >= peakMidCut && eraPct >= 88));
+    const isPeakEventLead = !isLowRetentionRelay && b._arcRank === 1 && b.isKey && peak >= (cb ? cb.peakP88 : 14500) && pv < pvHiCut;
+    const isLandmarkEditOrigin = !isLowRetentionRelay && rec < 89 && pv >= (cb ? cb.pvMedian : 12500) && eraPct >= 84 && (
+      (b.isKey && maxLinkedEditViews >= (cb ? cb.editP90 : 260000) && eraPct >= 95) ||
+      (maxLinkedEditViews >= (cb ? cb.editP90 * 1.4 : 400000) && pv >= pvHiCut) ||
+      (b._arcRank <= 2 && maxLinkedEditViews >= editBonusMin && eraPct >= 96)
+    );
+
+    const hasCuratedRole = Boolean(
+      b.curationSource === "hybrid" || b.curationSource === "manager" || b.curationSource === "llm_blind"
+      || (Number(b?.scoreSnapshot?.tier1MomentScore) >= 40)
+      || (typeof b.role === "string" && b.role.trim() && b.role !== "일반 방송")
+    );
+    const engagementGate = !isLowRetentionRelay && (pv >= (cb ? cb.pvMedian : 9000) || peak >= peakMidCut || reactionSignal >= 80 || directEditViews >= (cb ? cb.editP90 : 260000));
+    let milestoneBonus = 0;
+    if (engagementGate) {
+      if (isPeakEventLead || isKeyWuwaChapter) milestoneBonus = 13.5;
+      else if (isLandmarkEditOrigin) milestoneBonus = (b.isKey && pv >= pvHiCut) ? 13.5 : 8.5;
+      else if (b._arcRank === 1) milestoneBonus = 5.2;
+      else if (b._arcRank === 2 || (b.isKey && hasCuratedRole)) milestoneBonus = 3.6;
+      else if (b.isKey) milestoneBonus = 1.2;
+    }
+
+    const isRoutineWatchparty = !evIds.length && directEditViews < highEditOverrideCut && isSportsOrMatchRelay;
+    const watchPenalty = isLowRetentionRelay ? 22.0 : (isRoutineWatchparty ? 6.8 : 0);
+
+    const score = vodSignal * 0.55 + reactionSignal * 0.45 + editBonus + milestoneBonus - watchPenalty;
+    if (uncalibrated) return Math.max(0, Math.round(score * 100) / 100);
+    return Math.min(99, Math.max(0, Math.round(score * 10) / 10));
+  }
+  function replayKeyWeight(b) {
+    if (!b) return 0;
+    if (Number.isFinite(b._calibratedReplayWeight)) return b._calibratedReplayWeight;
+    return rawReplayKeyWeight(b);
+  }
+  function replayHitTier(b, minReplayWeight = null) {
+    if (!b) return "";
+    const defaultHit = (minReplayWeight === null || minReplayWeight === undefined) && Number.isFinite(b?._hitAnchor)
+      ? b._hitAnchor
+      : DEFAULT_REPLAY_SCORE_CUTOFF;
+    const w = (minReplayWeight === null || minReplayWeight === undefined)
+      ? defaultHit
+      : normalizeScoreCutoff(minReplayWeight, defaultHit);
+    const score = replayKeyWeight(b);
+    const baseMega = Number.isFinite(b?._megaAnchor) ? b._megaAnchor : 94.0;
+    const delta = w - DEFAULT_REPLAY_SCORE_CUTOFF;
+    const megaCut = (minReplayWeight === null || minReplayWeight === undefined) && Number.isFinite(b?._megaAnchor)
+      ? b._megaAnchor
+      : Math.max(w + 4.5, baseMega + delta * 0.35);
+    if (score >= megaCut) return "mega";
+    if (score >= w) return "hit";
+    return "";
+  }
+  function isSurfacedKeyBroadcast(b, minWeight = null) {
+    if (!b) return false;
+    const w = minWeight === null || minWeight === undefined ? DEFAULT_REPLAY_SCORE_CUTOFF : normalizeScoreCutoff(minWeight, DEFAULT_REPLAY_SCORE_CUTOFF);
+    if (w <= 0) return true;
+    if (b.mode === "fixture" || b.isFixture === true) return Boolean(b.isKey);
+    const activeCid = activePack(null, b).streamer?.channelId || "";
+    if (activeCid && b.channelId !== activeCid) return Boolean(b.isKey);
+    const chzzkPlayable = b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted";
+    const hasReplay = (b.links?.youtubeReplays || []).some(r => r.matchStatus !== "held");
+    const playable = chzzkPlayable || hasReplay;
+    if (!b.metrics && !Number.isFinite(b.recommendationScore) && !Number.isFinite(b.unifiedRecommendationScore)) {
+      return w <= DEFAULT_REPLAY_SCORE_CUTOFF ? Boolean(b.isKey && playable) : false;
+    }
+    if (!playable) return false;
+    return replayKeyWeight(b) >= w;
+  }
+  function clearFilters(data,input) {
+    const state=input.monthScope?selectMonth(data,input,""):{...input};
+    return {...state,event:"",category:"",monthScope:"",sceneOnly:false,allRecords:false,search:"",videoKind:"",playableOnly:false,replayWeight:DEFAULT_REPLAY_KEY_WEIGHT,youtubeWeight:DEFAULT_EDIT_KEY_WEIGHT};
+  }
+  function isLinklessRecordOnly(b) {
+    if (!b || !String(b.id || "").startsWith("record:")) return false;
+    if (b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted") return false;
+    if ((b.links?.youtubeReplays || []).some(r => r.matchStatus !== "held" && r.playbackStatus !== "restricted")) return false;
+    if ((b.links?.edits || []).some(e => e.matchStatus !== "held" && !isUnplayableDeadVideo(e))) return false;
+    if (b.links?.loki?.matchStatus === "verified") return false;
+    return true;
+  }
+  function includeAllMatching(state) {
+    return Boolean(state.allRecords || state.category || state.event || (state.search || "").trim() || (state.videoKind && state.videoKind !== "youtube_edit" && state.videoKind !== "youtube_short"));
+  }
+  function windowFor(model,state) {
+    const viewport=clampViewport(model.domain,state.viewStart,state.viewEnd,state.customMinSpan || null),period=periodForViewport(model.domain,viewport);
+    const rawCandidates=model.catalog.filter(b=>b.time+D.DAY/2>=viewport.start&&b.time+D.DAY/2<viewport.endExclusive);
+    const candidates=state?.allRecords
+      ? rawCandidates
+      : rawCandidates.filter(b=>!isLinklessRecordOnly(b)||(state?.selected&&b.id===state.selected));
+    const rw=effectiveReplayCutoff(state, viewport.days);
+    const showAll=useAllReplaysInScope(state);
+    return {domain:model.domain,viewport,period,catalog:model.catalog,candidates,keys:candidates.filter(b=>showAll||isSurfacedKeyBroadcast(b,rw)),
+      events:model.events.filter(e=>e.ranges.some(r=>r.end>=period.start&&r.start<=period.end))};
+  }
+  function visible(candidates,state,data,eventMap) {
+    const q=(state.search||"").trim().toLocaleLowerCase("ko-KR"),featured=data.featuredIds||[];
+    const order=b=>featured.includes(b.id)?featured.indexOf(b.id):1000;
+    const viewMax = b => {
+      const candidates = [
+        b.metrics?.vodViews?.value,
+        b.metrics?.chzzkVodViews?.value,
+        b.metrics?.editViews?.value,
+        ...(b.links?.youtubeReplays || []).map(r => r.metrics?.views?.value),
+        ...(b.links?.edits || []).map(e => e.metrics?.views?.value)
+      ].filter(v => Number.isFinite(v) && v >= 0);
+      return candidates.length ? Math.max(...candidates) : -1;
+    };
+    const scoreOf=b=>(Number.isFinite(b._calibratedReplayWeight)?b._calibratedReplayWeight:(b.hasUnifiedSignal&&Number.isFinite(b.unifiedRecommendationScore)?b.unifiedRecommendationScore:Number.isFinite(b.recommendationScore)?b.recommendationScore:Number.isFinite(b.responseScore?.value)?b.responseScore.value:Number.isFinite(b.scoreSnapshot?.value)?b.scoreSnapshot.value:-1));
+    const recommended=(a,b)=>Number(isSurfacedKeyBroadcast(b))-Number(isSurfacedKeyBroadcast(a))||order(a)-order(b)||scoreOf(b)-scoreOf(a)||b.time-a.time||a.id.localeCompare(b.id);
+    return candidates.filter(b=>hasCategory(b,state.category)&&(!state.event||b.eventIds.includes(state.event))&&(!state.monthScope||D.iso(b.time).slice(0,7)===state.monthScope)&&(!state.sceneOnly||scenes(b).length)
+      &&broadcastHasVideoKind(b,state.videoKind)&&(!state.playableOnly||broadcastIsPlayable(b))
+      &&(!q||searchableText(b,eventMap).includes(q)))
+      .sort(state.sort==="date"?(a,b)=>a.time-b.time||a.id.localeCompare(b.id):state.sort==="views"?(a,b)=>(broadcastPureViews(b)-broadcastPureViews(a))||(viewMax(b)-viewMax(a))||(b.time-a.time)||a.id.localeCompare(b.id):(a,b)=>(state.sort==="score"?(b.responseScore?.value??-1)-(a.responseScore?.value??-1):state.sort==="signal"?(b.discoveryScore?.value??-1)-(a.discoveryScore?.value??-1):0)||recommended(a,b));
+  }
+  function mapContext(win,state,data,eventMap,options={}) {
+    // When filters are active, focus the period map on the matching records while retaining win.keys as period context.
+    const active=hasContentScope(state);
+    const useAll=useAllReplaysInScope(state);
+    const source=useAll?win.candidates:win.keys;
+    const matchingRecords=active?visible(source,state,data,eventMap):win.keys;
+    return {records:matchingRecords,backgroundRecords:win.keys,active,matchingIds:matchingRecords.map(b=>b.id)};
+  }
+  function selectInContext(data,model,input,id,sceneId="",videoId="") {
+    const b=model.broadcastMap.get(id)||model.catalog.find(b=>b.id===id);if(!b)return null;
+    const category=hasCategory(b,input.category)?input.category:"";
+    const event=input.event&&b.eventIds.includes(input.event)?input.event:"";
+    const search=input.search&&visible([b],{search:input.search},data,model.eventMap).length?input.search:"";
+    const state={...input,category,event,search,selected:id,explicitSelected:true,focusedVideo:videoId||"",scene:sceneId,allRecords:Boolean(input.allRecords)};
+    if(state.sceneOnly&&!scenes(b).length)state.sceneOnly=false;
+    if(state.monthScope&&D.iso(b.time).slice(0,7)!==state.monthScope){state.monthScope="";delete state.monthReturnStart;delete state.monthReturnEnd;}
+    // Do not restore an earlier month viewport when choosing a visible context mark.
+    return state;
+  }
+  function resolveSelection(candidates,data,selected,sceneId) {
+    const b=candidates.find(b=>b.id===selected)||(!selected?null:candidates.find(b=>b.id===data.defaultBroadcastId))||candidates.find(b=>b.id===data.defaultBroadcastId)||[...candidates].sort((a,b)=>b.time-a.time)[0];
+    if(!b)return {selected:"",scene:""};const available=scenes(b);
+    return {selected:b.id,scene:available.find(s=>s.id===sceneId)?.id||available.find(s=>s.id===b.defaultSceneId)?.id||available[0]?.id||""};
+  }
+  function derive(data,model,input) {
+    const state=withViewport(input,viewportFor(data,input),true);
+    state.category=resolveCategory(model.categories,state.category);
+    const win=windowFor(model,state);
+    if(state.sort==="score"&&!model.scoreAudit.results.size)state.sort="recommended";
+    if(state.sort==="signal"&&!model.discovery.results.size)state.sort="recommended";
+    if(state.event&&!model.eventMap.has(state.event))state.event="";
+    const rw = effectiveReplayCutoff(state, win?.viewport?.days);
+    const showAll = useAllReplaysInScope(state);
+    const hasFilter = Boolean(state.event || state.category || state.monthScope || state.sceneOnly || state.videoKind || state.playableOnly || (state.search || "").trim());
+    const rows=visible(win.keys,state,data,model.eventMap),eligible=visible(win.catalog.filter(b=>showAll||isSurfacedKeyBroadcast(b,rw)),state,data,model.eventMap);
+    if(state.explicitSelected&&state.selected&&!rows.some(b=>b.id===state.selected)){
+      const rawSel=model.broadcastMap.get(state.selected);
+      const explicitTarget=eligible.find(b=>b.id===state.selected)
+        ||(rawSel&&visible([rawSel],state,data,model.eventMap).length?rawSel:(!hasFilter?rawSel:null));
+      if(explicitTarget)rows.unshift(explicitTarget);
+    }
+    const resolved=resolveSelection(rows,data,state.selected,state.scene);
+    Object.assign(state,resolved);
+    const selected=model.broadcastMap.get(state.selected),center=selected&&selected.time+D.DAY/2;
+    return {state,win,rows,selectedOutsideViewport:!!selected&&(center<win.viewport.start||center>=win.viewport.endExclusive)};
+  }
+  function adjacent(rows,selected,delta){const i=rows.findIndex(b=>b.id===selected);return i>=0?rows[i+delta]?.id||null:null;}
+  function listSummary(rows,viewport){
+    const visible=rows.filter(b=>b.time+D.DAY/2>=viewport.start&&b.time+D.DAY/2<viewport.endExclusive).length,pinned=rows.length-visible;
+    return {visible,pinned,total:rows.length,label:pinned?`범위 내 ${visible}편 · 선택 유지 ${pinned}편`:`${visible}편`};
+  }
+  function dateRangeLabel(first,last=first){
+    const acrossYear=new Date(first).getUTCFullYear()!==new Date(last).getUTCFullYear();
+    const label=time=>{const d=new Date(time);return (acrossYear?String(d.getUTCFullYear()).slice(-2)+".":"")+(d.getUTCMonth()+1)+"."+d.getUTCDate();};
+    return label(first)+(last!==first?"–"+label(last):"");
+  }
+  const ROLE_LABELS = {
+    actual_participation: "실제 참여",
+    practice: "연습",
+    spectating: "관전",
+    prep: "준비",
+    recap: "후기",
+    mention: "언급"
+  };
+  function activityScope(event, ranges = event.ranges || D.eventRanges(event)) {
+    const scope=typeof event.periodScope==="string"&&event.periodScope.trim()?event.periodScope.trim():"확인 범위";
+    const dates=[...new Set((event.personalConfirmedDates||[]).filter(date=>Number.isFinite(D.day(date))))].sort();
+    const operating=["server-operation","server-participation","official-operation"].includes(event.periodScopeCode)&&!!event.periodScope;
+    const participations = Array.isArray(event.participations) ? event.participations : [];
+    const actualParticipations = participations.filter(p => p.isActualParticipation);
+    const secondaryParticipations = participations.filter(p => !p.isActualParticipation);
+    const roleGroups = new Map();
+    for (const p of participations) {
+      const rLabel = ROLE_LABELS[p.participationRole] || p.participationRole || "참여";
+      if (!roleGroups.has(rLabel)) roleGroups.set(rLabel, new Set());
+      if (Number.isFinite(D.day(p.localDate))) roleGroups.get(rLabel).add(p.localDate);
+    }
+    const roleDetails = [...roleGroups.entries()].map(([roleLabel, dateSet]) => {
+      const sortedDates = [...dateSet].sort();
+      return { roleLabel, dates: sortedDates, count: sortedDates.length, label: `${roleLabel} ${sortedDates.length}회 (${sortedDates.map(d => dateRangeLabel(D.day(d))).join("·")})` };
+    });
+    const roleSummary = participations.length
+      ? [
+          actualParticipations.length ? `실제 참여 ${actualParticipations.length}회` : "",
+          secondaryParticipations.length
+            ? [...new Set(secondaryParticipations.map(p => ROLE_LABELS[p.participationRole] || p.participationRole))].join("·") + ` ${secondaryParticipations.length}회`
+            : ""
+        ].filter(Boolean).join(" · ")
+      : "";
+    return {scope,badge:"",
+      rangeLabel:scope+" · "+ranges.map(r=>dateRangeLabel(r.start,r.end)).join(" · "),personalDates:dates,
+      personalLabel:dates.length?(operating?"개인 참여 확인 · ":"개인 확인 날짜 · ")+dates.map(date=>dateRangeLabel(D.day(date))).join(" · "):"",
+      roleSummary,
+      roleDetails,
+      participations: participations.map(p => ({ ...p, roleLabel: ROLE_LABELS[p.participationRole] || p.participationRole }))
+    };
+  }
+  function representativeScene(b, requestedId = "") {
+    const available=scenes(b);
+    if(!available.length)return null;
+    if(b.isKey&&b.selectionReview?.status==="approved"){
+      const ids=new Set(b.selectionReview.sceneIds||[]),approved=available.filter(s=>ids.has(s.id));
+      if(approved.length)return approved.find(s=>s.id===requestedId)||approved.find(s=>s.id===b.defaultSceneId)||approved[0];
+    }
+    return available.find(s=>s.id===requestedId)||available.find(s=>s.id===b.defaultSceneId)||available[0]||null;
+  }
+  function sceneLabel(scene, copy = {}) {
+    return copy.scenes?.[scene.id]?.mapTitle || scene.shortTitle || scene.title || "장면";
+  }
+  function cohortReferenceMedians(model = null, records = null) {
+    const editMed = Math.max(
+      1000,
+      Number(model?.editCohortBounds?.medianViews || lastEditCohortBounds?.medianViews) || 25000
+    );
+    let empPvMed = Number(model?.broadcastCohortBounds?.pvMedian || records?.[0]?._broadcastBounds?.pvMedian);
+    if (!(empPvMed > 0) && Array.isArray(records) && records.length) {
+      const vals = records.map(b => broadcastPureViews(b)).filter(v => v > 0).sort((a, b) => a - b);
+      if (vals.length) empPvMed = vals[Math.floor((vals.length - 1) / 2)];
+    }
+    const pvMed = Math.max(300, empPvMed || 4000);
+    const vodToEditScale = Math.max(1.5, Math.min(20, editMed / Math.max(1, pvMed)));
+    return { editMed, pvMed, vodToEditScale };
+  }
+  const rankActivitiesCache = new WeakMap();
+  const rankCategoriesCache = new WeakMap();
+  function rankActivitiesByPopularity(events, model, allEdits = [], opts = {}) {
+    const cacheable = Boolean(model && typeof model === "object");
+    let modelMap = cacheable ? rankActivitiesCache.get(model) : null;
+    const pool = opts.broadcastPool || model?.catalog || [];
+    const evList = events || [];
+    const edList = allEdits || [];
+    const cacheKey = cacheable
+      ? `${evList.length}:${evList[0]?.id || ""}:${pool.length}:${pool[0]?.id || ""}:${edList.length}:${edList[0]?.videoId || edList[0]?.id || ""}:${opts.startDate || ""}:${opts.endDate || ""}:${opts.onlyEdits ? 1 : 0}:${opts.onlyReplays ? 1 : 0}`
+      : "";
+    if (modelMap && modelMap.has(cacheKey)) return modelMap.get(cacheKey);
+    const { editMed, pvMed, vodToEditScale } = cohortReferenceMedians(model, pool);
+    const ranked = evList.map(ev => {
+      const bs = pool.filter(b => (b.eventIds || []).includes(ev.id));
+      const domainStartDate = model?.domain?.startDate || (Number.isFinite(model?.domain?.start) ? D.iso(model.domain.start) : "");
+      const es = edList.filter(e =>
+        editMatchesScope(e, model, { event: ev.id, category: "", search: "", monthScope: "", videoKind: "", playableOnly: false }) &&
+        (!opts.startDate || editInPeriod(e, opts.startDate, opts.endDate, ev, domainStartDate))
+      );
+      const bCount = opts.onlyEdits ? 0 : bs.length;
+      const eCount = opts.onlyReplays ? 0 : es.length;
+      const totalCount = bCount + eCount;
+      const vodViews = bs.reduce((s, b) => s + broadcastPureViews(b), 0);
+      const ytViews = es.reduce((s, e) => s + (Number.isFinite(e.metrics?.views?.matureValue) ? e.metrics.views.matureValue : (Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0)), 0);
+      const keyCount = bs.filter(b => isSurfacedKeyBroadcast(b)).length;
+      const isMinor = (bs.length + es.length <= 1 && ytViews < editMed * 0.85) || (keyCount === 0 && es.length === 0 && vodViews < pvMed * 3.5);
+      const popScore = ytViews + vodViews * vodToEditScale + bs.length * (pvMed * 2.4) + es.length * (editMed * 0.35) + keyCount * (pvMed * 2.2);
+      return { ev, bCount, eCount, totalCount, vodViews, ytViews, keyCount, isMinor, popScore };
+    }).sort((a, b) =>
+      (Number(a.isMinor) - Number(b.isMinor)) ||
+      (b.popScore - a.popScore) ||
+      (b.totalCount - a.totalCount) ||
+      String(a.ev.id).localeCompare(String(b.ev.id))
+    );
+    if (cacheable) {
+      if (!modelMap) { modelMap = new Map(); rankActivitiesCache.set(model, modelMap); }
+      if (modelMap.size >= 16) modelMap.clear();
+      modelMap.set(cacheKey, ranked);
+    }
+    return ranked;
+  }
+  function rankCategoriesByPopularity(categories, model, allEdits = [], facets = null) {
+    const cacheable = Boolean(model && typeof model === "object");
+    let modelMap = cacheable ? rankCategoriesCache.get(model) : null;
+    const pool = model?.catalog || [];
+    const catList = categories || [];
+    const edList = allEdits || [];
+    const facetsSig = facets
+      ? [...facets.entries()].map(([k, v]) => `${k}:${v?.annualCount ?? ""}`).join("|")
+      : "nf";
+    const cacheKey = cacheable
+      ? `${catList.length}:${catList[0] || ""}:${pool.length}:${edList.length}:${edList[0]?.videoId || edList[0]?.id || ""}:${facetsSig}`
+      : "";
+    if (modelMap && modelMap.has(cacheKey)) return modelMap.get(cacheKey);
+    const { editMed, pvMed, vodToEditScale } = cohortReferenceMedians(model, pool);
+    const minorCatSet = nonGameOrWatchCats(model?.channelPack || null);
+    const ranked = catList.map(cat => {
+      const bs = pool.filter(b => hasCategory(b, cat));
+      const distinctDates = new Set(bs.map(b => b.broadcastDate || D.iso(b.time)).filter(Boolean)).size;
+      const playableCount = bs.filter(b =>
+        (b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted") ||
+        (b.links?.youtubeReplays || []).some(r => r.matchStatus !== "held")
+      ).length;
+      const es = edList.filter(e => editMatchesCategory(e, model, cat));
+      const vodViews = bs.reduce((s, b) => s + broadcastPureViews(b), 0);
+      const ytViews = es.reduce((s, e) => s + (Number.isFinite(e.metrics?.views?.matureValue) ? e.metrics.views.matureValue : (Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0)), 0);
+      const keyCount = bs.filter(b => isSurfacedKeyBroadcast(b)).length;
+      const annualCount = facets?.get(cat)?.annualCount ?? (bs.length + es.length);
+      const isMinor = minorCatSet.has(cat)
+        || distinctDates < 2
+        || (distinctDates < 3 && keyCount === 0 && es.length === 0)
+        || (playableCount + es.length < 3 && ytViews < editMed * 2.0 && vodViews < pvMed * 4.5);
+      const popScore = ytViews + vodViews * (vodToEditScale * 0.8) + playableCount * (pvMed * 2.2) + es.length * (editMed * 0.40) + keyCount * (pvMed * 2.0);
+      return { cat, distinctDates, playableCount, eCount: es.length, vodViews, ytViews, keyCount, annualCount, isMinor, popScore };
+    }).sort((a, b) =>
+      (Number(a.isMinor) - Number(b.isMinor)) ||
+      (b.popScore - a.popScore) ||
+      (b.annualCount - a.annualCount) ||
+      String(a.cat).localeCompare(String(b.cat))
+    );
+    if (cacheable) {
+      if (!modelMap) { modelMap = new Map(); rankCategoriesCache.set(model, modelMap); }
+      if (modelMap.size >= 16) modelMap.clear();
+      modelMap.set(cacheKey, ranked);
+    }
+    return ranked;
+  }
+  function resolveEditDisplayMap(edits, model, opts = {}) {
+    const out = new Map();
+    const records = [];
+    const spanGroups = new Map();
+    const takenByGroup = new Map();
+    const endExcl = opts.period ? (opts.period.endExclusive ?? (opts.period.end + D.DAY)) : Infinity;
+
+    for (const e of edits || []) {
+      const key = e.videoId || e.id || e.url;
+      if (!key) continue;
+      const ivB = (e.verifiedIntervals || []).find(iv => iv.broadcastId && model.broadcastMap?.has(iv.broadcastId))?.broadcastId || null;
+      const distinctByDate = [];
+      const seenDates = new Set();
+      const nonSharedRbs = (e.relatedBroadcasts || [])
+        .filter(rb => rb.relationScope !== "same_day_shared" && rb.broadcastId && model.broadcastMap?.has(rb.broadcastId))
+        .map(rb => model.broadcastMap.get(rb.broadcastId))
+        .filter(Boolean)
+        .sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
+      for (const b of nonSharedRbs) {
+        const dStr = b.broadcastDate || D.iso(b.time);
+        if (!dStr || seenDates.has(dStr)) continue;
+        seenDates.add(dStr);
+        distinctByDate.push(b);
+      }
+      const fallbackRb = (e.relatedBroadcasts || []).find(rb => rb.broadcastId && model.broadcastMap?.has(rb.broadcastId))?.broadcastId || null;
+      const primaryId = ivB || distinctByDate[0]?.id || fallbackRb || null;
+      const primaryBroadcast = primaryId && model.broadcastMap ? model.broadcastMap.get(primaryId) : null;
+      const bDates = editBroadcastDates(e);
+      let dateStr = primaryBroadcast?.broadcastDate || bDates[0] || e.publishedDate || "";
+      let time = primaryBroadcast ? primaryBroadcast.time : D.day(dateStr);
+
+      if (!ivB && distinctByDate.length >= 2) {
+        const groupKey = (e.topicActivityIds?.[0] ? `act:${e.topicActivityIds[0]}` : "") || `span:${distinctByDate[0].broadcastDate}..${distinctByDate.at(-1).broadcastDate}`;
+        if (!spanGroups.has(groupKey)) spanGroups.set(groupKey, []);
+        const rec = { key, e, primaryBroadcast, dateStr, time, spanBroadcasts: distinctByDate, isSpanDistributed: false, spanStartDate: distinctByDate[0].broadcastDate, spanEndDate: distinctByDate.at(-1).broadcastDate, isActivityUploadAnchor: false };
+        spanGroups.get(groupKey).push(rec);
+        records.push(rec);
+        continue;
+      }
+      if (e.topicActivityIds?.[0] && dateStr) {
+        const gk = `act:${e.topicActivityIds[0]}`;
+        if (!takenByGroup.has(gk)) takenByGroup.set(gk, new Set());
+        takenByGroup.get(gk).add(dateStr);
+      }
+      records.push({ key, e, primaryBroadcast, dateStr, time, spanBroadcasts: distinctByDate, isSpanDistributed: false, spanStartDate: "", spanEndDate: "", isActivityUploadAnchor: false });
+    }
+
+    for (const [groupKey, list] of spanGroups.entries()) {
+      list.sort((a, b) => String(a.e.publishedDate || "").localeCompare(String(b.e.publishedDate || "")) || String(a.e.videoId || "").localeCompare(String(b.e.videoId || "")));
+      const taken = takenByGroup.get(groupKey) || new Set();
+      const K = list.length;
+      for (let k = 0; k < K; k++) {
+        const rec = list[k];
+        const rbs = rec.spanBroadcasts;
+        const M = rbs.length;
+        const ideal = K === 1 ? Math.floor((M - 1) / 2) : Math.round((k * (M - 1)) / (K - 1));
+        let chosenIdx = ideal;
+        let bestDist = Infinity;
+        for (let j = 0; j < M; j++) {
+          const dStr = rbs[j].broadcastDate || D.iso(rbs[j].time);
+          if (taken.has(dStr)) continue;
+          const dist = Math.abs(j - ideal);
+          if (dist < bestDist) { bestDist = dist; chosenIdx = j; }
+        }
+        const chosen = rbs[chosenIdx];
+        rec.primaryBroadcast = chosen;
+        rec.dateStr = chosen.broadcastDate || D.iso(chosen.time);
+        rec.time = chosen.time;
+        rec.isSpanDistributed = true;
+        taken.add(rec.dateStr);
+      }
+    }
+
+    if (opts.activeEvent && opts.period && Number.isFinite(opts.period.start)) {
+      const evId = opts.activeEvent.id;
+      const evBroadcasts = (model.catalog || [])
+        .filter(b => (b.eventIds || []).includes(evId) && b.time + D.DAY / 2 >= opts.period.start && b.time + D.DAY / 2 < endExcl)
+        .sort((a, b) => a.time - b.time);
+      const takenDates = new Set(records.map(r => r.dateStr).filter(Boolean));
+      for (const rec of records) {
+        if (rec.primaryBroadcast || editBroadcastDates(rec.e).length) continue;
+        if (!(rec.e.topicActivityIds || []).includes(evId)) continue;
+        const pubTime = D.day(rec.e.publishedDate || "");
+        if (Number.isFinite(pubTime) && pubTime + D.DAY / 2 >= opts.period.start && pubTime + D.DAY / 2 < endExcl) continue;
+        const anchorB = evBroadcasts.find(b => !takenDates.has(b.broadcastDate || D.iso(b.time))) || evBroadcasts[Math.floor(evBroadcasts.length / 2)] || null;
+        if (anchorB) {
+          rec.dateStr = anchorB.broadcastDate || D.iso(anchorB.time);
+          rec.time = anchorB.time;
+          rec.isActivityUploadAnchor = true;
+          takenDates.add(rec.dateStr);
+        } else {
+          const ov = (opts.activeEvent.ranges || []).find(r => r.end >= opts.period.start && r.start < endExcl);
+          if (ov) {
+            const mid = D.day(D.iso(Math.round((Math.max(ov.start, opts.period.start) + Math.min(ov.end, endExcl - D.DAY)) / 2)));
+            if (Number.isFinite(mid)) {
+              rec.dateStr = D.iso(mid);
+              rec.time = mid;
+              rec.isActivityUploadAnchor = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (opts.period && Number.isFinite(opts.period.start)) {
+      const domainStart = model?.domain?.start;
+      for (const rec of records) {
+        if (rec.isUploadAnchoredInWindow || rec.isSpanDistributed || rec.isActivityUploadAnchor) continue;
+        if (Number.isFinite(rec.time) && rec.time + D.DAY / 2 >= opts.period.start && rec.time + D.DAY / 2 < endExcl) continue;
+        const isPreCatalogEdit = Number.isFinite(domainStart) && Number.isFinite(rec.time) && rec.time < domainStart;
+        if (opts.activeEvent && !isPreCatalogEdit) continue;
+        const pubTime = D.day(rec.e.publishedDate || "");
+        if (Number.isFinite(pubTime) && pubTime + D.DAY / 2 >= opts.period.start && pubTime + D.DAY / 2 < endExcl) {
+          rec.originalBroadcastDate = rec.dateStr || "";
+          rec.dateStr = rec.e.publishedDate;
+          rec.time = pubTime;
+          rec.isUploadAnchoredInWindow = true;
+        }
+      }
+    }
+
+    const byDate = new Map();
+    for (const rec of records) {
+      if (!rec.dateStr) continue;
+      if (!byDate.has(rec.dateStr)) byDate.set(rec.dateStr, []);
+      byDate.get(rec.dateStr).push(rec);
+    }
+    for (const [dStr, group] of byDate.entries()) {
+      const baseDay = D.day(dStr);
+      if (group.length === 1) {
+        group[0].plotTime = Number.isFinite(baseDay) ? baseDay : group[0].time;
+        continue;
+      }
+      group.sort((a, b) =>
+        String(a.e.publishedDate || "").localeCompare(String(b.e.publishedDate || "")) ||
+        ((Number(b.e.metrics?.views?.value) || 0) - (Number(a.e.metrics?.views?.value) || 0)) ||
+        String(a.e.videoId || "").localeCompare(String(b.e.videoId || ""))
+      );
+      const G = group.length;
+      for (let i = 0; i < G; i++) {
+        const offset = (((i + 1) / (G + 1)) - 0.5) * 0.72 * D.DAY;
+        group[i].plotTime = Number.isFinite(baseDay) ? baseDay + offset : group[i].time;
+      }
+    }
+    for (const rec of records) out.set(rec.key, rec);
+    return out;
+  }
+  function binMarkersByTime(datedItems, period, width, opts = {}) {
+    const safeWidth = Math.max(1, width), cellWidth = safeWidth / Math.ceil(safeWidth / 32), days = new Map();
+    for (const entry of datedItems) {
+      const xTime = Number.isFinite(entry.plotTime) ? entry.plotTime : entry.time;
+      const x = position(xTime, period, true) * safeWidth / 100;
+      if (x < 0 || x >= safeWidth) continue;
+      const date = D.iso(entry.time);
+      const dayKey = opts.splitSubDay && entry.markerKey ? entry.markerKey : date;
+      if (!days.has(dayKey)) days.set(dayKey, { date, time: entry.time, x, items: [] });
+      days.get(dayKey).items.push(entry.item);
+    }
+    const bins = new Map();
+    for (const marker of [...days.values()].sort((a, b) => a.time - b.time || a.x - b.x)) {
+      const index = Math.floor(marker.x / cellWidth);
+      if (!bins.has(index)) bins.set(index, []);
+      bins.get(index).push(marker);
+    }
+    return [...bins].map(([index, markers]) => {
+      const left = index * cellWidth, right = Math.min(safeWidth, left + cellWidth), first = markers[0], last = markers.at(-1);
+      return { markers, left, width: right - left, items: markers.flatMap(m => m.items), start: first.time, end: last.time, x: (first.x + last.x) / 2, maxSpan: cellWidth };
+    });
+  }
+  function keyDateMarkers(records, period, width, coreOnly = true) {
+    // A fixed, local screen cell limits each group. Nearby pairs cannot chain across the map.
+    const items = [];
+    for (const b of records) {
+      if (coreOnly && !isSurfacedKeyBroadcast(b)) continue;
+      items.push({ time: b.time, item: b });
+    }
+    return binMarkersByTime(items, period, width);
+  }
+  function mergeCollidingBubbles(bubbles, makeBubble, gap = 7) {
+    const list = [...bubbles];
+    for (;;) {
+      let pair = -1, distance = Infinity;
+      for (let i = 0; i < list.length - 1; i++) {
+        if (list[i].end + gap > list[i + 1].left) {
+          const d = list[i + 1].x - list[i].x;
+          if (d < distance) { distance = d; pair = i; }
+        }
+      }
+      if (pair < 0) break;
+      list.splice(pair, 2, makeBubble([...list[pair].members, ...list[pair + 1].members]));
+    }
+    return list;
+  }
+  const YT_EDIT_SINGLE_SCOPES = new Set(["exact_start", "verified_source_vod", "inferred_episode", "vodmatch_interval", "single_day_broadcast", "record_link"]);
+  const REPLAY_SHARED_SCOPES = new Set(["same_day_shared", "combined_day_broadcast", "date_only"]);
+  function preferredBroadcastMedia(b, imageContext = {}) {
+    if (!b) return null;
+    const allowEditThumb = imageContext?.allowEditThumb === true;
+    const activeCategory = String(imageContext?.activeCategory || "").trim();
+    const allowedYtUrl = v => {
+      const u = youtubeThumbUrl(v);
+      return u && isAllowedPublicImageUrl(u) && !imageContext?.failedImageUrls?.has(u) ? u : null;
+    };
+    const isPrimarySingleDayCombinedReplay = r =>
+      r.relationScope === "combined_day_broadcast"
+      && (!Array.isArray(r.broadcastDates) || r.broadcastDates.length <= 1)
+      && !/【[^】]*\d{1,2}\.\d{1,2}(?:\s*\(\d+\))?\s*\+\s*\d{1,2}\b/.test(r.title || "")
+      && Number.isFinite(b.durationSeconds) && Number.isFinite(r.durationSeconds) && r.durationSeconds > 0
+      && b.durationSeconds >= r.durationSeconds * 0.5;
+    const replays = (b.links?.youtubeReplays || [])
+      .filter(r => r && r.matchStatus !== "held" && r.playbackStatus !== "restricted"
+        && r.relationScope
+        && ((!REPLAY_SHARED_SCOPES.has(r.relationScope) && r.attribution !== "same-day-unattributed")
+          || isPrimarySingleDayCombinedReplay(r)))
+      .sort((a, c) => (Number(Boolean(c.exactClockVerified)) - Number(Boolean(a.exactClockVerified)))
+        || ((c.metrics?.views?.value || 0) - (a.metrics?.views?.value || 0)));
+    for (const r of replays) {
+      const u = allowedYtUrl(r);
+      if (u) return { thumbUrl: u, thumbSource: "youtube", sourceKind: "youtube_full_replay", video: r };
+    }
+    if (!allowEditThumb) return null;
+    const isMultiGame = (b.categories || []).filter(c => c !== "talk").length > 1;
+    const editMatchesActiveCat = e => activeCategory && editMatchesCategory(e, { broadcastMap: new Map() }, activeCategory);
+    const edits = (b.links?.edits || [])
+      .filter(e => e && e.matchStatus !== "held" && e.playbackStatus !== "restricted"
+        && !isUnplayableDeadVideo(e) && !/하이라이트|핫클립/.test(e.title || "")
+        && e.relationScope && YT_EDIT_SINGLE_SCOPES.has(e.relationScope)
+        && e.attribution !== "multi-broadcast-shared")
+      .sort((a, c) => ((activeCategory && isMultiGame) ? (Number(editMatchesActiveCat(c)) - Number(editMatchesActiveCat(a))) : 0)
+        || ((c.metrics?.views?.value || 0) - (a.metrics?.views?.value || 0)));
+    for (const e of edits) {
+      const u = allowedYtUrl(e);
+      if (u) return { thumbUrl: u, thumbSource: "youtube", sourceKind: "youtube_edit", video: e };
+    }
+    return null;
+  }
+  function broadcastLandmarkMedia(b, scene, imageContext = {}) {
+    if (!(scene && imageContext?.explicitScene)) {
+      const pref = preferredBroadcastMedia(b, imageContext);
+      if (pref?.thumbUrl) {
+        return { thumbObj: null, thumbUrl: pref.thumbUrl, thumbSource: "youtube", sourceKind: pref.sourceKind };
+      }
+    }
+    const thumbObj = thumbnailFor(b, scene, imageContext);
+    if (thumbObj) {
+      const p = imagePath(thumbObj, imageContext);
+      if (p) return { thumbObj, thumbUrl: p, thumbSource: "chzzk" };
+    }
+    const chzzkPlayable = b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted";
+    const activeReplays = !chzzkPlayable
+      ? (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held" && r.playbackStatus !== "restricted" && r.relationScope !== "same_day_shared")
+      : [];
+    const urls = [
+      b.vodThumbnail?.sourceUrl,
+      b.thumbnail?.sourceUrl,
+      youtubeThumbUrl(activeReplays[0])
+    ];
+    for (const u of urls) {
+      if (u && isAllowedPublicImageUrl(u) && !imageContext.failedImageUrls?.has(u)) {
+        return { thumbObj: null, thumbUrl: u, thumbSource: u === youtubeThumbUrl(activeReplays[0]) ? "youtube" : "chzzk" };
+      }
+    }
+    return { thumbObj: null, thumbUrl: null, thumbSource: null };
+  }
+  function broadcastReplayViewBreakdown(b) {
+    const chzzkVals = [
+      b?.metrics?.vodViews?.value,
+      b?.metrics?.chzzkVodViews?.value
+    ].filter(v => Number.isFinite(v) && v >= 0);
+    const chzzkViews = chzzkVals.length ? Math.max(...chzzkVals) : null;
+    const ytRepVals = (b?.links?.youtubeReplays || [])
+      .filter(r =>
+        r &&
+        r.matchStatus !== "held" &&
+        r.relationScope !== "same_day_shared" &&
+        r.relationScope !== "combined_day_broadcast" &&
+        r.attribution !== "same-day-unattributed" &&
+        (
+          !r.attribution ||
+          r.usedForSelection === true ||
+          r.attribution === "single-broadcast-verified" ||
+          r.relationScope === "single_day_broadcast" ||
+          r.relationScope === "duration_aligned_day_broadcast" ||
+          r.relationScope === "category_aligned_day_broadcast" ||
+          r.relationScope === "exact_start" ||
+          r.relationScope === "record_link" ||
+          r.relationScope === "vodmatch_replay"
+        )
+      )
+      .map(r => r.metrics?.views?.value)
+      .filter(v => Number.isFinite(v) && v >= 0);
+    const ytReplayViews = ytRepVals.length ? Math.max(...ytRepVals) : null;
+    const hasBoth = chzzkViews != null && chzzkViews > 0 && ytReplayViews != null && ytReplayViews > 0;
+    const effectiveViews = hasBoth
+      ? Math.round(Math.max(chzzkViews, ytReplayViews) + 0.35 * Math.min(chzzkViews, ytReplayViews))
+      : Math.max(0, chzzkViews ?? 0, ytReplayViews ?? 0);
+    const combinedRawViews = (chzzkViews ?? 0) + (ytReplayViews ?? 0);
+    return { chzzkViews, ytReplayViews, hasBoth, effectiveViews, combinedRawViews };
+  }
+  function broadcastPureViews(b) {
+    return broadcastReplayViewBreakdown(b).effectiveViews;
+  }
+  function broadcastMaxViews(b) {
+    const vals = [
+      b?.metrics?.vodViews?.value,
+      b?.metrics?.chzzkVodViews?.value,
+      b?.metrics?.editViews?.value,
+      ...(b?.links?.youtubeReplays || []).filter(r => r.relationScope !== "same_day_shared").map(r => r.metrics?.views?.value),
+      ...(b?.links?.edits || []).filter(e => e.attribution === "single-broadcast-verified").map(e => e.metrics?.views?.value)
+    ].filter(v => Number.isFinite(v) && v >= 0);
+    return vals.length ? Math.max(...vals) : 0;
+  }
+  function placeLandmarkBubbles(entries, { safeWidth, bubbleWidth, gap, maxBubbles, isSelectedFn, standbyPenaltyFn, maxMemberDistancePx }) {
+    if (!entries.length) return [];
+    const maxCount = Math.max(1, maxBubbles);
+    const macroCount = Math.max(3, Math.min(maxCount, 10));
+    const macroW = Math.max(1, safeWidth) / macroCount;
+    const standbyPenalty = typeof standbyPenaltyFn === "function" ? standbyPenaltyFn : (() => 0);
+
+    const enriched = entries.map(c => ({
+      ...c,
+      _isSel: Boolean(isSelectedFn(c)),
+      _layoutScore: (isSelectedFn(c) ? 2000 : 0) + (Number(c._priorityBoost) || 0) + (Number(c._weight) || 0) - standbyPenalty(c),
+      _macroIdx: Math.min(macroCount - 1, Math.max(0, Math.floor(c.x / macroW)))
+    }));
+
+    const macroChampions = new Set();
+    for (let m = 0; m < macroCount; m++) {
+      let best = null;
+      for (const item of enriched) {
+        if (item._macroIdx === m && (!best || item._layoutScore > best._layoutScore)) best = item;
+      }
+      if (best) macroChampions.add(best);
+    }
+
+    const ordered = [...enriched].sort((a, b) =>
+      (Number(b._isSel) - Number(a._isSel))
+      || (Number(b._priorityBoost || 0) - Number(a._priorityBoost || 0))
+      || (Number(macroChampions.has(b)) - Number(macroChampions.has(a)))
+      || (b._layoutScore - a._layoutScore)
+      || ((b.maxViews || 0) - (a.maxViews || 0))
+    );
+
+    const fitsWithoutCollision = (placedList, left) => {
+      const end = left + bubbleWidth;
+      if (left < -0.5 || end > safeWidth + 0.5) return false;
+      return !placedList.some(p => !(end + gap <= p.left || p.end + gap <= left));
+    };
+
+    const tryFitElastic = (placedList, cand) => {
+      const idealLeft = Math.max(0, Math.min(safeWidth - bubbleWidth, cand.x - bubbleWidth / 2));
+      if (fitsWithoutCollision(placedList, idealLeft)) return idealLeft;
+      const minElastic = Math.max(0, cand.x - bubbleWidth * 0.74);
+      const maxElastic = Math.min(safeWidth - bubbleWidth, cand.x - bubbleWidth * 0.26);
+      const candidatesLeft = [minElastic, maxElastic];
+      for (const p of placedList) {
+        candidatesLeft.push(p.end + gap, p.left - gap - bubbleWidth);
+      }
+      let chosenLeft = null, bestNudgeDist = Infinity;
+      for (const tryLeft of candidatesLeft) {
+        if (tryLeft < minElastic - 0.5 || tryLeft > maxElastic + 0.5) continue;
+        const clampedLeft = Math.max(0, Math.min(safeWidth - bubbleWidth, tryLeft));
+        if (fitsWithoutCollision(placedList, clampedLeft)) {
+          const d = Math.abs(clampedLeft - idealLeft);
+          if (d < bestNudgeDist) { bestNudgeDist = d; chosenLeft = clampedLeft; }
+        }
+      }
+      return chosenLeft;
+    };
+
+    const placed = [];
+    const used = new Set();
+
+    // Pass A: selected item + boosted diversity champions + top representative per macro era
+    for (const cand of ordered) {
+      if (!cand._isSel && !(cand._priorityBoost > 0) && !macroChampions.has(cand)) continue;
+      if (placed.length >= maxCount && !cand._isSel) continue;
+      const chosenLeft = tryFitElastic(placed, cand);
+      if (chosenLeft !== null) {
+        placed.push({ featured: cand, members: [cand], left: chosenLeft, end: chosenLeft + bubbleWidth });
+        used.add(cand);
+      }
+    }
+
+    // Pass B: wide-gap fill so adjacent empty months (e.g. March gap) receive their best available card
+    const byScoreDesc = [...enriched].filter(c => !used.has(c)).sort((a, b) =>
+      (b._layoutScore - a._layoutScore) || ((b.maxViews || 0) - (a.maxViews || 0))
+    );
+    while (placed.length < maxCount) {
+      const sortedPlaced = [...placed].sort((a, b) => a.left - b.left);
+      const intervals = [];
+      if (!sortedPlaced.length) {
+        intervals.push({ start: 0, end: safeWidth, hasLeft: false, hasRight: false });
+      } else {
+        intervals.push({ start: 0, end: sortedPlaced[0].left, hasLeft: false, hasRight: true });
+        for (let i = 0; i < sortedPlaced.length - 1; i++) {
+          intervals.push({ start: sortedPlaced[i].end, end: sortedPlaced[i + 1].left, hasLeft: true, hasRight: true });
+        }
+        intervals.push({ start: sortedPlaced.at(-1).end, end: safeWidth, hasLeft: true, hasRight: false });
+      }
+      intervals.sort((a, b) => (b.end - b.start) - (a.end - a.start));
+
+      let filledGap = false;
+      for (const iv of intervals) {
+        const minL = iv.start + (iv.hasLeft ? gap : 0);
+        const maxR = iv.end - (iv.hasRight ? gap : 0);
+        if (maxR - minL < bubbleWidth) continue;
+        for (const cand of byScoreDesc) {
+          if (used.has(cand)) continue;
+          const ideal = Math.max(0, Math.min(safeWidth - bubbleWidth, cand.x - bubbleWidth / 2));
+          if (cand.x < iv.start - bubbleWidth * 0.25 || cand.x > iv.end + bubbleWidth * 0.25) continue;
+          const chosenLeft = tryFitElastic(placed, cand);
+          if (chosenLeft !== null && chosenLeft >= minL - 0.5 && chosenLeft + bubbleWidth <= maxR + 0.5) {
+            placed.push({ featured: cand, members: [cand], left: chosenLeft, end: chosenLeft + bubbleWidth });
+            used.add(cand);
+            filledGap = true;
+            break;
+          } else if (ideal >= minL - 0.5 && ideal + bubbleWidth <= maxR + 0.5 && fitsWithoutCollision(placed, ideal)) {
+            placed.push({ featured: cand, members: [cand], left: ideal, end: ideal + bubbleWidth });
+            used.add(cand);
+            filledGap = true;
+            break;
+          }
+        }
+        if (filledGap) break;
+      }
+      if (!filledGap) break;
+    }
+
+    // Pass C: fill any remaining non-colliding budget by descending score
+    for (const cand of byScoreDesc) {
+      if (placed.length >= maxCount) break;
+      if (used.has(cand)) continue;
+      const chosenLeft = tryFitElastic(placed, cand);
+      if (chosenLeft !== null) {
+        placed.push({ featured: cand, members: [cand], left: chosenLeft, end: chosenLeft + bubbleWidth });
+        used.add(cand);
+      }
+    }
+
+    placed.sort((a, b) => a.left - b.left);
+    const chosenPrimary = new Set(placed.map(p => p.featured));
+    for (const cand of enriched) {
+      if (chosenPrimary.has(cand) || !placed.length) continue;
+      let bestP = null, bestDist = Infinity;
+      for (const p of placed) {
+        const withinRange = Number.isFinite(maxMemberDistancePx)
+          ? Math.abs(cand.x - p.featured.x) <= maxMemberDistancePx
+          : (cand.x >= p.left - 10 && cand.x <= p.end + 10);
+        if (cand._isSel || withinRange) {
+          const d = Math.abs(cand.x - p.featured.x);
+          if (d < bestDist) { bestDist = d; bestP = p; }
+        }
+      }
+      if (bestP) bestP.members.push(cand);
+    }
+    return placed;
+  }
+  function broadcastLayout(records, selectedId, sceneId, period, width, imageContext = {}) {
+    const safeWidth=Math.max(1,width),gap=7;
+    const candidates=records.filter(b=>b.time+D.DAY/2>=period.start&&b.time+D.DAY/2<(period.endExclusive??period.end+D.DAY))
+      .sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
+    const maxBubbles = Math.max(4, Math.min(10, Math.floor(safeWidth / 102)));
+    const bubbleWidth = candidates.length > 0 && candidates.length <= 6
+      ? Math.max(96, Math.min(132, Math.floor(safeWidth / Math.max(4, candidates.length + 1)) || 114))
+      : Math.max(86, Math.min(96, Math.floor(safeWidth / 11.2) || 92));
+    const drawable = [];
+    for (const b of candidates) {
+      const scene = representativeScene(b, b.id === selectedId ? sceneId : "");
+      const media = broadcastLandmarkMedia(b, scene, imageContext);
+      if (!media.thumbUrl && b.id !== selectedId) continue;
+      drawable.push({
+        broadcast: b,
+        scene,
+        thumbObj: media.thumbObj,
+        thumbUrl: media.thumbUrl,
+        maxViews: broadcastPureViews(b),
+        _weight: replayKeyWeight(b),
+        x: position(b.time, period, true) * safeWidth / 100
+      });
+    }
+    const { pvMed } = cohortReferenceMedians(null, candidates);
+    const standbyCut = Math.max(1500, pvMed * 2.5);
+    const isStandby = c => (c.maxViews || 0) < standbyCut && Boolean(c.thumbUrl && /_01\.jpg(?:\?|$)/i.test(c.thumbUrl));
+    const placed = placeLandmarkBubbles(drawable, {
+      safeWidth,
+      bubbleWidth,
+      gap,
+      maxBubbles: Math.min(maxBubbles, 11),
+      isSelectedFn: c => c.broadcast.id === selectedId,
+      standbyPenaltyFn: c => (isStandby(c) ? 7.5 : 0)
+    });
+    const bubbles = placed.map(p => {
+      const members = [...p.members].sort((a, b) => a.broadcast.time - b.broadcast.time || a.broadcast.id.localeCompare(b.broadcast.id));
+      const effRec = item => (item?.hasUnifiedSignal && Number.isFinite(item?.unifiedRecommendationScore))
+        ? item.unifiedRecommendationScore
+        : (Number(item?.recommendationScore) || 0);
+      const ordered = [...members].sort((a, b) =>
+        Number(b.broadcast.id === selectedId) - Number(a.broadcast.id === selectedId)
+        || (Number(Boolean(b.thumbUrl)) - Number(Boolean(a.thumbUrl)))
+        || (Number(isStandby(a)) - Number(isStandby(b)))
+        || (b._weight - a._weight)
+        || (b.maxViews - a.maxViews)
+        || (effRec(b.broadcast) - effRec(a.broadcast))
+        || (a.broadcast.time - b.broadcast.time)
+      );
+      const featured = ordered[0];
+      return {
+        members,
+        featured,
+        firstX: members[0].x,
+        lastX: members.at(-1).x,
+        x: featured.x,
+        left: p.left,
+        width: bubbleWidth,
+        end: p.end,
+        group: members.length > 1,
+        selected: members.some(c => c.broadcast.id === selectedId),
+        thumbnail: featured.thumbObj,
+        thumbUrl: featured.thumbUrl,
+        anchors: members.map(c => ({ id: c.broadcast.id, sceneId: c.scene?.id || "", x: c.x }))
+      };
+    });
+    const sceneCandidates = placed.map(p => p.featured);
+    const hasImages=bubbles.some(b=>b.thumbUrl||b.thumbnail),frameWidth=Math.max(68,bubbleWidth-6),imageHeight=Math.round(frameWidth*9/16),cardHeight=hasImages?imageHeight+36:34;
+    for(const bubble of bubbles){bubble.imageHeight=bubble.thumbUrl?imageHeight:0;bubble.frameWidth=frameWidth;bubble.cardHeight=cardHeight;}
+    return {points:keyDateMarkers(candidates,period,safeWidth,false),bubbles,sceneCandidates,
+      sceneCount:sceneCandidates.reduce((n,c)=>n+scenes(c.broadcast).length,0),sceneOmitted:[],
+      bubbleHeight:bubbles.length?cardHeight+16:0,cardHeight,pointHeight:44,rows:bubbles.length?1:0,
+      candidateCount:candidates.length,unplaced:0,maxPointSpan:32};
+  }
+  function editBubbleLayout(edits, selectedVideoId, period, width, model, imageContext = {}) {
+    const safeWidth = Math.max(1, width), gap = 7;
+    const endExcl = period.endExclusive ?? (period.end + D.DAY);
+    const dispMap = resolveEditDisplayMap(edits, model, { activeEvent: imageContext.activeEvent || null, period });
+    const dated = [];
+    const { editMed } = cohortReferenceMedians(model);
+    for (const e of edits || []) {
+      const key = e.videoId || e.id || e.url;
+      const disp = key ? dispMap.get(key) : null;
+      const primaryBroadcast = disp?.primaryBroadcast || null;
+      const dateStr = disp?.dateStr || e.publishedDate || "";
+      const time = Number.isFinite(disp?.time) ? disp.time : D.day(dateStr);
+      if (!Number.isFinite(time) || time + D.DAY / 2 < period.start || time + D.DAY / 2 >= endExcl) continue;
+      const plotTime = Number.isFinite(disp?.plotTime) ? disp.plotTime : time;
+      const maxViews = Number.isFinite(e.metrics?.views?.matureValue)
+        ? e.metrics.views.matureValue
+        : (Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0);
+      const rawUrl = [youtubeThumbUrl(e)]
+        .find(u => u && isAllowedPublicImageUrl(u) && !imageContext.failedImageUrls?.has(u)) || null;
+      dated.push({ edit: e, primaryBroadcast, dateStr, time, plotTime, markerKey: e.videoId || e.id || dateStr, maxViews, thumbUrl: rawUrl, _weight: editKeyWeight(e) + maxViews / Math.max(2000, editMed * 1.3) });
+    }
+    dated.sort((a, b) => (a.plotTime - b.plotTime) || (a.time - b.time) || (b.maxViews - a.maxViews) || String(a.edit.videoId || "").localeCompare(String(b.edit.videoId || "")));
+    const maxBubbles = Math.max(4, Math.min(10, Math.floor(safeWidth / 102)));
+    const bubbleWidth = dated.length > 0 && dated.length <= 6
+      ? Math.max(96, Math.min(132, Math.floor(safeWidth / Math.max(4, dated.length + 1)) || 114))
+      : Math.max(86, Math.min(96, Math.floor(safeWidth / 11.2) || 92));
+    const candidates = dated
+      .filter(c => c.thumbUrl || (selectedVideoId && c.edit.videoId === selectedVideoId))
+      .map(c => ({
+        ...c,
+        x: position(c.plotTime ?? c.time, period, true) * safeWidth / 100
+      }));
+    const placed = placeLandmarkBubbles(candidates, {
+      safeWidth,
+      bubbleWidth,
+      gap,
+      maxBubbles: Math.min(maxBubbles, 11),
+      isSelectedFn: c => Boolean(selectedVideoId && c.edit.videoId === selectedVideoId),
+      standbyPenaltyFn: () => 0
+    });
+    const bubbles = placed.map(p => {
+      const members = [...p.members].sort((a, b) => (a.plotTime - b.plotTime) || (a.time - b.time) || (b.maxViews - a.maxViews));
+      const ordered = [...members].sort((a, b) =>
+        Number(Boolean(selectedVideoId && b.edit.videoId === selectedVideoId)) - Number(Boolean(selectedVideoId && a.edit.videoId === selectedVideoId))
+        || (Number(Boolean(b.thumbUrl)) - Number(Boolean(a.thumbUrl)))
+        || (b._weight - a._weight)
+        || (b.maxViews - a.maxViews)
+        || ((Number(b.edit.editRecommendationScore) || 0) - (Number(a.edit.editRecommendationScore) || 0))
+        || (a.time - b.time)
+      );
+      const featured = ordered[0];
+      return {
+        members,
+        featured,
+        firstX: members[0].x,
+        lastX: members.at(-1).x,
+        x: featured.x,
+        left: p.left,
+        width: bubbleWidth,
+        end: p.end,
+        group: members.length > 1,
+        selected: Boolean(selectedVideoId && members.some(c => c.edit.videoId === selectedVideoId)),
+        thumbnail: null,
+        thumbUrl: featured.thumbUrl,
+        anchors: members.map(c => ({ id: c.primaryBroadcast?.id || "", videoId: c.edit.videoId || "", x: c.x }))
+      };
+    });
+    const hasImages = bubbles.some(b => b.thumbUrl), frameWidth = Math.max(68, bubbleWidth - 6), imageHeight = Math.round(frameWidth * 9 / 16), cardHeight = hasImages ? imageHeight + 36 : 34;
+    for (const bubble of bubbles) {
+      bubble.imageHeight = bubble.thumbUrl ? imageHeight : 0;
+      bubble.frameWidth = frameWidth;
+      bubble.cardHeight = cardHeight;
+    }
+    const points = binMarkersByTime(
+      dated.map(c => ({ time: c.time, plotTime: c.plotTime, markerKey: c.markerKey, item: c })),
+      period,
+      safeWidth,
+      { splitSubDay: period.days <= 40 }
+    );
+    return {
+      points,
+      bubbles,
+      editCandidates: placed.map(p => p.featured),
+      bubbleHeight: bubbles.length ? cardHeight + 16 : 0,
+      cardHeight,
+      pointHeight: 44,
+      rows: bubbles.length ? 1 : 0,
+      candidateCount: dated.length
+    };
+  }
+  function combinedMapLayout(records, edits, state, period, width, model, imageContext = {}) {
+    const safeWidth = Math.max(1, width), gap = 18;
+    const endExcl = period.endExclusive ?? (period.end + D.DAY);
+    const selectedId = state?.selected || "";
+    const selectedVideoId = state?.focusedVideo || "";
+    const sceneId = state?.scene || "";
+
+    const broadcastCandidates = (records || [])
+      .filter(b => b.time + D.DAY / 2 >= period.start && b.time + D.DAY / 2 < endExcl)
+      .sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
+    const isStandby = () => false;
+    const replayDrawable = [];
+    for (const b of broadcastCandidates) {
+      const scene = representativeScene(b, b.id === selectedId ? sceneId : "");
+      const media = broadcastLandmarkMedia(b, scene, imageContext);
+      if (!media.thumbUrl && b.id !== selectedId) continue;
+      replayDrawable.push({
+        entryKind: "replay",
+        broadcast: b,
+        scene,
+        thumbObj: media.thumbObj,
+        thumbUrl: media.thumbUrl,
+        hasYoutubeThumb: media.thumbSource === "youtube",
+        time: b.time,
+        plotTime: b.time,
+        markerKey: b.id,
+        maxViews: broadcastPureViews(b),
+        rawKeyWeight: replayKeyWeight(b),
+        x: position(b.time, period, true) * safeWidth / 100
+      });
+    }
+
+    const dispMap = resolveEditDisplayMap(edits, model, { activeEvent: imageContext.activeEvent || null, period });
+    const editDrawable = [];
+    for (const e of edits || []) {
+      const key = e.videoId || e.id || e.url;
+      const disp = key ? dispMap.get(key) : null;
+      const primaryBroadcast = disp?.primaryBroadcast || null;
+      const dateStr = disp?.dateStr || e.publishedDate || "";
+      const time = Number.isFinite(disp?.time) ? disp.time : D.day(dateStr);
+      if (!Number.isFinite(time) || time + D.DAY / 2 < period.start || time + D.DAY / 2 >= endExcl) continue;
+      const plotTime = Number.isFinite(disp?.plotTime) ? disp.plotTime : time;
+      const maxViews = Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0;
+      const thumbUrl = [youtubeThumbUrl(e)]
+        .find(u => u && isAllowedPublicImageUrl(u) && !imageContext.failedImageUrls?.has(u)) || null;
+      if (!thumbUrl && !(selectedVideoId && e.videoId === selectedVideoId)) continue;
+      editDrawable.push({
+        entryKind: "youtube",
+        edit: e,
+        primaryBroadcast,
+        dateStr,
+        time,
+        plotTime,
+        markerKey: e.videoId || e.id || dateStr,
+        maxViews,
+        thumbUrl,
+        hasYoutubeThumb: Boolean(thumbUrl),
+        rawKeyWeight: editKeyWeight(e),
+        x: position(plotTime, period, true) * safeWidth / 100
+      });
+    }
+
+    const applyPlatformNorm = list => {
+      const sorted = [...list].sort((a, b) => (b.rawKeyWeight - a.rawKeyWeight) || (b.maxViews - a.maxViews));
+      const n = sorted.length;
+      sorted.forEach((item, idx) => {
+        const pctRank = n > 1 ? (1 - idx / (n - 1)) : 1;
+        item._weight = 0.62 * item.rawKeyWeight + 38 * pctRank;
+      });
+    };
+    applyPlatformNorm(replayDrawable);
+    applyPlatformNorm(editDrawable);
+
+    const totalCandidates = replayDrawable.length + editDrawable.length;
+    const maxBubbles = Math.max(3, Math.min(6, Math.floor(safeWidth / 172)));
+    const bubbleWidth = totalCandidates > 0 && totalCandidates <= 4
+      ? Math.max(104, Math.min(132, Math.floor((safeWidth - gap * 4) / 4.4) || 114))
+      : Math.max(96, Math.min(116, Math.floor((safeWidth - gap * maxBubbles) / (maxBubbles + 0.6)) || 104));
+
+    if (editDrawable.length > 0) {
+      const replayQuota = replayDrawable.length > 0 ? Math.min(replayDrawable.length, Math.max(2, Math.floor(maxBubbles / 3))) : 0;
+      const editQuota = Math.max(2, maxBubbles - replayQuota);
+      const boostSpread = (list, quota, baseBoost) => {
+        if (quota <= 0) return [];
+        const ranked = [...list].sort((a, b) => (b._weight - a._weight) || (b.maxViews - a.maxViews));
+        const pickedXs = [];
+        for (const item of ranked) {
+          if (pickedXs.length >= quota) break;
+          if (pickedXs.some(px => Math.abs(px - item.x) < bubbleWidth + gap)) continue;
+          item._priorityBoost = Math.max(item._priorityBoost || 0, baseBoost);
+          pickedXs.push(item.x);
+        }
+        return pickedXs;
+      };
+      // Reserve replay slots first independently of landmark edits so replay landmarks stay visible alongside edits.
+      boostSpread(replayDrawable, replayQuota, 128);
+      const { editMed } = cohortReferenceMedians(model, records);
+      const landmarkEditCut = Math.max(
+        5000,
+        Number(model?.editCohortBounds?.p88Views) > 0 ? model.editCohortBounds.p88Views * 1.8 : editMed * 4.0
+      );
+      for (const item of editDrawable) {
+        if ((item.maxViews || 0) >= landmarkEditCut) item._priorityBoost = Math.max(item._priorityBoost || 0, 122);
+      }
+      boostSpread(editDrawable, editQuota, 118);
+    }
+
+    const combined = [...replayDrawable, ...editDrawable].sort((a, b) =>
+      ((a.plotTime ?? a.time) - (b.plotTime ?? b.time)) || (b._weight - a._weight)
+    );
+    const isItemSelected = c => c.entryKind === "youtube"
+      ? Boolean(selectedVideoId && c.edit.videoId === selectedVideoId)
+      : Boolean(!selectedVideoId && state?.explicitSelected && c.broadcast.id === selectedId);
+
+    const placed = placeLandmarkBubbles(combined, {
+      safeWidth,
+      bubbleWidth,
+      gap,
+      maxBubbles,
+      maxMemberDistancePx: Math.min(18, Math.round(bubbleWidth * 0.18)),
+      isSelectedFn: isItemSelected
+    });
+
+    const bubbles = placed.map(p => {
+      const seenKeyOf = c => c.entryKind === "youtube" ? (c.primaryBroadcast?.id || "") : (c.broadcast?.id || "");
+      const ordered = [...p.members].sort((a, b) =>
+        (Number(isItemSelected(b)) - Number(isItemSelected(a)))
+        || ((b._priorityBoost || 0) - (a._priorityBoost || 0))
+        || (Number(Boolean(b.thumbUrl)) - Number(Boolean(a.thumbUrl)))
+        || (seenKeyOf(a) && seenKeyOf(a) === seenKeyOf(b) ? (Number(Boolean(b.hasYoutubeThumb)) - Number(Boolean(a.hasYoutubeThumb))) : 0)
+        || (Number(a.entryKind === "replay" && isStandby(a)) - Number(b.entryKind === "replay" && isStandby(b)))
+        || (b._weight - a._weight)
+        || (b.maxViews - a.maxViews)
+        || (a.time - b.time)
+      );
+      const featured = ordered[0];
+      const seenMemberBroadcasts = new Set();
+      const deduped = [];
+      for (const m of ordered) {
+        const bKey = seenKeyOf(m);
+        if (bKey && seenMemberBroadcasts.has(bKey) && !isItemSelected(m)) continue;
+        if (bKey) seenMemberBroadcasts.add(bKey);
+        deduped.push(m);
+      }
+      const members = deduped.sort((a, b) => ((a.plotTime ?? a.time) - (b.plotTime ?? b.time)) || (b._weight - a._weight));
+      return {
+        members,
+        featured,
+        firstX: members[0].x,
+        lastX: members.at(-1).x,
+        x: featured.x,
+        left: p.left,
+        width: bubbleWidth,
+        end: p.end,
+        group: members.length > 1,
+        selected: members.some(isItemSelected),
+        thumbnail: featured.thumbObj || null,
+        thumbUrl: featured.thumbUrl,
+        anchors: members.map(c => ({
+          id: c.entryKind === "youtube" ? (c.primaryBroadcast?.id || "") : c.broadcast.id,
+          videoId: c.entryKind === "youtube" ? (c.edit.videoId || "") : "",
+          x: c.x
+        }))
+      };
+    });
+
+    const hasImages = bubbles.some(b => b.thumbUrl || b.thumbnail);
+    const frameWidth = Math.max(68, bubbleWidth - 6);
+    const imageHeight = Math.round(frameWidth * 9 / 16);
+    const cardHeight = hasImages ? imageHeight + 36 : 34;
+    for (const bubble of bubbles) {
+      bubble.imageHeight = bubble.thumbUrl ? imageHeight : 0;
+      bubble.frameWidth = frameWidth;
+      bubble.cardHeight = cardHeight;
+    }
+
+    const editCoveredBroadcastIds = new Set(editDrawable.map(c => c.primaryBroadcast?.id).filter(Boolean));
+    const filteredReplayPoints = broadcastCandidates.filter(b =>
+      !editCoveredBroadcastIds.has(b.id) || (b.id === selectedId && !selectedVideoId)
+    );
+    const pointEntries = [
+      ...filteredReplayPoints.map(b => ({ time: b.time, plotTime: b.time, markerKey: b.id, item: { entryKind: "replay", broadcast: b, time: b.time, plotTime: b.time } })),
+      ...editDrawable.map(c => ({ time: c.time, plotTime: c.plotTime, markerKey: `yt:${c.markerKey}`, item: c }))
+    ];
+    const points = binMarkersByTime(pointEntries, period, safeWidth, { splitSubDay: period.days <= 40 });
+    return {
+      points,
+      bubbles,
+      bubbleHeight: bubbles.length ? cardHeight + 16 : 0,
+      cardHeight,
+      pointHeight: 44,
+      rows: bubbles.length ? 1 : 0,
+      candidateCount: totalCandidates,
+      replayCount: broadcastCandidates.length,
+      editCount: editDrawable.length
+    };
+  }
+  function missingRanges(days, period, width) {
+    const end=period.endExclusive??period.end+D.DAY,ranges=[];
+    for(const day of days){if(day.value!==null)continue;const start=Math.max(period.start,D.day(day.date)),stop=Math.min(end,D.day(day.date)+D.DAY);
+      if(stop<=start)continue;const last=ranges.at(-1);
+      if(last&&Math.abs(last.endExclusive-start)<1){last.endExclusive=stop;last.days++;}
+      else ranges.push({start,endExclusive:stop,days:1});
+    }
+    return ranges.map(r=>({...r,left:position(r.start,period)*width/100,width:(r.endExclusive-r.start)/(end-period.start)*width}));
+  }
+  function relationFor(catalog, input = {}) {
+    const requested = new Set(input.broadcastIds || []), events = new Set(input.eventIds || []);
+    const matches = catalog.filter(b => requested.has(b.id) || (b.eventIds || []).some(id => events.has(id)));
+    return { broadcastIds: matches.map(b => b.id), eventIds: events.size ? [...events] : [...new Set(matches.flatMap(b => b.eventIds || []))], activitySource: events.size > 0 };
+  }
+  function activityRelationIds(catalog, event, range) {
+    return catalog.filter(b => {
+      if (!(b.eventIds || []).includes(event.id)) return false;
+      let dates = (b.activityObservations || []).filter(o => o.eventId === event.id && Number.isFinite(D.day(o.activityDate))).map(o => o.activityDate);
+      if (!dates.length && D.validTimestamp(event.confirmedParticipationStartedAt) && D.validTimestamp(b.startedAt)
+          && Number.isFinite(event.confirmedParticipationOffsetSeconds)
+          && Math.abs(Date.parse(b.startedAt) + event.confirmedParticipationOffsetSeconds * 1000 - Date.parse(event.confirmedParticipationStartedAt)) < 1000) {
+        dates = [D.iso(D.kstDay(event.confirmedParticipationStartedAt))];
+      }
+      if (range.sourceBroadcastId) return range.sourceBroadcastId === b.id;
+      if (!dates.length) dates = [D.iso(Number.isFinite(b.time) ? b.time : D.broadcastDay(b))];
+      return dates.some(date => date >= range.startDate && date <= range.endDate);
+    }).map(b => b.id);
+  }
+  function position(time, period, centered = false) {
+    const days = period.days || (((period.endExclusive ?? (period.end + D.DAY)) - period.start) / D.DAY) || 1;
+    return ((time - period.start) / D.DAY + (centered ? .5 : 0)) / days * 100;
+  }
+  function axisTicks(period, width) {
+    const candidates = [], ticks = [period.start], minGap = 56;
+    if (period.days <= 31) {
+      for (let t = period.start + 7 * D.DAY; t < period.end; t += 7 * D.DAY) candidates.push(t);
+    } else {
+      const d = new Date(D.monthStart(period.start)); d.setUTCMonth(d.getUTCMonth() + 1);
+      while (d.getTime() < period.end) { candidates.push(d.getTime()); d.setUTCMonth(d.getUTCMonth() + 1); }
+    }
+    for (const time of candidates) {
+      if ((time - ticks.at(-1)) / D.DAY / period.days * width >= minGap
+          && (period.end - time) / D.DAY / period.days * width >= minGap) ticks.push(time);
+    }
+    if (period.end !== period.start) ticks.push(period.end);
+    return ticks;
+  }
+  function isWutheringStoryEvent(event, model = null) {
+    const storyIds = taxSet(model, "timelineStoryEventIds");
+    const storyRules = taxObj(model, "storyActivityRules");
+    const primary = Object.entries(storyRules).find(([, r]) => r?.isPrimaryStory)?.[0] || "";
+    if (primary) return event?.id === primary;
+    return storyIds.has(event?.id || "");
+  }
+  function classifyTopicGroup(ev, model = null) {
+    if (!ev) return "server_tournament";
+    const storyIds = taxSet(model, "timelineStoryEventIds");
+    const canonCollabs = taxSet(model, "canonicalCollabIds");
+    const derivedCollabs = taxSet(model, "derivedCollabIds");
+    if (storyIds.has(ev.id) || ev.activityType === "story") return "story";
+    if (ev.activityType === "collab" || canonCollabs.has(ev.id) || derivedCollabs.has(ev.id)) return "collab";
+    return "server_tournament";
+  }
+  function broadcastSegments(b) {
+    if (!b) return [];
+    if (Array.isArray(b.contentSegments) && b.contentSegments.length) return b.contentSegments;
+    const out = [];
+    for (const ch of (Array.isArray(b.contentChanges) ? b.contentChanges : [])) {
+      const cat = ch?.category || "";
+      if (!cat || cat === "talk") continue;
+      if (!out.some(s => canonicalCategoryKey(s.category) === canonicalCategoryKey(cat))) {
+        out.push({
+          category: cat,
+          eventIds: [],
+          title: String(ch.title || "").trim(),
+          startOffsetSec: Number.isFinite(ch.startOffsetSec) ? ch.startOffsetSec : null,
+          durationSec: Number.isFinite(ch.durationSec) ? ch.durationSec : null,
+          source: "change"
+        });
+      }
+    }
+    return out;
+  }
+  function segmentMatchesEvent(seg, evId, ev, model = null) {
+    if (!seg || !evId) return false;
+    if (Array.isArray(seg.eventIds) && seg.eventIds.includes(evId)) return true;
+    const cat = seg.category || "";
+    const t = String(seg.title || "");
+    if (ev?.category && cat && canonicalCategoryKey(cat) === canonicalCategoryKey(ev.category)) return true;
+    const foldedId = taxObj(model, "collabEventFoldMap")[evId] || evId;
+    const compat = taxObj(model, "editCollabCompatRules")?.[foldedId] || taxObj(model, "editCollabCompatRules")?.[evId];
+    if (compat) {
+      const cats = new Set([
+        ...(compat.categories || []),
+        ...(compat.extraCategories || []),
+        ...(compat.useVarietyCollabCats ? (activePack(model).taxonomy?.varietyGameCollabCats || []) : []),
+        ...(compat.useGonggemdongCats ? (activePack(model).taxonomy?.gonggemdongCats || []) : [])
+      ]);
+      if (cat && [...cats].some(c => canonicalCategoryKey(c) === canonicalCategoryKey(cat))) return true;
+      const re = compileSafeRe(compat.titlePattern);
+      if (re && re.test(t)) return true;
+    }
+    const segRule = taxObj(model, "segmentEventRules")?.[evId];
+    if (segRule) {
+      const ruleCats = Array.isArray(segRule.categories) ? segRule.categories : [];
+      if (cat && ruleCats.some(c => canonicalCategoryKey(c) === canonicalCategoryKey(cat))) return true;
+      const re = compileSafeRe(segRule.titlePattern);
+      if (re && re.test(t)) return true;
+    }
+    return false;
+  }
+  function formatOffsetHint(sec) {
+    if (!Number.isFinite(sec) || sec < 1200) return "";
+    const m = Math.round(sec / 60);
+    const h = Math.floor(m / 60), rem = m % 60;
+    return h > 0 ? (rem > 0 ? `${h}시간 ${rem}분경 진행` : `${h}시간경 진행`) : `${m}분경 진행`;
+  }
+  function contextualBroadcastCopy(b, baseCopy, state = {}, eventMap = null) {
+    if (!b || !baseCopy) return baseCopy;
+    const cat = String(state?.category || "").trim();
+    const evId = String(state?.event || "").trim();
+    if (!cat && !evId) return baseCopy;
+    const segs = broadcastSegments(b);
+    const nonTalkCats = (b.categories || []).filter(c => c !== "talk");
+    const nonTalkSegs = segs.filter(s => s.category !== "talk");
+    const isMultiContent = nonTalkSegs.length >= 2 || nonTalkCats.length >= 2 || Boolean(baseCopy.isWutheringStory);
+    const storyRules = taxObj(null, "storyActivityRules");
+    const primaryStoryEntry = Object.entries(storyRules).find(([, r]) => r?.isPrimaryStory) || null;
+    const primaryStoryId = primaryStoryEntry?.[0] || "";
+    const primaryStoryCategory = primaryStoryEntry?.[1]?.category || "";
+
+    if (cat) {
+      if (!hasCategory(b, cat)) return baseCopy;
+      const targetKey = canonicalCategoryKey(cat);
+      const isPrimaryStoryCat = Boolean(primaryStoryCategory && targetKey === canonicalCategoryKey(primaryStoryCategory));
+      if (!isMultiContent && !(baseCopy.isWutheringStory && !isPrimaryStoryCat)) return baseCopy;
+      const seg = segs.find(s => s.category && canonicalCategoryKey(s.category) === targetKey);
+      if (isPrimaryStoryCat) return baseCopy;
+      const fallbackTitle = !baseCopy.isWutheringStory ? "" : (segs.find(s => !s.category || !primaryStoryCategory || canonicalCategoryKey(s.category) !== canonicalCategoryKey(primaryStoryCategory))?.title || categoryLabel(cat));
+      const chosenTitle = String(seg?.title || fallbackTitle || "").trim();
+      if (!chosenTitle || chosenTitle === baseCopy.title) return baseCopy;
+      const companionSegs = nonTalkSegs.filter(s => s !== seg && s.title && s.title !== chosenTitle).slice(0, 2);
+      const companionText = companionSegs.length ? `함께 진행: ${companionSegs.map(s => s.title).join(" · ")}` : "";
+      const offsetHint = formatOffsetHint(seg?.startOffsetSec);
+      const watchLead = [offsetHint, companionText].filter(Boolean).join(" · ") || baseCopy.watchLead;
+      return {
+        ...baseCopy,
+        title: chosenTitle,
+        watchLead,
+        isWutheringStory: false,
+        contextualSegment: seg || null
+      };
+    }
+
+    const ctxOverride = b.originalVodId ? curObj(null, "contextualBroadcastOverrides")?.[String(b.originalVodId)]?.[evId] : null;
+    if (evId && evId !== primaryStoryId && (isMultiContent || Boolean(ctxOverride))) {
+      const ev = eventMap?.get?.(evId) || null;
+      const seg = segs.find(s => segmentMatchesEvent(s, evId, ev)) || null;
+      const chosenTitle = String(seg?.title || "").trim();
+      if (ctxOverride && (!chosenTitle || chosenTitle === baseCopy.title)) {
+        return {
+          ...baseCopy,
+          title: ctxOverride.title || baseCopy.title,
+          watchLead: ctxOverride.watchLead || baseCopy.watchLead,
+          isWutheringStory: false,
+          contextualSegment: seg
+        };
+      }
+      if (!chosenTitle || chosenTitle === baseCopy.title) return baseCopy;
+      const companionSegs = nonTalkSegs.filter(s => s !== seg && s.title && s.title !== chosenTitle).slice(0, 2);
+      const companionText = companionSegs.length ? `함께 진행: ${companionSegs.map(s => s.title).join(" · ")}` : "";
+      const offsetHint = formatOffsetHint(seg?.startOffsetSec);
+      const watchLead = [offsetHint, companionText].filter(Boolean).join(" · ") || baseCopy.watchLead;
+      return {
+        ...baseCopy,
+        title: chosenTitle,
+        watchLead,
+        isWutheringStory: false,
+        contextualSegment: seg
+      };
+    }
+    return baseCopy;
+  }
+  function eventLayout(events, period, width, opts = {}) {
+    // V4's event-level interval layout + dedicated single-line Wuthering Story track.
+    const activeEventId = opts?.activeEventId || "";
+    const visibleEvents = (events || []).filter(ev =>
+      (!ev?.isDerivedCollab && !ev?.isSuppressedMicroCollab) || ev.id === activeEventId
+    );
+    const right=period.endExclusive??period.end+D.DAY,labelGap=10,externalGap=10;
+    const textWidth=text=>[...text].reduce((n,c)=>n+(c===" "?5:c.charCodeAt(0)>255?14.5:8),0);
+    const storyTextWidth=text=>[...text].reduce((n,c)=>n+(c===" "?3.5:c.charCodeAt(0)>255?12.2:6.5),0);
+    const allGroups=visibleEvents.map(event=>{
+      const ranges=event.ranges.filter(r=>r.end+D.DAY>period.start&&r.start<right).map(r=>{
+        const clippedStart=Math.max(r.start,period.start),clippedEndExclusive=Math.min(r.end+D.DAY,right);
+        const startPx=position(clippedStart,period)*width/100,endPx=position(clippedEndExclusive,period)*width/100;
+        const single=r.start===r.end,anchor=position(r.start+D.DAY/2,period)*width/100;
+        return {...r,clippedStart,clippedEndExclusive,clippedEnd:clippedEndExclusive-D.DAY,single,anchor,startPx,endPx,
+          markStart:single?anchor-4:startPx,markEnd:single?anchor+4:endPx};
+      });
+      if(!ranges.length)return null;
+      const isWuwaStory=isWutheringStoryEvent(event);
+      const fullTitle=event.title.split(" · ")[0];
+      const storyShort = activePack()?.taxonomy?.storyActivityRules?.[event.id]?.shortLabel || "";
+      const strippedStory = storyShort ? fullTitle.replace(new RegExp(`^${storyShort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+`), "").trim() : fullTitle;
+      const shortTitle=isWuwaStory ? (strippedStory || fullTitle) : fullTitle;
+      const badge=isWuwaStory ? "" : activityScope(event).badge;
+      const labelWidth=isWuwaStory
+        ? Math.min(Math.max(44, Math.floor(width * 0.22)), Math.max(48, Math.min(114, Math.ceil(storyTextWidth(shortTitle) + 16))))
+        : Math.min(Math.max(1,width-12),Math.max(88,Math.min(264,Math.ceil(textWidth(fullTitle)+10+(badge?textWidth(badge)+8:0)))));
+      const startPx=Math.min(...ranges.map(r=>r.markStart)),endPx=Math.max(...ranges.map(r=>r.markEnd));
+      const episodic=ranges.length>1&&ranges.every(r=>r.single);
+      const single=ranges.length===1&&ranges[0].single,inside=!isWuwaStory&&ranges.length===1&&!single&&endPx-startPx>=labelWidth+14;
+      let before=false,above=false,labelStart;
+      if(isWuwaStory){
+        if(endPx+labelGap+labelWidth<=width)labelStart=endPx+labelGap;
+        else if(startPx-labelGap-labelWidth>=0){before=true;labelStart=startPx-labelGap-labelWidth;}
+        else labelStart=Math.max(0,Math.min(width-labelWidth,(single?ranges[0].anchor:(startPx+endPx)/2)-labelWidth/2));
+      }else if(inside)labelStart=startPx+8;
+      else if(episodic){
+        let gapStart=null;
+        for(let i=0;i<ranges.length-1;i++){
+          const cand=ranges[i].markEnd+6;
+          if(cand+labelWidth<=ranges[i+1].markStart-6){gapStart=cand;break;}
+        }
+        if(gapStart!=null)labelStart=gapStart;
+        else if(endPx+labelGap+labelWidth<=width)labelStart=endPx+labelGap;
+        else if(startPx-labelGap-labelWidth>=0){before=true;labelStart=startPx-labelGap-labelWidth;}
+        else{above=true;labelStart=Math.max(0,Math.min(width-labelWidth,(startPx+endPx-labelWidth)/2));}
+      }else if(endPx+labelGap+labelWidth<=width)labelStart=endPx+labelGap;
+      else if(startPx-labelGap-labelWidth>=0){before=true;labelStart=startPx-labelGap-labelWidth;}
+      else{above=true;labelStart=Math.max(0,Math.min(width-labelWidth,(startPx+endPx-labelWidth)/2));}
+      return {key:event.id,event,ranges,single,episodic,inside,above,before,isStoryTrack:isWuwaStory,shortTitle,labelWidth,labelStart,labelGap,
+        start:Math.min(startPx,labelStart),end:Math.max(endPx,labelStart+labelWidth),startPx,endPx,
+        anchor:single?ranges[0].anchor:(startPx+endPx)/2};
+    }).filter(Boolean);
+
+    const normalGroups=allGroups.filter(item=>!item.isStoryTrack);
+    const wuwaGroups=allGroups.filter(item=>item.isStoryTrack).sort((a,b)=>a.anchor-b.anchor||a.key.localeCompare(b.key));
+    const packedNormal=D.intervals(normalGroups.map(item=>({...item,end:item.end+externalGap})))
+      .map(item=>({...item,end:item.end-externalGap,gap:externalGap}));
+    if(!wuwaGroups.length)return packedNormal;
+
+    const storyRow=packedNormal.length?Math.max(...packedNormal.map(item=>item.row))+1:0;
+    const minPillGap=4;
+    // Scale down pill widths proportionally only on cramped viewports so every milestone stays on 1 line with zero overlap.
+    const rawTotalW=wuwaGroups.reduce((sum,it)=>sum+it.labelWidth,0)+(wuwaGroups.length-1)*minPillGap;
+    const availW=Math.max(60,width-8);
+    const scaleFactor=rawTotalW>availW?availW/rawTotalW:1;
+    const placedStory=wuwaGroups.map(it=>{
+      const w=scaleFactor<1?Math.max(38,Math.floor(it.labelWidth*scaleFactor)):it.labelWidth;
+      const left=Math.max(0,Math.min(width-w,it.anchor-w/2));
+      return {...it,labelWidth:w,labelStart:left,row:storyRow};
+    });
+    for(let i=1;i<placedStory.length;i++){
+      const prev=placedStory[i-1];
+      if(placedStory[i].labelStart<prev.labelStart+prev.labelWidth+minPillGap){
+        placedStory[i].labelStart=prev.labelStart+prev.labelWidth+minPillGap;
+      }
+    }
+    const overflow=(placedStory.at(-1).labelStart+placedStory.at(-1).labelWidth)-(width-2);
+    if(overflow>0){
+      placedStory.at(-1).labelStart=Math.max(0,placedStory.at(-1).labelStart-overflow);
+      for(let i=placedStory.length-2;i>=0;i--){
+        const maxRight=placedStory[i+1].labelStart-minPillGap;
+        if(placedStory[i].labelStart+placedStory[i].labelWidth>maxRight){
+          placedStory[i].labelStart=Math.max(0,maxRight-placedStory[i].labelWidth);
+        }
+      }
+    }
+    for(const it of placedStory){
+      it.above=true;
+      it.before=false;
+      it.inside=false;
+      it.start=Math.min(it.startPx,it.labelStart);
+      it.end=Math.max(it.endPx,it.labelStart+it.labelWidth);
+      it.gap=minPillGap;
+    }
+    return [...packedNormal,...placedStory];
+  }
+  function compactEvents(items) {
+    // Compatibility for existing consumers: no row limit and no hidden activity fragments.
+    const rows=Math.max(0,...items.map(item=>item.row+1));
+    return {shown:items,omitted:[],rows,limit:rows};
+  }
+  function collectShorts(data, model, options = {}) {
+    const raw = Array.isArray(data.shortCandidates) ? data.shortCandidates : [];
+    const viewerCopyFn = options.viewerCopy || (b => ({ title: title(b), watchLead: b.whyWatch || b.whatHappened || "" }));
+    const normalizeInterval = (iv, videoId, b) => ({
+      ...iv,
+      broadcastId: iv.broadcastId || b?.id || null,
+      broadcastTitle: iv.broadcastTitle || (b ? viewerCopyFn(b).title : null),
+      broadcastDate: iv.broadcastDate || b?.broadcastDate || null,
+      editSeekSec: Number.isFinite(iv.editStart) ? seekSec(iv.editStart, iv.editEnd) : iv.editSeekSec,
+      sourceSeekSec: Number.isFinite(iv.sourceStart) ? seekSec(iv.sourceStart, iv.sourceEnd) : iv.sourceSeekSec,
+      editSeekUrl: resolveIntervalEditUrl(iv, videoId),
+      sourceSeekUrl: resolveIntervalSourceUrl(iv, b)
+    });
+    const out = [];
+    const seen = new Set();
+    for (const s of raw) {
+      if ((!s?.videoId && !s?.url) || s.matchStatus === "held" || s.playbackStatus === "withdrawn") continue;
+      const key = s.videoId || s.url;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const related = Array.isArray(s.relatedBroadcasts) ? s.relatedBroadcasts : [];
+      const normIvs = (s.verifiedIntervals || []).map(iv => {
+        const tb = model.broadcastMap.get(iv.broadcastId) || (iv.sourceVideoId ? model.broadcastMap.get(`chzzk:${iv.sourceVideoId}`) : null);
+        return normalizeInterval(iv, s.videoId, tb);
+      });
+      out.push({
+        ...s,
+        videoKind: "youtube_short",
+        isShort: true,
+        _cohortBounds: model?.shortCohortBounds || lastShortCohortBounds || DEFAULT_SHORT_BOUNDS,
+        categories: Array.isArray(s.categories) ? [...s.categories] : [],
+        ownCategories: Array.isArray(s.ownCategories) ? [...s.ownCategories] : (Array.isArray(s.categories) ? [...s.categories] : []),
+        verifiedIntervals: normIvs,
+        relatedBroadcasts: related.map(rb => ({
+          ...rb,
+          intervals: (rb.intervals || []).map(iv => normalizeInterval(iv, s.videoId, model.broadcastMap.get(rb.broadcastId)))
+        }))
+      });
+    }
+    if (data?.mode !== "fixture" && out.length >= 6) {
+      const sp = activePack(model, data).scoringProfile || {};
+      const megaQ = Number.isFinite(Number(sp.megaQuotaRatio)) ? Math.min(0.18, Math.max(0.10, Number(sp.megaQuotaRatio))) : 0.14;
+      const hitQ = Number.isFinite(Number(sp.hitQuotaRatio)) ? Math.min(0.44, Math.max(0.34, Number(sp.hitQuotaRatio))) : 0.40;
+      const keyQ = Number.isFinite(Number(sp.keyQuotaRatio)) ? Math.min(0.45, Math.max(0.15, Number(sp.keyQuotaRatio))) : 0.28;
+      const megaPlusHit = Math.min(0.58, Math.max(0.50, megaQ + hitQ));
+      const playableShorts = out.filter(s => !isUnplayableDeadVideo(s));
+      const rawMap = new Map();
+      const rawScores = [];
+      for (const s of playableShorts) {
+        const rb = rawShortScoreBreakdown(s);
+        rawMap.set(s, rb);
+        if (Number.isFinite(rb.total)) rawScores.push(rb.total);
+      }
+      rawScores.sort((a, b) => a - b);
+      if (rawScores.length >= 6) {
+        let qMega = Math.max(10, sortedQuantile(rawScores, 1 - megaQ));
+        let qKey = Math.min(qMega - 1.5, sortedQuantile(rawScores, 1 - keyQ));
+        let qHit = Math.min(qKey - 1.5, sortedQuantile(rawScores, 1 - megaPlusHit));
+        if (qHit < 2) qHit = Math.max(1, sortedQuantile(rawScores, 1 - megaPlusHit));
+        const maxRaw = Math.max(99, rawScores[rawScores.length - 1] || 99);
+        const anchors = [[0, 0], [qHit, 68], [qKey, 78], [qMega, 85], [maxRaw, 99]];
+        for (const s of playableShorts) {
+          const rb = rawMap.get(s);
+          s._rawBreakdown = rb;
+          s._calibratedTotal = Math.round(piecewiseLinearCalibrate(rb.total, anchors) * 10) / 10;
+          s._hitAnchor = 68;
+          s._megaAnchor = 85;
+        }
+      }
+    }
+    return out;
+  }
+  function collectReplays(data, model) {
+    const raw = Array.isArray(data.replayCandidates) ? data.replayCandidates : [];
+    return raw.map(r => {
+      const b = r.broadcastId ? model.broadcastMap.get(r.broadcastId) : null;
+      return {
+        ...r,
+        categories: [...new Set([...(r.categories || []), ...(b?.categories || [])])],
+        topicActivityIds: [...new Set([...(r.topicActivityIds || []), ...(b?.eventIds || [])])]
+      };
+    });
+  }
+  const apiRef = { metricTypes, title, resolveBroadcastCardTitle, why, categoryLabel, categoryNames, hasCategory, categoryAliasesFor, categoryChapter, approvedPreviewOrigin, imagePath, thumbnailFor, scenes, knownMetric, metricForDisplay, metrics, normalize, stateFromQuery, queryFromState,
+    withChannelPack,
+    seekSec, isUnplayableDeadVideo, youtubeThumbUrl, compactThumbUrl, youtubeThumbSrcset, resolveIntervalEditUrl, resolveIntervalSourceUrl, normalizeDisplayRole, isUsableWatchProse, conciseWatchContext, resolveTargetVideo,
+    collectEdits, collectShorts, collectReplays, computeConcaveAnnualKeyBudget, editBroadcastDates, describeEditDate, editInPeriod, editMatchesCategory, editMatchesScope, filterScopedEdits, categoryFacetCounts, emptyRecoveryOptions,
+    DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, useAllReplaysInScope, useAllEditsInScope,
+    resolveWatchpartyFlag, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, resolveEditDisplayMap,
+    isCanonicalCollabEvent, classifyTopicGroup, broadcastSegments, contextualBroadcastCopy,
+    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, selectMonth, clearFilters, includeAllMatching, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents };
+  return apiRef;
+});

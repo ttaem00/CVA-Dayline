@@ -1,0 +1,563 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock } from './activity-extractor.mjs';
+import { loadSharedEngine } from './deps.mjs';
+import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+
+const VALID_INPUT_TYPES = new Set(['tournament', 'server', 'collab', 'story', 'event', 'watchparty']);
+const VALID_ROLES = new Set(['actual_participation', 'practice', 'spectating', 'prep', 'recap', 'mention']);
+
+function sanitizeActivityId(rawId, title, type) {
+  const clean = String(rawId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  if (/^[a-z0-9][a-z0-9_-]{1,63}$/.test(clean)) return clean;
+  const prefix = type === 'tournament' ? 'trn' : (type === 'server' ? 'srv' : (type === 'collab' ? 'col' : (type === 'watchparty' ? 'wp' : 'story')));
+  const hash = createHash('sha1').update(`${type}:${title}`, 'utf8').digest('hex').slice(0, 8);
+  return `${prefix}-${hash}`;
+}
+
+export async function exportCurationCorpus(workspaceDir, {
+  outPath = '',
+  rootDir = undefined,
+  nowMs = Date.now(),
+} = {}) {
+  const paths = resolveWorkspacePaths(workspaceDir);
+  const wsCfg = existsSync(paths.configPath)
+    ? JSON.parse(await readFile(paths.configPath, 'utf8'))
+    : {};
+  const store = await openDaylineStore(workspaceDir, { rootDir });
+  try {
+    const [{ results: recordRows }, { results: editRows }, { results: actRows }, { results: memRows }] = await Promise.all([
+      store.DB.prepare(
+        `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
+         FROM broadcast_records WHERE local_date IS NOT NULL ORDER BY local_date ASC, start_at ASC`
+      ).all(),
+      store.DB.prepare(
+        `SELECT video_id, title, published_on, video_kind, metadata_json
+         FROM dayline_archive_videos
+         WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_full_replay')
+           AND COALESCE(playback_status, '') <> 'withdrawn'
+           AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
+         ORDER BY published_on DESC LIMIT 400`
+      ).all(),
+      store.DB.prepare(
+        `SELECT activity_id, title, activity_type, aliases_json, summary, source_ids_json
+         FROM dayline_activities WHERE withdrawn = 0 ORDER BY activity_id ASC`
+      ).all(),
+      store.DB.prepare(
+        `SELECT activity_id, broadcast_key, local_date, participation_role
+         FROM dayline_activity_memberships ORDER BY local_date ASC`
+      ).all(),
+    ]);
+
+    const broadcasts = (recordRows || []).map((r) => {
+      let details = {};
+      try { details = JSON.parse(r.details_json || '{}'); } catch { details = {}; }
+      const sMs = Date.parse(r.start_at);
+      const eMs = Date.parse(r.end_at);
+      const durationHours = (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs)
+        ? Math.round(((eMs - sMs) / 3_600_000) * 10) / 10
+        : null;
+      const changes = Array.isArray(details.changes)
+        ? details.changes.slice(0, 8).map((c) => ({
+            category: c?.category || '',
+            title: String(c?.title || '').slice(0, 90),
+          }))
+        : [];
+      return {
+        broadcastKey: resolveRecordBroadcastKey(r),
+        date: r.local_date,
+        durationHours,
+        category: r.category || '',
+        title: r.title || '',
+        peakViewers: details?.metrics?.peakViewers?.value ?? null,
+        vodViews: details?.metrics?.vodViews?.value ?? null,
+        ...(changes.length ? { changes } : {}),
+      };
+    });
+
+    const youtubeEdits = (editRows || []).map((v) => {
+      let meta = {};
+      try { meta = JSON.parse(v.metadata_json || '{}'); } catch { meta = {}; }
+      return {
+        videoId: v.video_id,
+        videoKind: v.video_kind,
+        publishedOn: v.published_on || '',
+        title: v.title || '',
+        durationSeconds: meta.durationSeconds ?? null,
+      };
+    });
+
+    const membersByAct = new Map();
+    for (const m of memRows || []) {
+      if (!membersByAct.has(m.activity_id)) membersByAct.set(m.activity_id, []);
+      membersByAct.get(m.activity_id).push({
+        broadcastKey: m.broadcast_key,
+        date: m.local_date,
+        role: m.participation_role,
+      });
+    }
+
+    const currentActivities = (actRows || []).map((a) => ({
+      id: a.activity_id,
+      title: a.title,
+      type: a.activity_type === 'event' ? 'story' : a.activity_type,
+      summary: a.summary || '',
+      members: membersByAct.get(a.activity_id) || [],
+    }));
+
+    const bracketClusters = new Map();
+    const worldcupMentions = [];
+    const cupMentions = [];
+    const watchpartyMentions = [];
+    const serverMentions = [];
+    const collabMentions = [];
+    for (const b of broadcasts) {
+      for (const m of String(b.title || '').matchAll(/[\[【]([^\]】]{2,36})[\]】]/g)) {
+        const tag = String(m[1] || '').trim();
+        if (!tag || /^\d{2,4}[.\-/]\d{1,2}[.\-/]\d{1,2}$/.test(tag)) continue;
+        if (wsCfg?.streamer?.name && tag.toLowerCase() === String(wsCfg.streamer.name).toLowerCase()) continue;
+        const norm = tag.toLowerCase().replace(/\s+/g, '');
+        if (!bracketClusters.has(norm)) bracketClusters.set(norm, { tag, dates: new Set(), count: 0 });
+        bracketClusters.get(norm).dates.add(b.date);
+        bracketClusters.get(norm).count += 1;
+      }
+      if (/월드컵/.test(b.title || '')) {
+        worldcupMentions.push({ broadcastKey: b.broadcastKey, date: b.date, title: b.title });
+      }
+      if (/(?:대회|(?<![가-힣A-Za-z])컵(?![가-힣])|[가-힣A-Za-z]{2,}컵|내전|스크림|드래프트|결승|\bcup\b)/i.test(b.title || '')) {
+        cupMentions.push({ broadcastKey: b.broadcastKey, date: b.date, title: b.title });
+      }
+      if (/같이\s*보기|입중계|중계방|응원방|watch\s*party|관전/i.test(b.title || '')) {
+        watchpartyMentions.push({ broadcastKey: b.broadcastKey, date: b.date, title: b.title });
+      }
+      if (/서버|생존기|살아남기|밸리|타운|아일랜드|농장/.test(b.title || '')) {
+        serverMentions.push({ broadcastKey: b.broadcastKey, date: b.date, title: b.title });
+      }
+      if (/합방|\bw\.|\bwith\b|내전|스크림/.test(b.title || '')) {
+        collabMentions.push({ broadcastKey: b.broadcastKey, date: b.date, title: b.title });
+      }
+    }
+    const candidateSignals = {
+      bracketTags: [...bracketClusters.values()]
+        .map((c) => ({ tag: c.tag, dates: [...c.dates].sort(), count: c.count }))
+        .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+        .slice(0, 60),
+      worldcupMentions: worldcupMentions.slice(0, 40),
+      cupMentions: cupMentions.slice(0, 60),
+      watchpartyMentions: watchpartyMentions.slice(0, 80),
+      serverMentions: serverMentions.slice(0, 80),
+      collabMentions: collabMentions.slice(0, 80),
+    };
+
+    const corpus = {
+      schema: 'cva-dayline.curation-corpus.v2',
+      exportedAt: new Date(nowMs).toISOString(),
+      streamer: {
+        name: wsCfg?.streamer?.name || '',
+        channelId: wsCfg?.streamer?.channelId || '',
+        youtubeChannelId: wsCfg?.streamer?.youtubeChannelId || '',
+      },
+      candidateSignals,
+      llmOptimizationSignals: await (async () => {
+        let aliasEngine = null;
+        try {
+          const eng = await loadSharedEngine(rootDir);
+          let rawPack = null;
+          const packCfgPath = `${paths.channelPackDir}/streamer.config.json`;
+          if (existsSync(packCfgPath)) {
+            const [s, t, c] = await Promise.all([
+              readFile(packCfgPath, 'utf8').then(JSON.parse).catch(() => null),
+              readFile(`${paths.channelPackDir}/taxonomy.json`, 'utf8').then(JSON.parse).catch(() => ({})),
+              readFile(`${paths.channelPackDir}/curation-overrides.json`, 'utf8').then(JSON.parse).catch(() => ({})),
+            ]);
+            if (s) rawPack = { schemaVersion: 1, streamer: s, taxonomy: t, curation: c };
+          }
+          aliasEngine = rawPack && eng?.categoryAliases?.createCategoryAliasEngine
+            ? eng.categoryAliases.createCategoryAliasEngine(rawPack)
+            : eng?.categoryAliases;
+        } catch {
+          aliasEngine = null;
+        }
+        const uncategorizedEdits = [];
+        for (const v of youtubeEdits) {
+          if (v.videoKind !== 'youtube_edit') continue;
+          const cats = aliasEngine?.detectTextCategories ? aliasEngine.detectTextCategories(v.title) : [];
+          if (!cats.some((c) => c && c !== 'talk')) {
+            uncategorizedEdits.push({ videoId: v.videoId, title: v.title, publishedOn: v.publishedOn });
+          }
+        }
+        const crypticOrMultiPartBroadcasts = [];
+        const rawCatCounts = new Map();
+        const prefixCounts = new Map();
+        for (const b of broadcasts) {
+          if (b.category) rawCatCounts.set(b.category, (rawCatCounts.get(b.category) || 0) + 1);
+          for (const ch of b.changes || []) {
+            if (ch?.category) rawCatCounts.set(ch.category, (rawCatCounts.get(ch.category) || 0) + 1);
+          }
+          const t = String(b.title || '').trim();
+          const pm = /^(?:\[([^\]]{1,32})\]|【([^】]{1,32})】)/.exec(t);
+          if (pm) {
+            const pTxt = String(pm[1] || pm[2] || '').trim();
+            if (pTxt) prefixCounts.set(pTxt, (prefixCounts.get(pTxt) || 0) + 1);
+          }
+          const isMultiPart = /\s(?:\+|·|\/)\s|(?:1부|2부|part\s*\d)/i.test(t) || (b.changes?.length || 0) >= 2;
+          const isGeneric = /^(?:잡담|소통|겜|게임|방송|ㅎㅇ|하이|테스트|\?+)$/i.test(t);
+          if (isMultiPart || isGeneric) {
+            crypticOrMultiPartBroadcasts.push({
+              broadcastKey: b.broadcastKey,
+              date: b.date,
+              title: b.title,
+              category: b.category,
+              changeCount: b.changes?.length || 0,
+            });
+          }
+        }
+        return {
+          uncategorizedEdits: uncategorizedEdits.slice(0, 60),
+          crypticOrMultiPartBroadcasts: crypticOrMultiPartBroadcasts.slice(0, 60),
+          observedRawCategories: [...rawCatCounts.entries()]
+            .map(([category, count]) => ({ category, count }))
+            .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category)),
+          detectedTitlePrefixes: [...prefixCounts.entries()]
+            .filter(([, count]) => count >= 2)
+            .map(([prefix, count]) => ({ prefix, count }))
+            .sort((a, b) => b.count - a.count || a.prefix.localeCompare(b.prefix))
+            .slice(0, 40),
+        };
+      })(),
+      broadcasts,
+      youtubeEdits,
+      currentActivities,
+    };
+
+    if (outPath) {
+      await mkdir(dirname(outPath), { recursive: true });
+      await writeFile(outPath, JSON.stringify(corpus, null, 2) + '\n', 'utf8');
+    }
+
+    return {
+      ok: true,
+      workspace: paths.root,
+      outPath: outPath || null,
+      counts: {
+        broadcasts: broadcasts.length,
+        youtubeEdits: youtubeEdits.length,
+        currentActivities: currentActivities.length,
+      },
+      corpus,
+    };
+  } finally {
+    store.close();
+  }
+}
+
+export async function applyCuratedActivities(workspaceDir, {
+  inputPath = '',
+  payload = null,
+  replaceAuto = true,
+  rootDir = undefined,
+  nowMs = Date.now(),
+} = {}) {
+  return withActivityLock(workspaceDir, async () => {
+  const paths = resolveWorkspacePaths(workspaceDir);
+  const wsCfg = existsSync(paths.configPath)
+    ? JSON.parse(await readFile(paths.configPath, 'utf8'))
+    : {};
+  const channelId = wsCfg?.streamer?.channelId || 'streamer';
+
+  let raw = payload;
+  if (!raw) {
+    if (!inputPath) throw new Error('CURATE_INPUT_REQUIRED');
+    raw = JSON.parse(await readFile(inputPath, 'utf8'));
+  }
+  const channelPackPatch = raw?.channelPackPatch && typeof raw.channelPackPatch === 'object' ? raw.channelPackPatch : null;
+  const broadcastCurations = Array.isArray(raw?.broadcastCurations) ? raw.broadcastCurations : [];
+  const hasActivitiesArray = Array.isArray(raw) || Array.isArray(raw?.activities);
+  const activitiesIn = hasActivitiesArray
+    ? (Array.isArray(raw) ? raw : raw.activities)
+    : ((channelPackPatch || broadcastCurations.length || Array.isArray(raw?.withdrawnIds)) ? [] : null);
+  if (!activitiesIn) throw new Error('CURATE_ACTIVITIES_ARRAY_REQUIRED');
+  const withdrawnIds = Array.isArray(raw?.withdrawnIds)
+    ? raw.withdrawnIds.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+
+  const nowIso = new Date(nowMs).toISOString();
+  const store = await openDaylineStore(workspaceDir, { rootDir });
+  try {
+    const [{ results: recordRows }, { results: existingActs }] = await Promise.all([
+      store.DB.prepare(
+        `SELECT source, record_id, local_date, details_json FROM broadcast_records WHERE local_date IS NOT NULL`
+      ).all(),
+      store.DB.prepare(
+        `SELECT activity_id, source_ids_json, withdrawn FROM dayline_activities`
+      ).all(),
+    ]);
+
+    const recordByKey = new Map();
+    const recordsByDate = new Map();
+    for (const r of recordRows || []) {
+      const broadcastKey = resolveRecordBroadcastKey(r);
+      const item = { broadcastKey, date: r.local_date };
+      recordByKey.set(broadcastKey, item);
+      if (!recordsByDate.has(r.local_date)) recordsByDate.set(r.local_date, []);
+      recordsByDate.get(r.local_date).push(item);
+    }
+
+    const withdrawnExisting = new Set();
+    const existingAutoIds = [];
+    for (const row of existingActs || []) {
+      let sources = [];
+      try { sources = JSON.parse(row.source_ids_json || '[]'); } catch { sources = []; }
+      if (row.withdrawn === 1) withdrawnExisting.add(row.activity_id);
+      if (sources.includes('auto_extracted')) existingAutoIds.push(row.activity_id);
+    }
+
+    const statements = [];
+    for (const wid of withdrawnIds) {
+      statements.push(store.DB.prepare(
+        `UPDATE dayline_activities SET withdrawn = 1, updated_at = ? WHERE activity_id = ?`
+      ).bind(nowIso, wid));
+      withdrawnExisting.add(wid);
+    }
+
+    const normalized = [];
+    for (const item of activitiesIn) {
+      if (!item || typeof item !== 'object') throw new Error('INVALID_CURATED_ACTIVITY_ENTRY');
+      const title = String(item.title || '').trim();
+      if (!title) throw new Error('CURATED_ACTIVITY_TITLE_REQUIRED');
+      const rawType = String(item.type || item.activityType || '').trim().toLowerCase();
+      if (!VALID_INPUT_TYPES.has(rawType)) {
+        throw new Error(`INVALID_ACTIVITY_TYPE:${rawType}`);
+      }
+      const id = sanitizeActivityId(item.id || item.activityId, title, rawType);
+      if (withdrawnExisting.has(id)) continue;
+
+      const resolvedMembers = new Map();
+      const addResolved = (broadcastKey, date, roleRaw = 'actual_participation', evidence = '') => {
+        if (!broadcastKey || !date) return;
+        const role = VALID_ROLES.has(roleRaw) ? roleRaw : 'actual_participation';
+        const isActual = role === 'actual_participation' ? 1 : 0;
+        const uniq = `${broadcastKey}|${date}|${role}`;
+        if (!resolvedMembers.has(uniq)) {
+          resolvedMembers.set(uniq, {
+            broadcastKey,
+            date,
+            role,
+            isActual,
+            evidence: String(evidence || title).slice(0, 120),
+          });
+        }
+      };
+
+      for (const m of Array.isArray(item.members) ? item.members : []) {
+        if (!m || typeof m !== 'object') continue;
+        const rec = recordByKey.get(String(m.broadcastKey || ''));
+        const date = String(m.date || rec?.date || '').trim();
+        const bk = rec?.broadcastKey || String(m.broadcastKey || '').trim();
+        addResolved(bk, date, String(m.role || 'actual_participation'), String(m.evidence || title));
+      }
+      for (const bkRaw of Array.isArray(item.broadcastKeys) ? item.broadcastKeys : []) {
+        const rec = recordByKey.get(String(bkRaw || ''));
+        if (rec) addResolved(rec.broadcastKey, rec.date, 'actual_participation', title);
+      }
+      const defaultRole = rawType === 'watchparty' ? 'spectating' : 'actual_participation';
+      for (const dRaw of Array.isArray(item.dates) ? item.dates : []) {
+        const dStr = String(dRaw || '').trim();
+        for (const rec of recordsByDate.get(dStr) || []) {
+          addResolved(rec.broadcastKey, rec.date, defaultRole, title);
+        }
+      }
+
+      if (!resolvedMembers.size) continue;
+
+      const dates = [...new Set([...resolvedMembers.values()].map((m) => m.date))].sort();
+      const officialRanges = Array.isArray(item.officialRanges) && item.officialRanges.length
+        ? item.officialRanges
+        : dates.map((d) => ({ startDate: d, endDate: d }));
+      const aliases = [...new Set([title, ...(Array.isArray(item.aliases) ? item.aliases.map((a) => String(a || '').trim()).filter(Boolean) : [])])];
+
+      const semanticType = (rawType === 'story' || rawType === 'event') ? 'story' : rawType;
+      normalized.push({
+        id,
+        title,
+        semanticType,
+        dbType: (semanticType === 'story' || semanticType === 'watchparty') ? 'event' : semanticType,
+        aliases,
+        officialRanges,
+        summary: String(item.summary || `${dates[0]} ~ ${dates.at(-1)} (${dates.length}회)`),
+        members: [...resolvedMembers.values()].map((m) => (
+          semanticType === 'watchparty'
+            ? { ...m, role: 'spectating', isActual: 0 }
+            : m
+        )),
+      });
+    }
+
+    const appliedIds = new Set(normalized.map((a) => a.id));
+    const deletedAutoIds = [];
+    if (hasActivitiesArray && replaceAuto) {
+      for (const autoId of existingAutoIds) {
+        if (appliedIds.has(autoId) || withdrawnExisting.has(autoId)) continue;
+        statements.push(store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(autoId));
+        statements.push(store.DB.prepare('DELETE FROM dayline_activities WHERE activity_id = ?').bind(autoId));
+        deletedAutoIds.push(autoId);
+      }
+    }
+
+    for (const act of normalized) {
+      statements.push(store.DB.prepare(`
+        INSERT INTO dayline_activities
+          (activity_id, channel_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        ON CONFLICT(activity_id) DO UPDATE SET
+          title = excluded.title,
+          activity_type = excluded.activity_type,
+          official_ranges_json = excluded.official_ranges_json,
+          aliases_json = excluded.aliases_json,
+          summary = excluded.summary,
+          source_ids_json = excluded.source_ids_json,
+          withdrawn = 0,
+          updated_at = excluded.updated_at
+      `).bind(
+        act.id,
+        channelId,
+        act.title,
+        act.dbType,
+        JSON.stringify(act.officialRanges),
+        JSON.stringify(act.aliases),
+        act.summary,
+        JSON.stringify(act.semanticType === 'watchparty' ? ['agent_curated', 'watchparty'] : ['agent_curated']),
+        nowIso,
+      ));
+
+      statements.push(store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(act.id));
+      for (const m of act.members) {
+        statements.push(store.DB.prepare(`
+          INSERT INTO dayline_activity_memberships
+            (activity_id, broadcast_key, local_date, participation_role, is_actual_participation, evidence, source_ids_json, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(activity_id, broadcast_key, local_date, participation_role) DO UPDATE SET
+            is_actual_participation = excluded.is_actual_participation,
+            evidence = excluded.evidence,
+            updated_at = excluded.updated_at
+        `).bind(
+          act.id,
+          m.broadcastKey,
+          m.date,
+          m.role,
+          m.isActual,
+          m.evidence,
+          JSON.stringify(['agent_curated']),
+          nowIso,
+        ));
+      }
+    }
+
+    let broadcastCurationsApplied = 0;
+    for (const bc of broadcastCurations) {
+      const bKey = String(bc?.broadcastKey || '').trim();
+      if (!bKey) continue;
+      const isKeyFlag = bc?.isKey === true ? 1 : (bc?.isKey === false ? 0 : null);
+      const roleLabel = bc?.roleLabel != null ? String(bc.roleLabel).trim() : '';
+      const displayTitle = bc?.displayTitle != null ? String(bc.displayTitle).trim() : '';
+      const whatHappened = bc?.whatHappened != null ? String(bc.whatHappened).trim() : '';
+      const whyWatch = bc?.whyWatch != null ? String(bc.whyWatch).trim() : '';
+      const gameChaptersJson = Array.isArray(bc?.gameChapters) ? JSON.stringify(bc.gameChapters) : null;
+      const scenesJson = Array.isArray(bc?.scenes) ? JSON.stringify(bc.scenes) : null;
+      statements.push(store.DB.prepare(`
+        INSERT INTO dayline_curations
+          (broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch, scenes_json, game_chapters_json, manager_locked, withdrawn, updated_at)
+        VALUES (?, ?, COALESCE(?, 0), 'llm_blind', ?, ?, ?, ?, COALESCE(?, '[]'), COALESCE(?, '[]'), 0, 0, ?)
+        ON CONFLICT(broadcast_key) DO UPDATE SET
+          is_key = COALESCE(?, dayline_curations.is_key),
+          role_label = CASE WHEN ? <> '' THEN ? ELSE dayline_curations.role_label END,
+          display_title = CASE WHEN ? <> '' THEN ? ELSE dayline_curations.display_title END,
+          what_happened = CASE WHEN ? <> '' THEN ? ELSE dayline_curations.what_happened END,
+          why_watch = CASE WHEN ? <> '' THEN ? ELSE dayline_curations.why_watch END,
+          scenes_json = COALESCE(?, dayline_curations.scenes_json),
+          game_chapters_json = COALESCE(?, dayline_curations.game_chapters_json),
+          withdrawn = 0,
+          updated_at = excluded.updated_at
+        WHERE COALESCE(dayline_curations.manager_locked, 0) = 0
+      `).bind(
+        bKey, channelId, isKeyFlag, roleLabel, displayTitle, whatHappened, whyWatch, scenesJson, gameChaptersJson, nowIso,
+        isKeyFlag, roleLabel, roleLabel, displayTitle, displayTitle, whatHappened, whatHappened, whyWatch, whyWatch, scenesJson, gameChaptersJson,
+      ));
+      broadcastCurationsApplied += 1;
+    }
+
+    if (statements.length) {
+      await store.DB.batch(statements);
+    }
+
+    const maxBroadcastDate = (recordRows || [])
+      .map((r) => String(r.local_date || ''))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort()
+      .at(-1) || '';
+    if (maxBroadcastDate && (normalized.length > 0 || withdrawnIds.length > 0)) {
+      await store.saveDaemonState({ activities_curated_through_date: maxBroadcastDate, updated_at: nowIso });
+    }
+
+    const storyIds = [];
+    const collabIds = [];
+    const serverIds = [];
+    const tournamentIds = [];
+    const watchpartyIds = [];
+    const { results: liveActs } = await store.DB.prepare(
+      `SELECT activity_id, activity_type, source_ids_json FROM dayline_activities WHERE withdrawn = 0`
+    ).all();
+    for (const row of liveActs || []) {
+      let srcIds = [];
+      try { srcIds = JSON.parse(row.source_ids_json || '[]'); } catch { srcIds = []; }
+      if (srcIds.includes('watchparty')) watchpartyIds.push(row.activity_id);
+      else if (row.activity_type === 'event') storyIds.push(row.activity_id);
+      else if (row.activity_type === 'collab') collabIds.push(row.activity_id);
+      else if (row.activity_type === 'server') serverIds.push(row.activity_id);
+      else if (row.activity_type === 'tournament') tournamentIds.push(row.activity_id);
+    }
+
+    const taxSync = await syncTaxonomyAndPackFiles(workspaceDir, {
+      storyIds,
+      collabIds,
+      serverIds,
+      tournamentIds,
+      watchpartyIds,
+      removeIds: [...withdrawnExisting],
+      replaceAutoManagedIds: hasActivitiesArray && replaceAuto,
+      previousManagedIds: deletedAutoIds,
+      exclusiveBuckets: hasActivitiesArray,
+      streamerPatch: channelPackPatch?.streamer || null,
+      taxonomyPatch: channelPackPatch?.taxonomy || null,
+      curationPatch: channelPackPatch?.curation || null,
+      rootDir,
+    });
+
+    return {
+      ok: true,
+      appliedCount: normalized.length,
+      deletedAutoCount: deletedAutoIds.length,
+      withdrawnCount: withdrawnIds.length,
+      broadcastCurationsApplied,
+      taxonomyUpdated: Boolean(taxSync.updated),
+      packUpdated: Boolean(taxSync.updated),
+      byType: {
+        tournament: normalized.filter((a) => a.semanticType === 'tournament').length,
+        server: normalized.filter((a) => a.semanticType === 'server').length,
+        collab: normalized.filter((a) => a.semanticType === 'collab').length,
+        story: normalized.filter((a) => a.semanticType === 'story').length,
+        watchparty: normalized.filter((a) => a.semanticType === 'watchparty').length,
+      },
+    };
+  } finally {
+    store.close();
+  }
+  });
+}

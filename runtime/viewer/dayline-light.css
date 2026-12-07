@@ -1,0 +1,432 @@
+/* Approved DAYLINE light target, 2026-11-17. Adapted from Elio's public
+   tools/cva_design_system/tokens.js profiles.cham.cssVariables: four consumed colors.
+   This is a compiled/adapted palette snapshot, not a runtime token loader or sync.
+   Product surfaces/actions retain the approved DAYLINE layout and original artwork. */
+:root[data-theme=light] {
+  color-scheme:light;
+  --cham-text:#332D27; --cham-muted:#66594C;
+  --cham-orange:#ED8B3A; --cham-accent-text:#9B4315;
+}
+:root[data-theme=light] body:not(.admin-body):has(> .preview-topbar) {
+  --canvas:#faf5ed; --cream:#fff6e8; --paper:#fffcf7;
+  --surface:#fffcf7; --surface-soft:#f8edde;
+  --ink:var(--cham-text); --muted:var(--cham-muted);
+  --line:#ddcbb7; --grid-line:#e7d9c8;
+  --accent:var(--cham-accent-text); --accent-soft:#ffe5c2;
+  --review-peach:var(--cham-accent-text); --review-peach-fill:#f5a531;
+  --status-confirmed-bg:#ffe3b8; --status-tentative-bg:#eee3f5;
+  --status-actual-bg:#dcecdf; --status-off:#6c5f53; --status-off-bg:#f0e7db;
+  background:var(--canvas); color:var(--ink); accent-color:var(--accent);
+}
+:root[data-theme=light] body:not(.admin-body) .preview-topbar {
+  background:#fff6e8; border-bottom-color:#e8cfae; color:var(--ink);
+  --surface:#fffaf2; --surface-soft:#ffebd0;
+}
+:root[data-theme=light] .preview-brand strong { color:#8e3e12; }
+:root[data-theme=light] .preview-topbar .preview-nav { background:#f4e7d6;border-color:#e1cbb1; }
+:root[data-theme=light] .preview-topbar .preview-nav > button.current {
+  background:#fffdf8; border-color:#c9935d; color:#8e3e12;
+  box-shadow:0 1px 3px #8e3e1214;
+}
+:root[data-theme=light] .preview-topbar .theme-toggle {
+  background:#fffaf2; border-color:#b99163; color:#70431f;
+}
+:root[data-theme=light] body:not(.admin-body) .calendar-stage .hero {
+  background:linear-gradient(115deg,#ffdfa1,#ffbe69 58%,#f4a05b);
+  border-color:#d69a55; color:#482c16;
+}
+:root[data-theme=light] .calendar-stage .hero h1 {color:#482c16;text-shadow:none;}
+:root[data-theme=light] .calendar-stage .hero-next,
+:root[data-theme=light] .calendar-stage .hero-next > :is(span,strong) {color:#533118;opacity:1;}
+:root[data-theme=light] .calendar-stage :is(.sheet,.archive-workspace) {
+  background:var(--surface);border-color:#deccb6;box-shadow:0 5px 24px #784a1510;
+}
+:root[data-theme=light] .calendar-stage .calendar .weekday {background:#f8ecdc;color:#66594c;}
+:root[data-theme=light] .calendar-stage .calendar .weekday:first-child {color:#a34a36;}
+:root[data-theme=light] .calendar-stage .calendar .weekday:last-child {color:#47678e;}
+:root[data-theme=light] .calendar-stage .calendar-day {background:#fffdf8;}
+:root[data-theme=light] .calendar-stage .calendar-day:not(:has(.calendar-event,.has-record,.mobile-plan-content)) {background:#fcf7ef;}
+:root[data-theme=light] .calendar-stage .calendar-day:is(:nth-child(7n+1),:nth-child(7n)) {background:#fff5e6;}
+:root[data-theme=light] .calendar-stage .calendar-blank.adjacent-month {background:#f4ecdf;}
+:root[data-theme=light] .calendar-stage .adjacent-date {color:#776959;opacity:1;}
+:root[data-theme=light] .calendar-stage .calendar-day:is(.today,:has(.mobile-date[aria-pressed=true])) {
+  background:#fff0d5; box-shadow:inset 0 0 0 2px #aa4b13;
+}
+:root[data-theme=light] .calendar-stage .calendar-day.today {outline-color:#aa4b13;}
+:root[data-theme=light] .calendar-stage :is(.today-label,.mobile-date[aria-pressed=true]) {color:#8b3e13;}
+:root[data-theme=light] .calendar-stage .calendar-event.off {background:#f1e8dc;border-color:#cebaa0;color:#6c5b4c;}
+:root[data-theme=light] .calendar-stage :is(.month-controls button,.month-controls input,.archive-back) {
+  background:#fcf5eb; border-color:#bd9f7b; color:var(--ink);
+}
+:root[data-theme=light] .calendar-stage .archive-results-heading .archive-back {background:transparent;border:0;color:var(--muted);}
+:root[data-theme=light] .calendar-stage .archive-search-input {background:#fffdf8;border-color:#a97948;}
+:root[data-theme=light] .calendar-stage .archive-main-search input {color:var(--ink);}
+:root[data-theme=light] .calendar-stage .archive-main-search input::placeholder {color:#736254;}
+:root[data-theme=light] .calendar-stage .archive-search-input:focus-within {outline:2px solid #9b4315;outline-offset:3px;}
+:root[data-theme=light] .calendar-stage :is(.archive-search-submit,.archive-options-apply) {
+  background:#f5a531;color:#3b2b23;border:1px solid #ad5f19;font-weight:700;
+}
+:root[data-theme=light] .calendar-stage :is(.archive-search-submit,.archive-options-apply):hover {background:#ed9825;}
+:root[data-theme=light] .archive-search-more {color:#76411c;}
+:root[data-theme=light] .archive-search-options[open]>.archive-search-more {background:#ffe7c6;}
+:root[data-theme=light] .calendar-stage.is-searching .archive-search-input {background:transparent;}
+:root[data-theme=light] .calendar-stage.is-searching .archive-search-input:focus-within {outline:none;}
+:root[data-theme=light] .calendar-stage.is-searching .archive-search-submit {
+  border-color:#d2af8e;color:#723a12;background:#fff0da;
+}
+:root[data-theme=light] .calendar-stage.is-searching .archive-search-submit:hover {background:#ffe0b5;}
+:root[data-theme=light] .archive-options-panel {box-shadow:0 12px 30px #74441c24;border-color:#d4b893;}
+:root[data-theme=light] .calendar-stage .calendar-live {background:#ffe0aa;border-color:#bd843a;color:#663811;}
+:root[data-theme=light] .calendar-stage .archive-result {background:#fffdf8;border-color:#ddcbb7;}
+:root[data-theme=light] .calendar-stage .day-panel {background:#fffcf7;color:var(--ink);}
+:root[data-theme=light] .calendar-stage .day-panel .dialog-heading {background:#fff1dd;border-bottom-color:#dfc5a3;}
+:root[data-theme=light] .calendar-stage .day-panel .related-link.enhanced-video {background:#fff8ef;border-color:#d7c2a7;}
+:root[data-theme=light] .day-panel::backdrop {background:#38291d88;}
+:root[data-theme=light] .notification-panel {background:#fffaf2;border-color:#ddcbb7;}
+:root[data-theme=light] ::selection {background:#ffd69d;color:#3b2b23;}
+
+/* Past-day outcomes stay legible beside full-color broadcast cards. */
+#calendar-section { --rest-surface:#eae4dd; --rest-border:#c6b7a8; --rest-text:#493c30; }
+:root[data-theme=dark] #calendar-section {
+  --rest-surface:#242931; --rest-border:#59616a; --rest-text:#eee9e2;
+}
+#calendar-section #calendar :is(.calendar-event.date-rest-card,.mobile-record-content.date-rest-plain) {
+  background:var(--rest-surface);
+  border:1px solid var(--rest-border);
+  color:var(--rest-text);
+}
+#calendar-section #calendar .date-rest-plain .date-rest-moon,
+#calendar-section #calendar .date-rest-card .date-rest-moon {
+  display:grid;
+  width:27px;
+  height:27px;
+  place-items:center;
+  border:1px solid var(--rest-border);
+  border-radius:50%;
+  font-size:19px;
+}
+#calendar-section #calendar :is(.date-rest-card,.date-rest-plain,.date-unverified-card) .date-overnight-note {
+  color:inherit;
+  opacity:.9;
+}
+#calendar-section #calendar .date-unverified-card {
+  overflow:hidden;
+  border:1px solid #5f5f5f;
+  background:#393939;
+  color:#fff;
+}
+#calendar-section #calendar .date-unverified-card::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:rgb(0 0 0 / .45);
+  pointer-events:none;
+}
+#calendar-section #calendar .date-unverified-card::after { display:none; }
+#calendar-section #calendar .date-unverified-mark {
+  display:grid;
+  width:23px;
+  height:23px;
+  place-items:center;
+  border:1px solid currentColor;
+  border-radius:50%;
+  font-size:14px;
+  font-weight:700;
+}
+@media(max-width:760px) {
+  #calendar-section #calendar :is(.date-rest-plain,.date-unverified-card) .date-rest-label {
+    font-size:clamp(9px,2.8vw,11px);
+    gap:2px;
+  }
+  #calendar-section #calendar .date-rest-plain .date-rest-moon,
+  #calendar-section #calendar .date-unverified-mark {
+    width:17px;
+    height:17px;
+    font-size:12px;
+  }
+}
+
+/* Keep the day's status in the first slot. An upload has its own labeled media slot. */
+#calendar-section #calendar .has-outcome-upload {
+  box-sizing:border-box;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr);
+  justify-items:stretch;
+  align-items:center;
+  gap:5px;
+  padding:8px 8px 6px;
+}
+#calendar-section #calendar .has-outcome-upload > .date-rest-content {
+  position:relative;
+  inset:auto;
+  transform:none;
+  align-items:flex-start;
+  justify-content:center;
+  gap:4px;
+  width:auto;
+  min-width:0;
+  line-height:1.2;
+}
+#calendar-section #calendar .has-outcome-upload .date-rest-label {
+  font-size:16px;
+  gap:4px;
+}
+#calendar-section #calendar .has-outcome-upload .date-rest-moon {
+  display:inline-block;
+  width:auto;
+  height:auto;
+  border:0;
+  font-size:17px;
+}
+#calendar-section #calendar .date-outcome-upload {
+  position:relative;
+  z-index:1;
+  display:flex;
+  min-width:0;
+  min-height:0;
+  max-width:100%;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  padding-block-start:5px;
+  border-block-start:1px solid var(--rest-border);
+}
+#calendar-section #calendar .date-outcome-upload-caption {
+  display:flex;
+  align-items:center;
+  gap:3px;
+  font-size:10px;
+  font-weight:700;
+  white-space:nowrap;
+}
+#calendar-section #calendar .date-outcome-platform {
+  display:block;
+  width:13px;
+  height:12px;
+  object-fit:contain;
+}
+#calendar-section #calendar .date-outcome-thumbnail {
+  position:relative;
+  display:block;
+  flex:0 1 82px;
+  align-self:center;
+  min-width:0;
+  max-width:100%;
+  aspect-ratio:16/9;
+  overflow:hidden;
+  border-radius:4px;
+  background:#272727;
+}
+#calendar-section #calendar .date-outcome-youtube-image {
+  position:static;
+  inset:auto;
+  display:block;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  filter:none;
+}
+#calendar-section #calendar .date-unverified-card .date-outcome-upload {
+  border-color:#636363;
+}
+#calendar-section #calendar .date-unverified-card .date-outcome-upload-caption {
+  color:#e9e9e9;
+}
+#calendar-section #calendar .date-unverified-card .date-outcome-platform,
+#calendar-section #calendar .date-unverified-card .date-outcome-thumbnail {
+  filter:grayscale(1);
+}
+#calendar-section #calendar .date-unverified-card .date-outcome-thumbnail::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:rgb(0 0 0 / .48);
+  pointer-events:none;
+}
+@media(min-width:761px) {
+  #calendar-section #calendar .mobile-record-content.has-outcome-upload { display:none; }
+}
+@media(min-width:1120px) {
+  #calendar-section #calendar .has-outcome-upload {
+    grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);
+    grid-template-rows:1fr;
+    gap:7px;
+    padding-inline:10px 8px;
+  }
+  #calendar-section #calendar .date-outcome-upload {
+    flex-direction:column;
+    align-items:stretch;
+    gap:4px;
+    padding-block-start:0;
+    padding-inline-start:6px;
+    border-block-start:0;
+    border-inline-start:1px solid var(--rest-border);
+  }
+  #calendar-section #calendar .date-outcome-thumbnail {
+    flex-basis:auto;
+    width:min(100%,82px);
+  }
+  #calendar-section #calendar .date-unverified-card .date-outcome-upload { border-inline-start-color:#636363; }
+}
+@media(min-width:761px) and (max-width:1119px) {
+  #calendar-section #calendar .date-outcome-upload { gap:3px; }
+  #calendar-section #calendar .date-outcome-upload-caption > span { display:none; }
+}
+@media(max-width:760px) {
+  #calendar-section #calendar .has-outcome-upload {
+    gap:0;
+    padding:0 2px 2px;
+    grid-template-rows:minmax(0,1fr) auto;
+  }
+  #calendar-section #calendar .has-outcome-upload > .date-rest-content {
+    align-items:center;
+    gap:2px;
+  }
+  #calendar-section #calendar .has-outcome-upload .date-rest-label {
+    flex-direction:row;
+    font-size:clamp(9px,2.8vw,11px);
+    gap:2px;
+  }
+  #calendar-section #calendar .has-outcome-upload :is(.date-rest-moon,.date-unverified-mark) {
+    width:auto;
+    height:auto;
+    font-size:11px;
+    border:0;
+  }
+  #calendar-section #calendar .date-outcome-upload {
+    min-height:15px;
+    padding-block-start:2px;
+  }
+  #calendar-section #calendar .date-outcome-thumbnail { flex:0 1 100%; border-radius:2px; }
+  #calendar-section #calendar .date-outcome-upload-caption {
+    position:absolute;
+    z-index:1;
+    inset:auto 1px 1px auto;
+    display:grid;
+    place-items:center;
+    width:11px;
+    height:8px;
+    background:rgb(0 0 0 / .78);
+    border-radius:2px;
+  }
+  #calendar-section #calendar .date-outcome-platform {width:9px;height:7px;}
+  #calendar-section #calendar .date-outcome-upload-caption > span { display:none; }
+}
+@media(max-width:350px) {
+  #calendar-section #calendar .has-outcome-upload :is(.date-rest-moon,.date-unverified-mark) { display:none; }
+}
+
+
+/* The rest-only card uses the shared centered status layout. */
+@media(min-width:761px) {
+  #calendar-section #calendar .calendar-event.date-unverified-card > .date-rest-content {
+    align-items:flex-start;
+  }
+  #calendar-section #calendar .calendar-event.date-unverified-card:not(.has-outcome-upload) > .date-rest-content {
+    inset-inline-start:9px;
+    transform:translateY(-50%);
+  }
+  #calendar-section #calendar :is(.date-rest-card,.date-unverified-card) .date-rest-moon {
+    width:auto;
+    height:auto;
+    border:0;
+  }
+  #calendar-section #calendar :is(.date-rest-card,.date-unverified-card) .date-overnight-note {
+    opacity:.78;
+    font-size:10px;
+  }
+  #calendar-section #calendar :is(.date-rest-card.has-outcome-upload,.date-unverified-card) .date-overnight-note {
+    width:100%;
+    max-width:84px;
+    text-align:start;
+  }
+}
+@media(min-width:1120px) {
+  #calendar-section #calendar .has-outcome-upload {
+    grid-template-columns:minmax(57px,.92fr) minmax(0,1.08fr);
+    gap:6px;
+  }
+  #calendar-section #calendar .has-outcome-upload .date-rest-label { font-size:clamp(14px,1.3vw,17px); }
+  #calendar-section #calendar .has-outcome-upload .date-unverified-mark {width:auto;height:auto;border:0;}
+}
+
+/* Match the optical weight of the rest label to the compact media caption. */
+#calendar-section {
+  --rest-surface:#f2ece3;
+  --rest-border:#d5c8ba;
+  --rest-moon:#876744;
+  --rest-caption:#674e39;
+}
+:root[data-theme=dark] #calendar-section {
+  --rest-moon:#c0a58a;
+  --rest-caption:#cebdac;
+}
+#calendar-section #calendar :is(.date-rest-card,.date-rest-plain) .date-rest-label {
+  gap:6px;
+  line-height:1.16;
+}
+#calendar-section #calendar :is(.date-rest-card,.date-rest-plain) .date-rest-moon {
+  position:relative;
+  display:inline-block;
+  flex:none;
+  inline-size:13px;
+  block-size:13px;
+  overflow:hidden;
+  border:0;
+  border-radius:50%;
+  margin-inline-end:0;
+  background:var(--rest-moon);
+  font-size:0;
+}
+#calendar-section #calendar :is(.date-rest-card,.date-rest-plain) .date-rest-moon::after {
+  content:"";
+  position:absolute;
+  inset:-27% auto auto 34%;
+  inline-size:100%;
+  block-size:100%;
+  border-radius:50%;
+  background:var(--rest-surface);
+}
+#calendar-section #calendar .date-outcome-upload-caption {
+  font-weight:650;
+  line-height:1.2;
+}
+#calendar-section #calendar :is(.date-rest-card,.date-rest-plain) .date-outcome-upload-caption {
+  color:var(--rest-caption);
+}
+#calendar-section #calendar .date-outcome-thumbnail {
+  box-sizing:border-box;
+  border:1px solid rgb(31 22 14 / .12);
+}
+@media(min-width:1120px) {
+  #calendar-section #calendar .date-outcome-upload {
+    gap:5px;
+    padding-inline-start:7px;
+    border-inline-start:0;
+  }
+  #calendar-section #calendar .date-outcome-upload::before {
+    content:"";
+    position:absolute;
+    inset:7px auto 3px 0;
+    inline-size:1px;
+    background:var(--rest-border);
+  }
+  #calendar-section #calendar .date-unverified-card .date-outcome-upload::before { background:#626262; }
+  #calendar-section #calendar .date-outcome-thumbnail { border-radius:6px; }
+}
+@media(max-width:760px) {
+  #calendar-section #calendar :is(.date-rest-card,.date-rest-plain) .date-rest-label { gap:3px; }
+  #calendar-section #calendar :is(.date-rest-card,.date-rest-plain) .date-rest-moon {
+    inline-size:10px;
+    block-size:10px;
+  }
+}
+@media(max-width:350px) {
+  #calendar-section #calendar .has-outcome-upload.date-rest-plain .date-rest-moon { display:none; }
+}
+
+#calendar-section #calendar .date-outcome-thumbnail { background-clip:padding-box; }
+@media(min-width:761px) {
+  #calendar-section #calendar :is(.date-rest-card,.date-unverified-card) .date-overnight-note { white-space:nowrap; }
+}

@@ -1,0 +1,357 @@
+#!/usr/bin/env node
+import { applyCuratedActivities, exportCurationCorpus } from '../src/curate.mjs';
+import { createSyncDaemon } from '../src/daemon.mjs';
+import { exportStaticSite } from '../src/export-static.mjs';
+import { discoverStreamerChannels, initWorkspace } from '../src/init.mjs';
+import { importLiveStats } from '../src/live-stats-import.mjs';
+import { syncExternalLiveStats } from '../src/live-stats-sync.mjs';
+import { publishPages } from '../src/publish-pages.mjs';
+import { applyScoringProfile, exportScoringDiagnostics } from '../src/score-profile.mjs';
+import { startDaylineServer } from '../src/server.mjs';
+import { generateServiceConfig } from '../src/service-templates.mjs';
+import { runSetup } from '../src/setup.mjs';
+import { runSyncOnce } from '../src/sync.mjs';
+import { applyVodMatchLinks, exportVodMatchCandidates, planLocalSttVodMatch, runLocalSttVodMatch } from '../src/vodmatch-assist.mjs';
+import { runVodMatchVtt } from '../src/vodmatch-vtt.mjs';
+import { redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
+
+function parseCliArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (!token.startsWith('--')) {
+      positionals.push(token);
+      continue;
+    }
+    const eq = token.indexOf('=');
+    if (eq > 0) {
+      flags[token.slice(2, eq)] = token.slice(eq + 1);
+      continue;
+    }
+    const key = token.slice(2);
+    const next = argv[i + 1];
+    if (next !== undefined && !next.startsWith('--')) {
+      flags[key] = next;
+      i += 1;
+    } else {
+      flags[key] = true;
+    }
+  }
+  return { command: positionals[0] || '', positionals: positionals.slice(1), flags };
+}
+
+function usage() {
+  console.log(`Usage:
+  cva-dayline discover-channels --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>]
+  cva-dayline setup-youtube-key --workspace <dir> [--project <gcp-project>] [--display-name <label>] [--skip-verify]
+  cva-dayline set-api-key --workspace <dir> [--open-browser] [--skip-verify]
+  cva-dayline setup --workspace <dir> --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--no-serve] [--out <dist-dir>] [--base-path /repo]
+  cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--ytdlp-slow-enrich]
+  cva-dayline sync --workspace <dir> [--loki-dir <dir>] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--full-backfill] [--skip-live-stats]
+  cva-dayline sync-live-stats --workspace <dir>
+  cva-dayline serve --workspace <dir> [--port 18791]
+  cva-dayline daemon --workspace <dir> [--interval-ms 3600000] [--port 18791]
+  cva-dayline service-config --workspace <dir> [--platform windows|macos|linux] [--interval-ms 3600000] [--port 18791] [--write] [--out <dir>]
+  cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo]
+  cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
+  cva-dayline curate-export --workspace <dir> [--out <corpus.json>]
+  cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
+  cva-dayline score-export --workspace <dir> [--months 12] [--out <diagnostics.json>]
+  cva-dayline score-apply --workspace <dir> --input <scoring-profile.json> [--no-recompute]
+  cva-dayline vodmatch-vtt --workspace <dir> [--months 12] [--max-edits 80] [--max-replays 120] [--incremental]
+  cva-dayline vodmatch-export --workspace <dir> [--months 12] [--fetch-subtitles] [--out <candidates.json>]
+  cva-dayline vodmatch-apply --workspace <dir> --input <matches.json>
+  cva-dayline vodmatch-stt-plan --workspace <dir> [--months 3] [--max-broadcasts 0]
+  cva-dayline vodmatch-stt --workspace <dir> --confirm-heavy-stt [--months 3] [--max-broadcasts 10]
+  cva-dayline publish-pages --workspace <dir> --target github|cloudflare [--out <dir>] [--base-path /repo] [--schedule] [--cron "0 */6 * * *"] [--workflow-out <path>] [--workspace-rel <dir>] [--project-name <cf-name>] [--deploy]`);
+}
+
+async function main() {
+  const { command, flags } = parseCliArgs(process.argv.slice(2));
+  const workspace = String(flags.workspace || process.cwd());
+
+  if (!command || command === 'help' || flags.help) {
+    usage();
+    return;
+  }
+
+  if (command === 'discover-channels') {
+    const res = await discoverStreamerChannels({
+      chzzkInput: flags.chzzk || flags['chzzk-url'] || '',
+      youtubeInput: flags.youtube || flags['youtube-url'] || '',
+      youtubeVodInput: flags['youtube-vod'] || flags['youtube-vod-url'] || '',
+      name: flags.name || '',
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'setup-youtube-key') {
+    const res = await runSetupYoutubeKey(workspace, {
+      projectId: flags.project || flags['project-id'] || '',
+      displayName: flags['display-name'] || 'CVA-Dayline YouTube Data API',
+      skipVerify: Boolean(flags['skip-verify']),
+    });
+    console.log(redactSecrets(JSON.stringify(res, null, 2)));
+    return;
+  }
+
+  if (command === 'set-api-key') {
+    if (flags['api-key']) {
+      console.error('Warning: passing --api-key on CLI argv may expose secrets in shell history; prefer masked stdin prompt.');
+    }
+    const res = await runSetApiKey(workspace, {
+      apiKey: flags['api-key'] || '',
+      openBrowser: Boolean(flags['open-browser']),
+      skipVerify: Boolean(flags['skip-verify']),
+    });
+    console.log(redactSecrets(JSON.stringify(res, null, 2)));
+    return;
+  }
+
+  if (command === 'setup') {
+    const res = await runSetup(workspace, {
+      name: flags.name,
+      slug: flags.slug,
+      shortName: flags['short-name'],
+      chzzkUrl: flags.chzzk,
+      chzzkChannelId: flags['chzzk-id'],
+      youtubeUrl: flags.youtube,
+      youtubeChannelId: flags['youtube-id'],
+      youtubeVodChannelId: flags['youtube-vod-id'] || flags['youtube-vod'],
+      provider: flags.provider || 'auto',
+      vodmatchMode: flags['vodmatch-mode'] || 'auto',
+      youtubeApiKey: flags['api-key'],
+      ytdlpSlowEnrich: Boolean(flags['ytdlp-slow-enrich']),
+      lokiReportsDir: flags['loki-dir'] || '',
+      serve: !flags['no-serve'],
+      port: flags.port !== undefined ? Number(flags.port) : 18791,
+      intervalMs: flags['interval-ms'] ? Number(flags['interval-ms']) : 3_600_000,
+      exportOutDir: flags.out || flags.outDir || '',
+      basePath: String(flags['base-path'] || ''),
+    });
+    const printable = { ...res };
+    delete printable.stop;
+    console.log(JSON.stringify(printable, null, 2));
+    if (res.stop) {
+      const shutdown = () => {
+        void res.stop().finally(() => process.exit(0));
+      };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+    }
+    return;
+  }
+
+  if (command === 'init') {
+    const res = await initWorkspace(workspace, {
+      name: flags.name,
+      slug: flags.slug,
+      shortName: flags['short-name'],
+      chzzkUrl: flags.chzzk,
+      chzzkChannelId: flags['chzzk-id'],
+      youtubeUrl: flags.youtube,
+      youtubeChannelId: flags['youtube-id'],
+      youtubeVodChannelId: flags['youtube-vod-id'] || flags['youtube-vod'],
+      provider: flags.provider || 'auto',
+      vodmatchMode: flags['vodmatch-mode'] || 'auto',
+      youtubeApiKey: flags['api-key'],
+      ytdlpSlowEnrich: Boolean(flags['ytdlp-slow-enrich']),
+      lokiReportsDir: flags['loki-dir'] || '',
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'sync') {
+    const res = await runSyncOnce(workspace, {
+      lokiReportsDir: flags['loki-dir'],
+      vodmatchMode: flags['vodmatch-mode'],
+      fullBackfill: Boolean(flags['full-backfill']),
+      skipLiveStatsSync: Boolean(flags['skip-live-stats']),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'sync-live-stats') {
+    const res = await syncExternalLiveStats({ workspaceDir: workspace });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'serve') {
+    const port = Number(flags.port || 18791);
+    const srv = await startDaylineServer({ workspace, port });
+    console.log(JSON.stringify({ ok: true, origin: srv.origin }));
+    const shutdown = () => {
+      void srv.close().finally(() => process.exit(0));
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+    return;
+  }
+
+  if (command === 'daemon') {
+    const intervalMs = Number(flags['interval-ms'] || 3_600_000);
+    const port = flags.port !== undefined ? Number(flags.port) : 18791;
+    const srv = port > 0 ? await startDaylineServer({ workspace, port }) : null;
+    const daemon = createSyncDaemon({ workspace, intervalMs });
+    const stop = daemon.start({ runImmediately: true });
+    console.log(JSON.stringify({ ok: true, intervalMs, origin: srv?.origin || null }));
+    const shutdown = () => {
+      stop();
+      if (srv) void srv.close().finally(() => process.exit(0));
+      else process.exit(0);
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+    return;
+  }
+
+  if (command === 'service-config') {
+    const res = await generateServiceConfig(workspace, {
+      platform: flags.platform,
+      intervalMs: flags['interval-ms'],
+      port: flags.port,
+      writeFiles: Boolean(flags.write),
+      outDir: flags.out || flags.outDir,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'export-static') {
+    const outDir = flags.out || flags.outDir;
+    if (!outDir) throw new Error('EXPORT_OUT_DIR_REQUIRED');
+    const res = await exportStaticSite({
+      workspace,
+      outDir,
+      basePath: String(flags['base-path'] || ''),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'import-live-stats') {
+    const inputPath = flags.input || flags.in || '';
+    if (!inputPath) throw new Error('LIVE_STATS_INPUT_REQUIRED');
+    const res = await importLiveStats(workspace, { inputPath: String(inputPath) });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'curate-export') {
+    const outPath = flags.out || flags.outPath || '';
+    const res = await exportCurationCorpus(workspace, { outPath });
+    if (outPath) {
+      console.log(JSON.stringify({ ok: true, workspace: res.workspace, outPath: res.outPath, counts: res.counts }, null, 2));
+    } else {
+      console.log(JSON.stringify(res.corpus, null, 2));
+    }
+    return;
+  }
+
+  if (command === 'curate-apply') {
+    const inputPath = flags.input || flags.in || '';
+    if (!inputPath) throw new Error('CURATE_INPUT_REQUIRED');
+    const res = await applyCuratedActivities(workspace, {
+      inputPath,
+      replaceAuto: !Boolean(flags['keep-auto']),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'score-export') {
+    const outPath = flags.out || flags.outPath || '';
+    const months = flags.months !== undefined ? Number(flags.months) : 12;
+    const res = await exportScoringDiagnostics(workspace, { outPath, months });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'score-apply') {
+    const inputPath = flags.input || flags.in || '';
+    if (!inputPath) throw new Error('SCORE_PROFILE_INPUT_REQUIRED');
+    const res = await applyScoringProfile(workspace, String(inputPath), {
+      recomputeCurations: flags['no-recompute'] !== true,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'vodmatch-vtt') {
+    const res = await runVodMatchVtt(workspace, {
+      months: flags.months !== undefined ? Number(flags.months) : 12,
+      maxEdits: flags['max-edits'] !== undefined ? Number(flags['max-edits']) : Infinity,
+      maxReplays: flags['max-replays'] !== undefined ? Number(flags['max-replays']) : Infinity,
+      incremental: Boolean(flags.incremental),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'vodmatch-export') {
+    const res = await exportVodMatchCandidates(workspace, {
+      outPath: flags.out || flags.outPath || '',
+      months: flags.months !== undefined ? Number(flags.months) : 12,
+      maxEdits: flags['max-edits'] !== undefined ? Number(flags['max-edits']) : Infinity,
+      fetchSubtitles: Boolean(flags['fetch-subtitles']),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'vodmatch-apply') {
+    const inputPath = flags.input || flags.in || '';
+    if (!inputPath) throw new Error('VODMATCH_INPUT_REQUIRED');
+    const res = await applyVodMatchLinks(workspace, String(inputPath));
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'vodmatch-stt-plan') {
+    const res = await planLocalSttVodMatch(workspace, {
+      months: flags.months !== undefined ? Number(flags.months) : 3,
+      maxBroadcasts: flags['max-broadcasts'] !== undefined ? Number(flags['max-broadcasts']) : 0,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'vodmatch-stt') {
+    const res = await runLocalSttVodMatch(workspace, {
+      confirmHeavyStt: flags['confirm-heavy-stt'] === true,
+      months: flags.months !== undefined ? Number(flags.months) : 3,
+      maxBroadcasts: flags['max-broadcasts'] !== undefined ? Number(flags['max-broadcasts']) : 10,
+      sttCommand: flags['stt-cmd'] ? String(flags['stt-cmd']) : (process.env.CVA_DAYLINE_STT_CMD || ''),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'publish-pages') {
+    const res = await publishPages(workspace, {
+      target: flags.target || 'github',
+      outDir: flags.out || flags.outDir,
+      basePath: flags['base-path'],
+      schedule: Boolean(flags.schedule),
+      cron: flags.cron,
+      workflowOut: flags['workflow-out'],
+      workspaceRel: flags['workspace-rel'],
+      projectName: flags['project-name'],
+      deploy: Boolean(flags.deploy),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  throw new Error(`UNKNOWN_COMMAND:${command}`);
+}
+
+main().catch((error) => {
+  console.error(redactSecrets(error?.stack || error?.message || String(error)));
+  process.exit(1);
+});

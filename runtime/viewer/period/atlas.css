@@ -1,0 +1,279 @@
+/* One quiet calendar surface. Scoped separately from the older timeline-card experiments. */
+.time-atlas { padding-top: 0; border-top: 0; margin: 0 0 30px; }
+.time-atlas .section-heading { margin-bottom: 10px; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.time-atlas .atlas-surface > .atlas-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; min-height: 40px; margin: 0 0 14px; padding: 0 0 12px; border-bottom: 1px solid var(--line-soft); }
+.time-atlas .heading-line { min-width: 0; row-gap: 2px; margin-right: auto; }
+.time-atlas .heading-line h2 { white-space: nowrap; }
+:is(.report-heading, .time-atlas) .map-key-switch { display: inline-flex; align-items: center; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); }
+:is(.report-heading, .time-atlas) .map-key-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 4px 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 650; white-space: nowrap; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+:is(.report-heading, .time-atlas) .map-key-btn .icon { width: 14px; height: 14px; }
+:is(.report-heading, .time-atlas) .map-key-btn:hover { color: var(--text); }
+:is(.report-heading, .time-atlas) .map-key-btn[aria-pressed='true'] { background: var(--surface); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+:is(.report-heading, .time-atlas) .map-key-btn[data-map-key-kind='replay'][aria-pressed='true'] { border-color: color-mix(in srgb, #00c471 55%, var(--line)); color: #26e29b; }
+:is(.report-heading, .time-atlas) .map-key-btn[data-map-key-kind='youtube'][aria-pressed='true'] { border-color: color-mix(in srgb, #ff6b6b 55%, var(--line)); color: #ff8f8f; }
+:root[data-theme='light'] :is(.report-heading, .time-atlas) .map-key-btn[data-map-key-kind='replay'][aria-pressed='true'] { color: #057a55; }
+:root[data-theme='light'] :is(.report-heading, .time-atlas) .map-key-btn[data-map-key-kind='youtube'][aria-pressed='true'] { color: #b82828; }
+:is(.report-heading, .time-atlas) .map-key-count { font-size: 11px; font-weight: 700; opacity: 0.85; font-variant-numeric: tabular-nums; }
+.time-atlas .map-toolbar { gap: 4px 16px; margin-bottom: 12px; }
+.time-atlas .map-navigation { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; }
+.time-atlas .atlas-head .period-switch { display: inline-flex; flex: none; width: auto; min-width: 0; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); box-shadow: none; gap: 2px; }
+.time-atlas .atlas-head .period-switch span { min-width: 52px; min-height: 32px; padding: 4px 10px; font-size: 13px; border-radius: 6px; }
+.time-atlas .atlas-head .date-button { min-height: 34px; padding: 4px 10px; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--bg); font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.time-atlas .atlas-head .date-button:hover { border-color: var(--accent); color: var(--accent); }
+.time-atlas .map-scale-control { display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.time-atlas .map-scale-control > button { flex: none; width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 5px; color: var(--muted); background: transparent; font-size: 16px; line-height: 1; }
+.time-atlas .map-scale-control > button:is(:hover,:focus-visible) { background: var(--soft); color: var(--accent); }
+.time-atlas .map-toolbar .date-button { min-height: 32px; padding-block: 0; font-size: 14px; }
+.time-atlas .map-navigation > .text-button { flex: none; min-height: 44px; padding: 4px 6px; }
+.time-atlas .map-layout { display: grid; grid-template-columns: 84px minmax(0,1fr); gap: 14px; }
+.time-atlas .map-labels, .time-atlas .map-canvas { display: flex; flex-direction: column; }
+.time-atlas .map-labels { z-index: 1; background: transparent; }
+.time-atlas .lane-label { position: relative; order: initial; flex: none; align-items: center; justify-content: flex-start; padding: 0; margin: 0; font-size: 14px; line-height: 20px; color: var(--muted); background: transparent; }
+.time-atlas .map-scroller { overflow: clip; overflow-clip-margin: 12px; touch-action: pan-y; cursor: grab; user-select: none; }
+.time-atlas .map-scroller.is-dragging { cursor: grabbing; }
+.time-atlas .map-canvas { width: 100%; padding: 0; overflow: visible; }
+.time-atlas .map-canvas > div:not(.map-cursor) { order: initial; flex: none; margin: 0; }
+.time-atlas .map-thumbnails { position: relative; min-height: 0; z-index: 4; overflow: visible; }
+.time-atlas .map-points { height: 44px; z-index: 5; }
+.time-atlas .map-points::before { content: ''; position: absolute; top: 22px; left: 0; right: 0; height: 1px; background: var(--line); pointer-events: none; }
+.time-atlas .map-months { height: 30px; z-index: 2; }
+.time-atlas .month-band { top: 3px; height: 24px; border-radius: 0; padding: 1px 5px; font-size: 14px; font-weight: 450; background: var(--soft); }
+.time-atlas .map-events { z-index: 3; }
+.time-atlas .map-axis { height: 28px; z-index: 1; }
+.time-atlas .axis-label { top: 3px; font-size: 14px; line-height: 22px; }
+.time-atlas .map-cursor { top: 0; bottom: 28px; width: 1px; z-index: 1; border-left: 1px solid var(--accent); background: none; opacity: .28; pointer-events: none; }
+
+/* Date marks occur once. Local 32px cells provide groups without a chain spanning months. */
+.time-atlas .atlas-point { position: absolute; top: 0; height: 44px; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 2px; background: transparent; color: var(--accent); cursor: pointer; }
+.time-atlas .atlas-point:is(:hover,:focus-visible) { z-index: 7; outline-offset: -1px; }
+.time-atlas .atlas-point:focus-visible { outline: none; }
+.time-atlas .atlas-diamond { position: absolute; top: 22px; width: 7px; height: 7px; transform: translate(-50%,-50%) rotate(45deg); border: 1px solid var(--accent); background: var(--bg); pointer-events: none; }
+.time-atlas .atlas-diamond.is-record { width: 5px; height: 5px; border-color: var(--muted); }
+.time-atlas .atlas-diamond.is-selected { width: 10px; height: 10px; background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.time-atlas .atlas-diamond:is(.is-related,.is-in-scope) { width: 9px; height: 9px; border: 2px solid var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent-soft),0 2px 6px #141d2b1a; }
+.time-atlas .atlas-diamond.is-selected:is(.is-related,.is-in-scope) { width: 10px; height: 10px; background: var(--accent); }
+.time-atlas .atlas-diamond.is-outside-scope { opacity: .35; }
+.time-atlas .atlas-point:is(:hover,:focus-visible) .atlas-diamond.is-outside-scope { opacity: 1; }
+.time-atlas .atlas-point-count { position: absolute; top: 12px; width: 20px; height: 20px; transform: translateX(-50%) rotate(45deg); padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); font-size: 14px; font-weight: 600; line-height: 20px; text-align: center; pointer-events: none; }
+.time-atlas .atlas-point.is-outside-scope .atlas-point-count { opacity: .45; }
+.time-atlas .atlas-point:is(:hover,:focus-visible) .atlas-point-count { opacity: 1; }
+.time-atlas .atlas-point-count::after { content: ''; position: absolute; inset: 0; border: 1px solid color-mix(in srgb,var(--accent) 65%,var(--line)); background: var(--accent-soft); }
+.time-atlas .atlas-count-value { position: relative; z-index: 1; display: grid; place-items: center; width: 20px; height: 20px; transform: rotate(-45deg); font-style: normal; font-variant-numeric: tabular-nums; }
+.time-atlas .atlas-point:is(.is-peek,.is-related) .atlas-point-count::after { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft),0 2px 6px #141d2b1a; }
+.time-atlas .atlas-point[aria-pressed='true'] .atlas-point-count::after { border-color: var(--accent); background: var(--accent); box-shadow: none; }
+.time-atlas .atlas-point[aria-pressed='true'] .atlas-count-value { color: var(--surface); }
+.time-atlas .atlas-point:focus-visible .atlas-point-count::after { outline: 2px solid var(--focus); outline-offset: 2px; }
+.time-atlas .atlas-point:not(.is-group):focus-visible .atlas-diamond { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
+.time-atlas .atlas-point-label { display: none; position: absolute; top: 39px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text); font-size: 14px; line-height: 20px; text-align: left; white-space: normal; pointer-events: none; box-shadow: 0 2px 6px #141d2b12,0 8px 18px -10px #141d2b33; }
+.time-atlas .atlas-point.is-peek .atlas-point-label { display: block; }
+
+/* Key landmark video cards along top of Period Map + smooth SVG connector stems. */
+.time-atlas .atlas-bubble { position: absolute; top: 0; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-end; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text); z-index: 2; }
+.time-atlas .atlas-bubble-main { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; padding: 3px; border: 1px solid var(--line); border-radius: 6px; background: color-mix(in srgb, var(--surface) 94%, var(--bg)); color: var(--text); cursor: pointer; text-align: left; transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease; }
+.time-atlas .atlas-bubble-main:hover,
+.time-atlas .atlas-bubble-main:focus-visible { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.5); z-index: 4; }
+.time-atlas .atlas-bubble.is-selected .atlas-bubble-main,
+.time-atlas .atlas-bubble-main[aria-pressed='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); box-shadow: 0 0 0 2px var(--accent-soft); }
+.time-atlas .atlas-bubble-media { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 4px; background: var(--soft); }
+.time-atlas .atlas-image { display: block; width: 100%; height: 100%; object-fit: cover; margin: 0; border: 0; border-radius: 4px; background: var(--soft); }
+.time-atlas .atlas-bubble-top { position: absolute; left: 3px; top: 3px; z-index: 2; display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; border-radius: 4px; background: rgba(12, 18, 28, 0.84); color: #eef3fa; font-size: 10px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.time-atlas .atlas-bubble-top .icon { width: 11px; height: 11px; fill: currentColor; stroke: none; }
+.time-atlas .atlas-bubble-top.is-chzzk .icon { color: #4ecfa0; }
+.time-atlas .atlas-bubble-top.is-yt-edit .icon { color: #e27878; }
+.time-atlas .atlas-bubble-top.is-yt-replay .icon { color: #84b4ee; }
+.time-atlas .atlas-bubble-stat { position: absolute; right: 3px; bottom: 3px; padding: 1px 5px; border-radius: 4px; background: rgba(12, 18, 28, 0.86); color: #eef3fa; font-size: 10px; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.time-atlas .atlas-bubble-stat.is-mega { background: linear-gradient(135deg, #e0a958, #c87b3c); color: #151b24; }
+.time-atlas .atlas-bubble-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-width: 100%; min-height: 28px; padding: 0 2px; color: var(--text); font-size: 11px; font-weight: 600; line-height: 1.28; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+.time-atlas .atlas-bubble.is-yt-bubble .atlas-bubble-main:hover,
+.time-atlas .atlas-bubble.is-yt-bubble.is-selected .atlas-bubble-main { border-color: #ff6b6b; }
+.time-atlas .atlas-bubble.is-selected .atlas-bubble-title,
+.time-atlas .atlas-bubble-main:hover .atlas-bubble-title { color: var(--accent); }
+.time-atlas .atlas-bubble-more { position: absolute; top: 4px; right: 4px; z-index: 5; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0 6px; border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 999px; background: rgba(16, 24, 36, 0.88); color: var(--accent); font-size: 10px; font-weight: 750; line-height: 1; cursor: pointer; }
+.time-atlas .atlas-bubble-more:hover { background: var(--accent); color: #141d2b; border-color: var(--accent); }
+.time-atlas .map-empty-kind-switch { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 12px; min-height: 38px; padding: 4px 10px; border: 1px dashed var(--line); border-radius: 8px; background: var(--soft); color: var(--muted); font-size: 12.5px; }
+.time-atlas .map-empty-kind-switch button { min-height: 28px; padding: 2px 10px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; text-decoration: none; }
+.time-atlas .atlas-diamond.is-yt-diamond { border-color: #ff6b6b; }
+.time-atlas .atlas-diamond.is-yt-diamond.is-selected { background: #ff6b6b; }
+.time-atlas .atlas-point-count.is-yt { color: #ff8f8f; }
+.time-atlas .atlas-point-count.is-yt::after { border-color: color-mix(in srgb, #ff6b6b 65%, var(--line)); background: color-mix(in srgb, #ff6b6b 14%, var(--surface)); }
+.time-atlas .atlas-connectors { position: absolute; top: 0; left: 0; width: 100%; overflow: visible; fill: none; stroke: color-mix(in srgb, var(--line) 80%, var(--accent)); stroke-width: 1.35; pointer-events: none; z-index: 1; }
+.time-atlas .atlas-connectors :is(line,path):is(.is-related,.is-in-scope) { stroke: var(--accent); stroke-width: 2; }
+
+/* V4 event-level rows: every activity is visible, its name appears once, gaps stay empty. */
+.time-atlas .atlas-surface {
+  padding: 16px 18px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 90%, var(--bg));
+  box-shadow: var(--shadow-control);
+}
+.time-atlas .atlas-story-rail {
+  position: absolute;
+  pointer-events: none;
+  z-index: 0;
+}
+.time-atlas .atlas-story-rail::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 7px;
+  height: 1.5px;
+  background: linear-gradient(90deg, rgba(94, 201, 214, 0.25), rgba(94, 201, 214, 0.72), rgba(94, 201, 214, 0.25));
+}
+.time-atlas .atlas-story-track-tag {
+  position: absolute;
+  top: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  color: #5ec9d6;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 1;
+}
+:root[data-theme='light'] .time-atlas .atlas-story-track-tag { color: #0f6f7c; }
+.time-atlas .activity-anchor { --activity-color: var(--green); --activity-fill: var(--green-soft); height: var(--activity-row,34px); min-height: 0; border-radius: 2px; background: transparent; }
+.time-atlas .activity-anchor[data-kind='대회'] { --activity-color: var(--accent); --activity-fill: var(--accent-soft); }
+.time-atlas .activity-anchor.is-story-track {
+  --activity-color: #5ec9d6;
+  --activity-fill: color-mix(in srgb, #5ec9d6 16%, var(--surface));
+  z-index: 2;
+}
+:root[data-theme='light'] .time-atlas .activity-anchor.is-story-track {
+  --activity-color: #0f6f7c;
+  --activity-fill: color-mix(in srgb, #5ec9d6 22%, var(--surface));
+}
+.time-atlas .activity-anchor .activity-title { display: flex; align-items: center; gap: 5px; top: 50%; padding: 0; transform: translateY(-50%); border-radius: 0; background: transparent; font-size: 14px; line-height: 20px; font-weight: 450; color: var(--activity-color); }
+.time-atlas .activity-anchor.is-story-track .activity-title {
+  justify-content: center;
+  text-align: center;
+  top: 2px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #5ec9d6 45%, var(--line));
+  background: color-mix(in srgb, #5ec9d6 11%, var(--surface));
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 17px;
+  text-decoration: none;
+}
+.time-atlas .activity-anchor.is-story-track:is(:hover,:focus-visible,[aria-pressed='true']) .activity-title {
+  border-color: #5ec9d6;
+  background: color-mix(in srgb, #5ec9d6 24%, var(--surface));
+  text-decoration: none;
+}
+.time-atlas .activity-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.time-atlas .activity-anchor.label-before .activity-title { justify-content: flex-end; text-align: right; }
+.time-atlas .activity-scope-badge { flex: none; font-size: 14px; line-height: 20px; color: var(--muted); }
+.time-atlas .activity-anchor .activity-circle { top: 50%; width: 8px; height: 8px; border: 1.5px solid var(--activity-color); background: var(--bg); z-index: 1; }
+.time-atlas .activity-connector-line { position: absolute; top: 50%; height: 0; transform: translateY(-50%); border-top: 1.5px dashed color-mix(in srgb, var(--activity-color) 55%, var(--line)); pointer-events: none; z-index: 0; transition: border-color 130ms ease; }
+.time-atlas .activity-anchor:is(:hover,:focus-visible,[aria-pressed='true'],.is-related) .activity-connector-line { border-top-style: solid; border-top-color: var(--activity-color); }
+.time-atlas .activity-anchor.is-episodic .activity-circle { width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%,-50%); border-width: 2px; background: color-mix(in srgb,var(--activity-color) 24%,var(--bg)); }
+.time-atlas .activity-anchor.is-episodic:not(.is-story-track) .activity-title { z-index: 2; padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, var(--bg)); }
+.time-atlas .activity-anchor .activity-range { top: 50%; bottom: auto; height: 20px; transform: translateY(-50%); border: 1px solid color-mix(in srgb,var(--activity-color) 55%,var(--line)); border-radius: 2px; background: var(--activity-fill); }
+.time-atlas .activity-anchor.label-above .activity-title { top: 1px; transform: none; }
+.time-atlas .activity-anchor.label-above .activity-circle,
+.time-atlas .activity-anchor.label-above .activity-connector-line { top: calc(100% - 7px); }
+.time-atlas .activity-anchor.label-above .activity-range { top: calc(100% - 7px); height: 8px; }
+.time-atlas .activity-anchor:is(:hover,:focus-visible,[aria-pressed='true']) { background: transparent; }
+.time-atlas .activity-anchor:is(:hover,:focus-visible,[aria-pressed='true']) .activity-title { color: var(--activity-color); text-decoration: underline; text-underline-offset: 3px; }
+.time-atlas .activity-anchor[aria-pressed='true'] .activity-circle { background: var(--activity-color); }
+.time-atlas .activity-anchor:is(:hover,:focus-visible,[aria-pressed='true']) .activity-range { border-color: var(--activity-color); }
+.time-atlas .activity-anchor.is-related .activity-title { color: var(--activity-color); text-decoration: underline; text-underline-offset: 3px; border-radius: 3px; background: var(--activity-fill); box-shadow: 0 0 0 3px var(--activity-fill),0 2px 6px #141d2b10; }
+.time-atlas .activity-circle.is-related { background: var(--activity-color); box-shadow: 0 0 0 3px var(--activity-fill),0 2px 6px #141d2b1a; }
+.time-atlas .activity-range.is-related { border-color: var(--activity-color); background: color-mix(in srgb,var(--activity-color) 18%,var(--bg)); box-shadow: 0 0 0 2px var(--activity-fill),0 2px 6px #141d2b12; }
+.time-atlas .activity-anchor:focus-visible { outline: none; }
+.time-atlas .activity-anchor:focus-visible .activity-title { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 2px; }
+
+/* The plotted height always belongs to the observation; selection is only a small underline. */
+.time-atlas .map-heatmap { height: 116px; min-height: 0; margin: 0; border: 0; z-index: 2; }
+.time-atlas .map-heatmap::before { bottom: 8px; background: var(--line); }
+.time-atlas .heat-cell { top: 16px; bottom: 8px; min-height: 0; height: auto; border: 0; background: transparent; }
+.time-atlas .response-bar { opacity: 1; border-radius: 0; }
+.time-atlas .heat-cell .response-bar.heat-1 { background: var(--heat-1); }
+.time-atlas .heat-cell .response-bar.heat-2 { background: var(--heat-2); }
+.time-atlas .heat-cell .response-bar.heat-3 { background: var(--heat-3); }
+.time-atlas .heat-cell .response-bar.heat-4 { background: var(--heat-4); }
+.time-atlas .heat-cell:is(:hover,:focus-visible,.is-selected,[aria-pressed='true']) { outline: 0; box-shadow: none; }
+.time-atlas .heat-cell:is(:hover,:focus-visible,[aria-pressed='true'])::after { content: ''; position: absolute; left: 0; right: 0; bottom: -3px; width: auto; height: 2px; border: 0; border-radius: 0; transform: none; background: var(--accent); }
+.time-atlas .heat-cell.is-missing::before { content: none; }
+.time-atlas .heat-cell.is-zero::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--text); }
+.time-atlas .heat-cell[data-key-owner='true'] .response-bar::after { content: ''; position: absolute; top: 0; left: 0; right: 0; border-top: 2px solid var(--accent); pointer-events: none; }
+.time-atlas .heat-cell:is(.is-related,.is-in-scope) { background: color-mix(in srgb,var(--accent) 9%,transparent); }
+.time-atlas .heat-cell:is(.is-related,.is-in-scope)::after { content: ''; position: absolute; left: 0; right: 0; bottom: -3px; height: 2px; border: 0; background: var(--accent); }
+.time-atlas :is(.atlas-diamond,.atlas-image,.atlas-bubble-title,.activity-title,.activity-circle,.activity-range,.heat-cell),.time-atlas .atlas-point-count::after { transition: background-color 130ms ease,border-color 130ms ease,box-shadow 130ms ease,color 130ms ease; }
+@media (prefers-reduced-motion:reduce) { .time-atlas * { transition: none !important; } }
+.time-atlas .response-grid-line { border-top: 1px dashed var(--line); z-index: 0; }
+.time-atlas .response-axis-value { right: 4px; font-size: 14px; line-height: 18px; color: var(--muted); background: transparent; }
+.time-atlas .atlas-missing-range { position: absolute; top: 16px; bottom: 8px; display: flex; align-items: center; justify-content: center; z-index: 0; background: color-mix(in srgb,var(--heat-missing) 45%,transparent); border-inline: 1px solid color-mix(in srgb,var(--line) 45%,transparent); pointer-events: none; }
+.time-atlas .atlas-missing-range > span { padding: 2px 4px; font-size: 14px; line-height: 20px; white-space: nowrap; color: var(--muted); background: color-mix(in srgb,var(--bg) 85%,transparent); }
+
+.time-atlas .atlas-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; }
+.time-atlas .map-meaning { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 3px 0; font-size: 14px; line-height: 20px; }
+.time-atlas .map-meaning .meaning-point { width: 7px; height: 7px; background: var(--bg); }
+.time-atlas .map-meaning .meaning-day { width: 8px; height: 8px; border-width: 1.5px; background: var(--bg); }
+.time-atlas .map-meaning .meaning-range { width: 17px; height: 9px; border-width: 1px; }
+.time-atlas .map-meaning .meaning-key-cap { width: 12px; height: 6px; border: 0; border-top: 2px solid var(--accent); background: var(--heat-3); }
+.time-atlas .atlas-links { display: flex; align-items: center; gap: 14px; }
+.time-atlas .atlas-links .text-button { min-height: 44px; padding: 6px 0; font-size: 14px; color: var(--accent); }
+.time-atlas .map-bottom { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; min-height: 34px; gap: 0 16px; margin: 8px 0 0; padding: 6px 0 0; border: 0; border-top: 1px solid var(--line-soft); font-size: 13.5px; }
+.time-atlas .heat-legend { gap: 8px; font-size: 13.5px; }
+.time-atlas .heat-colors { gap: 3px; }
+.time-atlas .scale-tools { gap: 4px; margin: 0; }
+.time-atlas .scale-select select { min-height: 44px; padding-block: 6px; font-size: 14px; border-color: var(--line); background: transparent; }
+.time-atlas .scale-tools .icon-button { min-width: 38px; min-height: 38px; width: 38px; height: 38px; }
+.time-atlas .response-caption { margin: 2px 0; font-size: 14px; line-height: 20px; }
+.time-atlas .response-status { display: flex; gap: 0 16px; align-items: center; justify-content: space-between; min-height: 28px; }
+.time-atlas .response-readout { min-height: 20px; margin: 0; font-size: 13.5px; line-height: 20px; }
+.time-atlas #response-peak { min-height: 34px; padding: 4px 0; font-size: 13.5px; line-height: 20px; text-decoration: none; }
+.time-atlas #response-peak:is(:hover,:focus-visible) { text-decoration: underline; }
+.time-atlas .map-overview { margin: 2px 0 0; }
+.time-atlas .overview-track { height: 28px; min-height: 28px; }
+.time-atlas .overview-track::before { inset: 11px 0; border-radius: 2px; }
+.time-atlas .overview-window { top: 6px; bottom: 6px; border-width: 1px; border-radius: 2px; background: color-mix(in srgb,var(--accent) 9%,transparent); }
+.time-atlas .overview-window::before,.time-atlas .overview-window::after { top: 2px; bottom: 2px; width: 1px; }
+.time-atlas .atlas-help { color: var(--muted); font-size: 14px; line-height: 20px; }
+.time-atlas .atlas-help > summary { width: fit-content; min-height: 28px; padding: 4px 0; cursor: pointer; }
+.time-atlas .map-help { margin: 0 0 8px; max-width: 64em; font-size: 14px; line-height: 1.6; }
+.time-atlas .comparison-note { padding: 0; margin: 4px 0; font-size: 14px; }
+
+@media (max-width:620px) {
+  .time-atlas { padding-top: 0; }
+  .time-atlas .atlas-surface { padding: 12px 12px 10px; }
+  .time-atlas .section-heading,
+  .time-atlas .atlas-surface > .atlas-head { display: grid; grid-template-columns: minmax(0,1fr); align-items: center; gap: 8px; }
+  .time-atlas .heading-line { display: block; min-width: 0; }
+  .time-atlas .heading-line .count-label { display: block; margin-top: 2px; }
+  .time-atlas .atlas-surface > .atlas-head .map-navigation { grid-column: 1; grid-row: 2; justify-self: stretch; align-self: center; flex-wrap: wrap; gap: 6px; }
+  .time-atlas .heading-line h2 { font-size: 18px; }
+  .time-atlas .count-label { font-size: 14px; }
+  .time-atlas .map-zoom-label { margin-left: auto; }
+  .time-atlas .map-toolbar { align-items: flex-start; gap: 4px; }
+  .time-atlas .map-navigation { width: 100%; margin: 0; gap: 6px; flex-wrap: wrap; }
+  .time-atlas .map-scale-control { width: auto; flex: none; }
+  .time-atlas .map-navigation .period-switch { flex: 1 1 100%; min-width: 0; width: 100%; }
+  .time-atlas .map-navigation .period-switch label { flex: 1 1 0; }
+  .time-atlas .map-navigation .period-switch span { min-width: 0; padding: 5px; }
+  .time-atlas .atlas-head .date-button { flex: 1 1 auto; justify-content: center; }
+  .time-atlas .map-layout { grid-template-columns: 44px minmax(0,1fr); gap: 6px; }
+  .time-atlas .lane-label { font-size: 14px; line-height: 18px; word-break: keep-all; }
+  .time-atlas .map-meaning { gap: 4px 12px; }
+  .time-atlas .atlas-links { margin-left: auto; justify-content: flex-end; }
+  .time-atlas .map-bottom { align-items: center; }
+  .time-atlas .scale-tools { margin-left: 0; }
+  .time-atlas .response-caption { font-size: 14px; line-height: 20px; }
+  .time-atlas .response-status { flex-wrap: wrap; padding-top: 4px; }
+  .time-atlas #response-peak { margin-left: auto; }
+}
+@media (forced-colors:active) {
+  .time-atlas .atlas-diamond { border-color: CanvasText; background: Canvas; }
+  .time-atlas .atlas-diamond.is-selected { background: Highlight; border-color: Highlight; }
+  .time-atlas .atlas-point-count::after { border-color: CanvasText; background: Canvas; }
+  .time-atlas .atlas-count-value { color: CanvasText; }
+  .time-atlas .atlas-point[aria-pressed='true'] .atlas-point-count::after { outline: 2px solid Highlight; }
+  .time-atlas .atlas-point[aria-pressed='true'] .atlas-count-value { color: CanvasText; }
+  .time-atlas .atlas-connectors { stroke: CanvasText; }
+  .time-atlas .atlas-missing-range { border: 1px dashed GrayText; }
+  .time-atlas .heat-cell .response-bar { background: CanvasText; }
+}

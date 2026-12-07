@@ -1,0 +1,20 @@
+{
+  "name": "cva-dayline",
+  "owner": {
+    "name": "TTaem CVA contributors",
+    "url": "https://ttaem.com"
+  },
+  "metadata": {
+    "description": "CVA-Dayline Source-Available plugin marketplace for Claude Code.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "cva-dayline",
+      "version": "1.0.0",
+      "source": "./",
+      "description": "One-touch streamer Dayline local server, daemon, VODMatch-lite, CVA-Loki bridge & static export.",
+      "license": "LicenseRef-TTaem-CVA-Source-Available-1.1"
+    }
+  ]
+}

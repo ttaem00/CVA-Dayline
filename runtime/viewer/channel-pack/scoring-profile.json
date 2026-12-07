@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tauHours": 12,
+  "shortTauHours": 12,
+  "vodTauHours": 24,
+  "tMinHours": 6,
+  "refHours": 192,
+  "maxMaturityCap": 1.0,
+  "priorK": 0.15,
+  "vodPriorK": 0.35,
+  "maxBoostRatio": 1.32,
+  "tailWeight": 0.35,
+  "keyQuotaRatio": 0.28,
+  "megaQuotaRatio": 0.14,
+  "hitQuotaRatio": 0.4,
+  "targetAnnualKeyCount": 56,
+  "durationVsViewWeight": 0.3,
+  "madFloor": 0.25,
+  "rationale": "",
+  "source": "default",
+  "updatedAt": null
+}

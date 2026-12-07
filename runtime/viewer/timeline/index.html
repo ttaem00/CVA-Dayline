@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ko" data-theme="dark" data-theme-key="creator-theme">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141D2B">
+  <script id="dayline-head-boot">(()=>{const o=document.documentElement,n=o.dataset.themeKey||"cva-dayline-theme";let e="dark";try{const t=localStorage.getItem(n);(t==="light"||t==="dark")&&(e=t)}catch{}const a=t=>{e=t==="light"?"light":"dark",o.dataset.theme=e;const d=document.querySelector('meta[name="theme-color"]');d&&d.setAttribute("content",e==="dark"?"#141D2B":"#FAF7EF")};a(e);const i=()=>{const t=typeof document.getElementById=="function"?document.getElementById("dayline-fonts-css"):null;return t?(t.media==="print"&&(t.sheet?t.media="all":t.addEventListener("load",()=>{t.media="all"},{once:!0}),typeof setTimeout=="function"&&setTimeout(()=>{t.media==="print"&&(t.media="all")},1200)),!0):!1};i()||document.addEventListener("DOMContentLoaded",i,{once:!0}),window.DAYLINE_THEME={key:n,get:()=>e,set(t){a(t);try{localStorage.setItem(n,e)}catch{}return e},toggle(){return this.set(e==="light"?"dark":"light")}}})();(()=>{if(typeof window>"u"||location.protocol==="file:")return;const S=location.pathname||"",B=/(?:^|\/)period\/(?:index\.html)?$/.test(S),D=/(?:^|\/)timeline\/(?:index\.html)?$/.test(S);if(!B&&!D)return;const c=new URLSearchParams(location.search);if(c.get("dataset")==="fixture")return;const T=typeof document<"u"?document:null;if((T?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content")||"").trim()==="static-json")return;const A=T?.querySelector?.('meta[name="dayline-base-path"]')?.getAttribute("content"),b=e=>!e||e==="/"?"":"/"+e.trim().replace(/^\/+|\/+$/g,""),$=b(S.replace(/\/(?:period|timeline|admin|collab)(?:\/.*)?$/,"").replace(/\/index\.html$/,"")),N=A!=null?b(A):$,l=new URL((N||"")+"/api/period",location.origin),f=c.get("from"),p=c.get("end"),h=c.get("broadcast");f&&/^20\d{2}-\d{2}-\d{2}$/.test(f)&&l.searchParams.set("from",f),p&&/^20\d{2}-\d{2}-\d{2}$/.test(p)&&l.searchParams.set("end",p),h&&/^(?:chzzk:[1-9]\d{0,19}|record:[a-z0-9_-]{1,32}:[A-Za-z0-9_-]{1,120})$/.test(h)&&l.searchParams.set("broadcast",h);let m=null;if(D)m=12,l.searchParams.set("months","12");else{const e=c.has("months")||c.has("viewStart")||c.has("from")||c.has("month"),t=c.has("months")?Number(c.get("months")):e?NaN:12;[1,3,6,12].includes(t)&&(m=t,l.searchParams.set("months",String(t)))}const i=l.href,E="dayline-client-v4",q=6e4,X=7*864e5,y="dayline:corpusRevision",g=window.__DAYLINE_PERIOD_INFLIGHT__ instanceof Map?window.__DAYLINE_PERIOD_INFLIGHT__:window.__DAYLINE_PERIOD_INFLIGHT__=new Map,x=()=>{try{if(typeof localStorage<"u"){const e=localStorage.getItem(y);if(e)return e}}catch{}try{return typeof sessionStorage<"u"&&sessionStorage.getItem(y)||""}catch{return""}},I=e=>{if(!e)return;const t=String(e),n=x();try{typeof localStorage<"u"&&localStorage.setItem(y,t)}catch{}try{typeof sessionStorage<"u"&&sessionStorage.setItem(y,t)}catch{}if(n&&n!==t&&typeof CustomEvent=="function")try{window.dispatchEvent(new CustomEvent("dayline:revision",{detail:{previousRevision:n,corpusRevision:t}}))}catch{}},w=e=>{typeof requestIdleCallback=="function"?requestIdleCallback(()=>{e()},{timeout:1500}):typeof setTimeout=="function"?setTimeout(()=>{e()},120):e()};typeof caches<"u"&&typeof caches?.delete=="function"&&w(()=>Promise.all([caches.delete("dayline-client-v2"),caches.delete("dayline-client-v3")]).catch(()=>{}));const L=async(e,t,n,a="")=>{const o=n||t?.corpusRevision||"";if(o&&I(o),!(typeof caches>"u"||!caches?.open||!t||typeof t!="object"))try{await(await caches.open(E)).put(e,new Response(JSON.stringify(t),{status:200,headers:{"Content-Type":"application/json","X-Dayline-Stored-At":String(Date.now()),...o?{"X-Corpus-Revision":String(o)}:{},...a?{"X-Dayline-ETag":String(a)}:{}}}))}catch{}},j=async(e,t,n,a="")=>{if(!(typeof caches>"u"||!caches?.open||!t))try{const o=await t.text();if(!o)return;await(await caches.open(E)).put(e,new Response(o,{status:200,headers:{"Content-Type":"application/json","X-Dayline-Stored-At":String(Date.now()),...n?{"X-Corpus-Revision":String(n)}:{},...a?{"X-Dayline-ETag":String(a)}:{}}}))}catch{}},M=async(e,t=null)=>{if(typeof caches>"u"||!caches?.open)return null;try{const a=await(await caches.open(E)).match(e);if(!a)return null;const o=Number(a.headers.get("X-Dayline-Stored-At")||0),r=o>0?Math.max(0,Date.now()-o):X+1;if(r>X)return null;const s=a.headers.get("X-Corpus-Revision")||"",P=a.headers.get("X-Dayline-ETag")||a.headers.get("ETag")||"",u=x(),_=!!(u&&s&&s!==u),d=await a.json();return t&&d&&typeof d=="object"&&(d.defaultMonths=t),{data:d,age:r,etag:P,cachedRev:s,staleRev:_,fromUrl:e}}catch{return null}},v=(e=null,t=i)=>{const n=g.get(t);if(n)return n;const a={};e?.etag&&(a["If-None-Match"]=e.etag);const o={credentials:"same-origin",cache:e?"no-cache":"default",...e?.etag?{headers:a}:{}},r=fetch(t,o).then(async s=>{if(s.status===304&&e?.data){const C=s.headers?.get?.("X-Corpus-Revision")||e.cachedRev||"",O=s.headers?.get?.("ETag")||e.etag||"";return C&&I(C),w(()=>L(t,e.data,C,O)),e.data}if(!s.ok)throw new Error("HTTP_"+s.status);const P=s.headers?.get?.("X-Corpus-Revision")||"",u=s.headers?.get?.("ETag")||"",_=typeof s.clone=="function"?s.clone():null,d=await s.json(),R=P||d?.corpusRevision||"";return R&&I(R),w(_?()=>j(t,_,R,u):()=>L(t,d,R,u)),d}).finally(()=>{g.get(t)===r&&g.delete(t)});return g.set(t,r),r},k=typeof caches<"u"&&!!caches?.open?(async()=>{const e=await M(i);if(e&&!e.staleRev)return e.age>q&&v(e,i).catch(()=>{}),e.data;if(!f&&!p&&m){const t=new URL((N||"")+"/api/period?months=12",location.origin).href;if(t!==i){const n=await M(t,m),a=!h||Array.isArray(n?.data?.broadcasts)&&n.data.broadcasts.some(o=>o?.id===h);if(n&&!n.staleRev&&a)return n.age>q&&v(null,i).catch(()=>{}),n.data}}return v(e||null,i)})():v(null,i);window.__DAYLINE_PERIOD_BOOT__={href:i,promise:k.then(e=>window.DaylineDataSource?.hydratePeriodPayload?window.DaylineDataSource.hydratePeriodPayload(e):e)}})();</script>
+  <meta name="description" content="채널의 방송 다시보기와 YouTube 편집본을 시간순·활동 레인별로 탐색하는 DAYLINE 타임라인 뷰어.">
+  <title>타임라인 · DAYLINE</title>
+  <link rel="icon" href="../period/assets/dayline-symbol.svg">
+  <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
+  <link rel="preconnect" href="https://video-phinf.pstatic.net" crossorigin>
+  <link id="dayline-fonts-css" rel="stylesheet" href="../assets/fonts/fonts.css?v=82a56b9a75" media="print">
+  <link rel="stylesheet" href="timeline.css?v=1adae7ada5">
+  <script src="../channel-pack/browser-pack.js?v=9dd0c80ff9" defer></script>
+  <script src="timeline.bundle.min.js?v=7a0e57ce56" defer></script>
+</head>
+<body>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5 19 12 8 18.5Z"/></symbol>
+    <symbol id="i-youtube" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M6.2 4.5h11.6A4.2 4.2 0 0 1 22 8.7v6.6a4.2 4.2 0 0 1-4.2 4.2H6.2A4.2 4.2 0 0 1 2 15.3V8.7a4.2 4.2 0 0 1 4.2-4.2Zm3.8 4v7l6-3.5-6-3.5Z"/></symbol>
+    <symbol id="i-chzzk" viewBox="0 0 24 24"><path d="M13.8 2.8 5.8 13.6h5.4l-1.4 7.6 8-10.8h-5.4Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.8 8.8 0 0 1 9.8 4 8.8 8.8 0 1 0 20 14.2Z"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5M12 12v9M12 12 4 7.5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="4" width="7" height="7" rx="1.4"/><rect x="13.5" y="4" width="7" height="7" rx="1.4"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.4"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.4"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12.5 2.8c.7 3.2-1.8 5-1.8 7.5 0 1.4.9 2.3 2.1 2.3 1.5 0 2.5-1.3 2.5-3.1 2.6 1.8 4.2 4.4 4.2 7 0 3.7-3 6.5-7.2 6.5S5 20.2 5 16.3c0-3.5 2.4-6.4 5-8.9.7-.7 1.6-2.4 2.5-4.6Z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></symbol>
+    <symbol id="i-story" viewBox="0 0 24 24"><path d="M4.5 4.8A2.3 2.3 0 0 1 6.8 2.5H20v16.7a1.8 1.8 0 0 1-1.8 1.8H6.8a2.3 2.3 0 0 1-2.3-2.3v-14Zm2.3-.5a.5.5 0 0 0-.5.5v11.1c.4-.1.8-.2 1.3-.2h10.6V4.3H6.8Z"/></symbol>
+  </defs></svg>
+
+  <header class="mt-header">
+    <div class="mt-header-left">
+      <a class="mt-brand" href="./" aria-label="DAYLINE by CVA · 타임라인 처음으로">
+        <img src="../period/assets/dayline-symbol.svg" alt="" width="28" height="28">
+        <strong>DAYLINE</strong><span class="mt-brand-by">by CVA</span>
+      </a>
+      <h1 id="mt-page-title" class="sr-only"><span id="mt-channel">DAYLINE</span> 타임라인</h1>
+      <nav class="mt-header-nav" aria-label="DAYLINE 탐색">
+        <a id="mt-calendar-link" class="mt-nav-tab" href="../">방송 달력</a>
+        <a id="mt-dayline-link" class="mt-nav-tab" href="../?view=search">기록 찾기</a>
+        <a id="mt-period-link" class="mt-nav-tab" href="../period/">기간 탐색</a>
+        <span class="mt-nav-tab is-current" aria-current="page">타임라인</span>
+      </nav>
+    </div>
+
+    <div class="mt-header-center">
+      <fieldset class="mt-period-switch" aria-label="탐색 기간">
+        <legend class="sr-only">탐색 기간</legend>
+        <label><input type="radio" name="mt-months" value="1"><span>1개월</span></label>
+        <label><input type="radio" name="mt-months" value="3"><span>3개월</span></label>
+        <label><input type="radio" name="mt-months" value="6"><span>6개월</span></label>
+        <label><input type="radio" name="mt-months" value="12" checked><span>1년</span></label>
+      </fieldset>
+      <span id="mt-period-label" class="mt-period-label"></span>
+      <span id="mt-cutoff-note" class="mt-cutoff-note">자료 기준일 2026.12.02</span>
+      <div id="mt-category-combobox" class="mt-combo">
+        <button id="mt-category-filter" class="mt-combo-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">게임·카테고리</button>
+        <button id="mt-category-clear" class="mt-combo-clear" type="button" aria-label="게임·카테고리 필터 해제" hidden>×</button>
+        <div id="mt-category-popover" class="mt-combo-popover" hidden>
+          <input id="mt-category-search" class="mt-combo-input" type="search" placeholder="롤, 마크, 데바데 등 검색" aria-label="게임·카테고리 검색" autocomplete="off">
+          <ul id="mt-category-options" class="mt-combo-list" role="listbox" aria-label="게임·카테고리 목록"></ul>
+        </div>
+      </div>
+      <label class="mt-search-box">
+        <svg class="icon tiny"><use href="#i-search"/></svg>
+        <span class="sr-only">방송·편집본 검색</span>
+        <input id="mt-search" type="search" placeholder="제목·게임·활동 찾기" autocomplete="off">
+        <button id="mt-search-clear" class="mt-search-clear" type="button" aria-label="검색어 지우기" hidden>×</button>
+      </label>
+    </div>
+
+    <div class="mt-header-actions">
+      <button id="mt-theme-btn" class="mt-icon-btn" type="button" aria-label="라이트 모드로 바꾸기">
+        <svg class="icon tiny"><use href="#i-moon"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="mt-status" class="mt-status" role="status">
+    <span id="mt-status-text">타임라인 자료를 불러오고 있습니다.</span>
+    <button id="mt-retry" class="mt-retry-btn" type="button" hidden>다시 불러오기</button>
+  </div>
+  <noscript><p class="mt-status">타임라인을 보려면 브라우저에서 JavaScript를 켜 주세요.</p></noscript>
+
+  <main id="mt-app" class="mt-app" data-loading="true">
+    <section class="mt-pill-bar" aria-label="타임라인 보기 조건">
+      <button id="mt-overview-toggle" class="mt-overview-toggle-btn" type="button" aria-pressed="false" title="1년 전체 흐름을 같은 타임라인 축에서 한눈에 조망하거나 최근 시점으로 돌아갑니다"><svg class="icon tiny" aria-hidden="true"><use href="#i-grid"/></svg><span>전체 조망</span></button>
+      <div id="mt-density" class="mt-capsule" role="group" aria-label="노출 범위">
+        <button type="button" class="mt-density-btn" data-mt-density="key" aria-pressed="false" title="핵심 기준을 통과한 대표 다시보기·편집본만 보드에 표시">핵심만 <span id="mt-count-key"></span></button>
+        <button type="button" class="mt-density-btn" data-mt-density="recommended" aria-pressed="false" title="짧은 끊김 조각을 제외한 활동·스토리·편집본 연결 추천 범위">주요 추천 <span id="mt-count-rec"></span></button>
+        <button type="button" class="mt-density-btn" data-mt-density="all" aria-pressed="true" title="짧은 방송 조각과 비공개 아카이브까지 전체 기록 표시 (기본)">모든 기록 <span id="mt-count-all"></span></button>
+      </div>
+      <div class="mt-capsule" id="mt-kind-pills" role="group" aria-label="분류 필터">
+        <button type="button" class="mt-kind-btn" data-mt-kind="" aria-pressed="true">전체</button>
+        <button type="button" class="mt-kind-btn is-spotlight-hit" data-mt-kind="hit" aria-pressed="false" title="오른쪽 배지 기준을 통과한 인기·화제 카드만 모아 보기">🔥 인기·화제만</button>
+        <button type="button" class="mt-kind-btn is-spotlight-server" data-mt-kind="server_tournament" aria-pressed="false">서버·대회</button>
+        <button type="button" class="mt-kind-btn is-spotlight-collab" data-mt-kind="collab" aria-pressed="false">합방</button>
+        <button type="button" class="mt-kind-btn is-spotlight-story" data-mt-kind="story" aria-pressed="false">스토리</button>
+        <button type="button" class="mt-kind-btn" data-mt-kind="youtube_edit" aria-pressed="false">편집본</button>
+        <button type="button" class="mt-kind-btn" data-mt-kind="youtube_short" aria-pressed="false" hidden>쇼츠</button>
+        <button type="button" class="mt-kind-btn" data-mt-kind="replay" aria-pressed="false">다시보기</button>
+      </div>
+      <div id="mt-weight-controls" class="mt-weight-controls" role="group" aria-label="인기·화제 배지 기준 강도">
+        <span class="mt-weight-heading">배지 기준</span>
+        <label id="mt-replay-weight-box" class="mt-weight-ctrl is-replay" for="mt-replay-weight" title="다시보기 인기·화제 배지 선정 기준 강도 (높일수록 기준 엄격, 기본 45)">
+          <span class="mt-weight-label"><svg class="icon tiny is-chzzk" aria-hidden="true"><use href="#i-chzzk"/></svg><span>다시보기</span></span>
+          <input id="mt-replay-weight" class="mt-weight-range" type="range" min="20" max="95" step="5" value="45" aria-label="다시보기 배지 선정 기준">
+          <output id="mt-replay-weight-val" class="mt-weight-val" for="mt-replay-weight">45</output>
+        </label>
+        <label id="mt-youtube-weight-box" class="mt-weight-ctrl is-youtube" for="mt-youtube-weight" title="유튜브 인기·화제 배지 선정 기준 강도 (높일수록 기준 엄격, 기본 60)">
+          <span class="mt-weight-label"><svg class="icon tiny is-youtube" aria-hidden="true"><use href="#i-youtube"/></svg><span>유튜브</span></span>
+          <input id="mt-youtube-weight" class="mt-weight-range" type="range" min="20" max="95" step="5" value="60" aria-label="유튜브 배지 선정 기준">
+          <output id="mt-youtube-weight-val" class="mt-weight-val" for="mt-youtube-weight">60</output>
+        </label>
+        <button id="mt-weight-reset" class="mt-weight-reset" type="button" aria-label="배지 기준 기본값 복원" hidden>기본값</button>
+      </div>
+      <div class="mt-lane-pills-row">
+        <span class="mt-pill-group-label">서버·대회</span>
+        <div id="mt-lane-pills" class="mt-lane-pills" role="group" aria-label="서버·대회·스토리 모아보기"></div>
+        <button id="mt-pills-expand" class="mt-pills-expand" type="button" aria-expanded="false" aria-controls="mt-lane-pills">펼치기</button>
+      </div>
+      <div class="mt-lane-pills-row is-collab-row">
+        <span class="mt-pill-group-label">합방</span>
+        <div id="mt-collab-pills" class="mt-lane-pills is-collabs" role="group" aria-label="합방 모아보기"></div>
+      </div>
+      <div class="mt-lane-pills-row is-game-row">
+        <span class="mt-pill-group-label">인기 게임</span>
+        <div id="mt-game-pills" class="mt-lane-pills is-games" role="group" aria-label="게임 모아보기"></div>
+      </div>
+    </section>
+
+    <section id="mt-frame" class="mt-frame" aria-label="시간순 영상 3D 타임라인 캔버스">
+      <div id="mt-ruler" class="mt-ruler" aria-hidden="true"></div>
+      <button id="mt-prev" class="mt-edge-nav is-prev" type="button" aria-label="타임라인 왼쪽으로 이동">
+        <svg class="icon flip"><use href="#i-chev"/></svg>
+      </button>
+      <div id="mt-viewport" class="mt-viewport" tabindex="0" role="region" aria-label="시간순 방송 및 YouTube 편집본 타임라인. 드래그로 상하좌우 이동하고 Ctrl 또는 Alt 휠로 확대·축소할 수 있습니다.">
+        <div id="mt-camera" class="mt-camera">
+          <div id="mt-world" class="mt-world">
+            <div id="mt-canvas" class="mt-canvas">
+              <div id="mt-grid" class="mt-grid" aria-hidden="true"></div>
+              <svg id="mt-connections" class="mt-connections" aria-hidden="true"></svg>
+              <div id="mt-lanes" class="mt-lanes"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <button id="mt-next" class="mt-edge-nav is-next" type="button" aria-label="타임라인 오른쪽으로 이동">
+        <svg class="icon"><use href="#i-chev"/></svg>
+      </button>
+
+      <div id="mt-ov-preview" class="mt-ov-preview" hidden aria-live="polite"></div>
+
+      <aside class="mt-minimap-hud" id="mt-minimap-hud" data-hud-panel aria-label="타임라인 전체 미니맵">
+        <div class="mt-minimap-head">
+          <span class="mt-minimap-title">STORY MAP</span>
+          <span class="mt-minimap-legend" aria-hidden="true">
+            <i class="is-mega"></i>화제
+            <i class="is-hit"></i>인기
+            <i class="is-story"></i>스토리
+            <i class="is-base"></i>일반
+          </span>
+          <button id="mt-minimap-toggle" class="mt-minimap-toggle" type="button" aria-expanded="true" aria-controls="mt-minimap-track" title="미니맵 접기/펴기">접기</button>
+        </div>
+        <div id="mt-minimap-track" class="mt-minimap-track" role="slider" tabindex="0" aria-label="타임라인 2차원 위치 이동" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <svg id="mt-minimap-svg" class="mt-minimap-svg" aria-hidden="true"></svg>
+          <div id="mt-minimap-bars" class="mt-minimap-bars" aria-hidden="true"></div>
+          <div id="mt-minimap-ticks" class="mt-minimap-ticks" aria-hidden="true"></div>
+          <div id="mt-minimap-window" class="mt-minimap-window" aria-hidden="true"></div>
+        </div>
+      </aside>
+
+      <div id="mt-camera-controls" class="mt-camera-controls" data-hud-panel role="group" aria-label="타임라인 화면 배율 및 위치 조절">
+        <button id="mt-fit-btn" type="button" title="전체 조망 보기 토글">전체 조망</button>
+        <button id="mt-zoom-out" type="button" aria-label="타임라인 축소" title="축소 (−)">−</button>
+        <button id="mt-zoom-reset" type="button" class="mt-zoom-readout-btn" title="100% 기본 배율로 복귀"><output id="mt-zoom-value" for="mt-viewport">100%</output></button>
+        <button id="mt-zoom-in" type="button" aria-label="타임라인 확대" title="확대 (+)">+</button>
+        <button id="mt-center-selected" type="button" title="선택한 카드로 이동">선택 위치</button>
+        <span id="mt-scroll-readout" class="mt-scroll-readout"></span>
+      </div>
+    </section>
+
+    <dialog id="mt-popover" class="day-panel mt-day-modal" aria-labelledby="mt-modal-title"></dialog>
+  </main>
+
+  <footer id="cva-dayline-attribution" class="cva-dayline-attribution" data-layout="compact" aria-label="TTaem CVA 출처">
+    <a class="cva-attribution-home" href="https://ttaem.com" rel="noopener noreferrer">
+      <img src="../period/assets/cva-logo.svg" width="20" height="20" alt="" aria-hidden="true">
+      <span>Powered by TTaem CVA · ttaem.com</span>
+    </a>
+    <nav class="cva-attribution-links" aria-label="CVA 프로젝트 링크">
+      <a href="https://github.com/ttaem00/CVA-Dayline" rel="noopener noreferrer">CVA-Dayline</a>
+      <a href="https://github.com/ttaem00/CVA-Loki" rel="noopener noreferrer">CVA-Loki</a>
+    </nav>
+    <span class="cva-attribution-note">비공식 공개 기록 타임라인</span>
+  </footer>
+
+  <div class="sr-only" id="mt-announcer" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,516 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import { loadSharedEngine } from './deps.mjs';
+import { setOrInsertMetaTag } from './init.mjs';
+import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+
+const HEAD_BOOT_CSP_HASH = "'sha256-r6BzimCOyixOkQ4lp6f+ypyBu8aPtr40K4S5074b08A='";
+const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://nng-phinf.pstatic.net https://video-phinf.pstatic.net data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none';`;
+
+function normalizeBasePath(value = '') {
+  const cleaned = String(value || '').trim().replace(/^\/+|\/+$/g, '');
+  return cleaned ? `/${cleaned}` : '';
+}
+
+function sha256Hex(content) {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function injectStaticMetaAndCsp(html, basePath) {
+  let out = setOrInsertMetaTag(String(html || ''), 'dayline-data-mode', 'static-json');
+  out = setOrInsertMetaTag(out, 'dayline-base-path', basePath);
+  const cspTag = `<meta http-equiv="Content-Security-Policy" content="${STATIC_CSP}">`;
+  const cspRe = /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i;
+  if (cspRe.test(out)) {
+    out = out.replace(cspRe, cspTag);
+  } else {
+    out = out.replace(/<\/head>/i, `  ${cspTag}\n</head>`);
+  }
+  return out;
+}
+
+export async function collectWithdrawnKeys(store) {
+  const keys = new Set();
+  const avail = await store.DB.prepare(
+    `SELECT video_key FROM cva_dayline_availability_state WHERE availability_status = 'withdrawn'`
+  ).all();
+  for (const row of avail.results || []) {
+    if (row.video_key) keys.add(row.video_key);
+  }
+  const vids = await store.DB.prepare(
+    `SELECT platform, video_id FROM dayline_archive_videos
+     WHERE playback_status = 'withdrawn' OR COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) = 1`
+  ).all();
+  for (const row of vids.results || []) {
+    keys.add(`${row.platform}:${row.video_id}`);
+  }
+  const sums = await store.DB.prepare(
+    `SELECT video_no FROM dayline_archive_summaries WHERE COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) = 1`
+  ).all();
+  for (const row of sums.results || []) {
+    keys.add(`summary:${row.video_no}`);
+    keys.add(`chzzk:${row.video_no}`);
+  }
+  return keys;
+}
+
+function extractVideoKeysFromUrl(rawUrl) {
+  const keys = [];
+  const text = String(rawUrl || '').trim();
+  if (!text) return keys;
+  try {
+    const parsed = new URL(text, 'https://example.invalid');
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'youtu.be' || host.endsWith('.youtu.be')) {
+      const seg = parsed.pathname.split('/').filter(Boolean)[0];
+      if (seg && /^[A-Za-z0-9_-]{11}$/.test(seg)) keys.push(`youtube:${seg}`);
+    } else if (host === 'youtube.com' || host.endsWith('.youtube.com') || host.endsWith('.youtube-nocookie.com')) {
+      const v = parsed.searchParams.get('v');
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) keys.push(`youtube:${v}`);
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['shorts', 'live', 'embed', 'v'].includes(parts[0]) && /^[A-Za-z0-9_-]{11}$/.test(parts[1])) {
+        keys.push(`youtube:${parts[1]}`);
+      }
+    } else if (host === 'ytimg.com' || host.endsWith('.ytimg.com')) {
+      const m = parsed.pathname.match(/\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})\//);
+      if (m) keys.push(`youtube:${m[1]}`);
+    } else if (host === 'chzzk.naver.com' || host.endsWith('.chzzk.naver.com')) {
+      const m = parsed.pathname.match(/\/video\/([1-9]\d{0,19})(?:\/|$)/);
+      if (m) {
+        keys.push(`chzzk:${m[1]}`);
+        keys.push(`summary:${m[1]}`);
+      }
+    }
+    const localVodMatch = parsed.pathname.match(/\/(?:vods?|videos?|summary)\/([1-9]\d{0,19})(?:\/|$)/);
+    if (localVodMatch) {
+      keys.push(`chzzk:${localVodMatch[1]}`);
+      keys.push(`summary:${localVodMatch[1]}`);
+    }
+    const qVod = parsed.searchParams.get('vod') || parsed.searchParams.get('videoNo');
+    if (qVod && /^[1-9]\d{0,19}$/.test(qVod)) {
+      keys.push(`chzzk:${qVod}`);
+      keys.push(`summary:${qVod}`);
+    }
+  } catch {
+    // Malformed URL produces no keys instead of loose substring matching.
+  }
+  return keys;
+}
+
+function stripWithdrawnFromRecordLinks(links = [], withdrawnKeys) {
+  if (!Array.isArray(links)) return [];
+  return links.filter((link) => {
+    const key = link?.platform && link?.videoId ? `${link.platform}:${link.videoId}` : '';
+    if (key && withdrawnKeys.has(key)) return false;
+    const urlKeys = extractVideoKeysFromUrl(link?.url);
+    if (urlKeys.some((uk) => withdrawnKeys.has(uk))) return false;
+    return true;
+  });
+}
+
+function filterPayloadTombstones(payload, withdrawnKeys) {
+  const hasWithdrawnKeyOrUrl = (obj) => {
+    if (!obj || typeof obj !== 'object') return false;
+    if (obj.withdrawn === true || obj.playbackStatus === 'withdrawn' || obj.matchStatus === 'withdrawn') return true;
+    const candidates = [
+      obj.key,
+      obj.id ? String(obj.id).replace(/^chzzk-vod:/, 'chzzk:') : '',
+      obj.platform && obj.videoId ? `${obj.platform}:${obj.videoId}` : '',
+      obj.videoId && /^[A-Za-z0-9_-]{11}$/.test(String(obj.videoId)) ? `youtube:${obj.videoId}` : '',
+      obj.videoId && /^[1-9]\d{0,19}$/.test(String(obj.videoId)) ? `chzzk:${obj.videoId}` : '',
+      obj.originalVodId ? `chzzk:${obj.originalVodId}` : '',
+      obj.editVideoId ? `youtube:${obj.editVideoId}` : '',
+      obj.videoNo ? `chzzk:${obj.videoNo}` : '',
+      obj.videoNo ? `summary:${obj.videoNo}` : '',
+    ].filter(Boolean);
+    if (candidates.some((k) => withdrawnKeys.has(k))) return true;
+    for (const u of [obj.url, obj.editUrl]) {
+      if (!u) continue;
+      if (extractVideoKeysFromUrl(u).some((uk) => withdrawnKeys.has(uk))) return true;
+    }
+    return false;
+  };
+  const isCleanVideo = (item) => !hasWithdrawnKeyOrUrl(item);
+  const broadcasts = (payload.broadcasts || []).map((b) => {
+    const cleanLinks = { ...(b.links || {}) };
+    if (cleanLinks.vod && !isCleanVideo(cleanLinks.vod)) delete cleanLinks.vod;
+    if (Array.isArray(cleanLinks.additionalVods)) {
+      cleanLinks.additionalVods = cleanLinks.additionalVods.filter(isCleanVideo);
+    }
+    if (cleanLinks.loki && (
+      !isCleanVideo(cleanLinks.loki)
+      || (b.originalVodId && (withdrawnKeys.has(`chzzk:${b.originalVodId}`) || withdrawnKeys.has(`summary:${b.originalVodId}`)))
+    )) {
+      delete cleanLinks.loki;
+    }
+    cleanLinks.youtubeReplays = (cleanLinks.youtubeReplays || []).filter(isCleanVideo);
+    cleanLinks.edits = (cleanLinks.edits || []).filter(isCleanVideo);
+    cleanLinks.scenes = (cleanLinks.scenes || []).filter(
+      (s) => s?.approvalStatus === 'approved' && !s?.localReadback && isCleanVideo(s),
+    );
+    delete cleanLinks.replays;
+
+    const cleanBroadcast = {
+      ...b,
+      links: cleanLinks,
+      ...(Array.isArray(b.inlineTimeline)
+        ? { inlineTimeline: b.inlineTimeline.filter(isCleanVideo) }
+        : {}),
+      ...(Array.isArray(b.sourceIds)
+        ? {
+            sourceIds: b.sourceIds.filter((sid) => {
+              const s = String(sid || '');
+              const normalized = s.replace(/^chzzk-vod:/, 'chzzk:');
+              if (withdrawnKeys.has(s) || withdrawnKeys.has(normalized)) return false;
+              const tail = normalized.includes(':') ? normalized.split(':').pop() : normalized;
+              if (tail && (withdrawnKeys.has(`chzzk:${tail}`) || withdrawnKeys.has(`youtube:${tail}`) || withdrawnKeys.has(`summary:${tail}`))) {
+                return false;
+              }
+              return true;
+            }),
+          }
+        : {}),
+    };
+    if ('scenes' in cleanBroadcast) delete cleanBroadcast.scenes;
+    return cleanBroadcast;
+  });
+  return {
+    ...payload,
+    broadcasts,
+    editCandidates: (payload.editCandidates || []).filter(isCleanVideo),
+    shortCandidates: (payload.shortCandidates || []).filter(isCleanVideo),
+    replayCandidates: (payload.replayCandidates || []).filter(isCleanVideo),
+    sources: (payload.sources || []).filter(isCleanVideo),
+  };
+}
+
+async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
+  async function walk(curSrc) {
+    const entries = await readdir(curSrc, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullSrc = join(curSrc, entry.name);
+      const rel = relative(srcWebDir, fullSrc).replaceAll('\\', '/');
+      if (entry.isDirectory()) {
+        if (rel === 'data') continue;
+        await mkdir(join(stagingDir, rel), { recursive: true });
+        await walk(fullSrc);
+        continue;
+      }
+      const target = join(stagingDir, rel);
+      await mkdir(dirname(target), { recursive: true });
+      if (entry.name.endsWith('.html')) {
+        const html = await readFile(fullSrc, 'utf8');
+        await writeFile(target, injectStaticMetaAndCsp(html, basePath), 'utf8');
+      } else {
+        await copyFile(fullSrc, target);
+      }
+    }
+  }
+  await walk(srcWebDir);
+}
+
+export async function exportStaticSite({
+  workspace,
+  outDir,
+  basePath = '',
+  nowMs = Date.now(),
+  rootDir = undefined,
+} = {}) {
+  const paths = resolveWorkspacePaths(workspace);
+  const engine = await loadSharedEngine(rootDir);
+  const normalizedBase = normalizeBasePath(basePath);
+  const targetOutDir = resolve(String(outDir || join(paths.root, 'dist-static')));
+  const stagingDir = join(dirname(targetOutDir), `.cva-dayline-export-staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+  const store = await openDaylineStore(workspace, { rootDir });
+  try {
+    const withdrawnKeys = await collectWithdrawnKeys(store);
+
+    let channelPack = null;
+    const cfgPath = join(paths.channelPackDir, 'streamer.config.json');
+    if (existsSync(cfgPath)) {
+      const [streamer, taxonomy, curation] = await Promise.all([
+        readFile(join(paths.channelPackDir, 'streamer.config.json'), 'utf8').then(JSON.parse),
+        readFile(join(paths.channelPackDir, 'taxonomy.json'), 'utf8').then(JSON.parse),
+        readFile(join(paths.channelPackDir, 'curation-overrides.json'), 'utf8').then(JSON.parse),
+      ]);
+      const scoringPath = join(paths.channelPackDir, 'scoring-profile.json');
+      const scoringProfile = existsSync(scoringPath)
+        ? await readFile(scoringPath, 'utf8').then(JSON.parse)
+        : null;
+      channelPack = engine.channelPackLib.normalizeChannelPack({
+        schemaVersion: 1,
+        streamer,
+        taxonomy,
+        curation,
+        ...(scoringProfile ? { scoringProfile } : {}),
+      });
+    }
+
+    await mkdir(stagingDir, { recursive: true });
+    if (existsSync(paths.webDir)) {
+      await copyStaticViewerTree(paths.webDir, stagingDir, normalizedBase);
+    }
+
+    const dataDir = join(stagingDir, 'data');
+    const recordsDir = join(dataDir, 'records');
+    await mkdir(recordsDir, { recursive: true });
+
+    const writtenFiles = {};
+    async function writeJsonArtifact(relPosix, obj) {
+      const encoded = JSON.stringify(obj) + '\n';
+      const target = join(stagingDir, relPosix);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, encoded, 'utf8');
+      writtenFiles[relPosix] = sha256Hex(encoded);
+    }
+
+    // 1. Discover years across broadcast_records and period corpus.
+    const yearsSet = new Set();
+    const { results: yrRows } = await store.DB.prepare(
+      `SELECT DISTINCT substr(local_date, 1, 4) AS yr FROM broadcast_records WHERE ended_ms <= ? ORDER BY yr ASC`
+    ).bind(nowMs).all();
+    for (const r of yrRows || []) {
+      const yr = String(r.yr || '');
+      if (/^20\d{2}$/.test(yr)) yearsSet.add(yr);
+    }
+    const { results: relYrRows } = await store.DB.prepare(
+      `SELECT DISTINCT substr(local_date, 1, 4) AS yr FROM dayline_archive_relations ORDER BY yr ASC`
+    ).all();
+    for (const r of relYrRows || []) {
+      const yr = String(r.yr || '');
+      if (/^20\d{2}$/.test(yr)) yearsSet.add(yr);
+    }
+    const fullPeriod = filterPayloadTombstones(
+      await engine.periodApi.publicPeriod(
+        store.DB,
+        new URLSearchParams({ from: '2018-01-01', end: '2035-12-31' }),
+        nowMs,
+        null,
+        channelPack ? { channelPack } : {},
+      ),
+      withdrawnKeys,
+    );
+
+    for (const b of fullPeriod.broadcasts || []) {
+      const yr = String(b.broadcastDate || b.date || b.startedAt || '').slice(0, 4);
+      if (/^20\d{2}$/.test(yr)) yearsSet.add(yr);
+    }
+    const years = [...yearsSet].sort();
+
+    // 2. Write recent index (12m default window) + year-sharded archives in compact wire format.
+    const recentPayload = engine.periodApi.compactPeriodPayload(filterPayloadTombstones(
+      await engine.periodApi.publicPeriod(
+        store.DB,
+        new URLSearchParams({ months: '12' }),
+        nowMs,
+        null,
+        channelPack ? { channelPack } : {},
+      ),
+      withdrawnKeys,
+    ));
+    await writeJsonArtifact('data/period-index.json', {
+      ...recentPayload,
+      archiveYears: years,
+      sharded: true,
+    });
+
+    for (const yr of years) {
+      const yearPayload = engine.periodApi.compactPeriodPayload(filterPayloadTombstones(
+        await engine.periodApi.publicPeriod(
+          store.DB,
+          new URLSearchParams({ from: `${yr}-01-01`, end: `${yr}-12-31` }),
+          nowMs,
+          null,
+          channelPack ? { channelPack } : {},
+        ),
+        withdrawnKeys,
+      ));
+      await writeJsonArtifact(`data/period-archive-${yr}.json`, {
+        ...yearPayload,
+        year: yr,
+      });
+    }
+
+    // 3. Export archive search corpus cleanly without withdrawn tombstones.
+    const archiveItems = [];
+    let archiveFacets = { activities: [], categories: [] };
+    let archiveCorpusRevision = null;
+    let cursor = null;
+    do {
+      const q = new URLSearchParams({ kind: 'all', limit: '50', from: '2018-01-01', to: '2099-12-31' });
+      if (cursor) q.set('cursor', cursor);
+      const page = await engine.archiveApi.publicArchive(
+        store.DB,
+        q,
+        nowMs,
+        channelPack ? { channelPack } : {},
+      );
+      if (!archiveCorpusRevision && page.corpusRevision) archiveCorpusRevision = page.corpusRevision;
+      if (page.facets && !archiveFacets.activities.length && !archiveFacets.categories.length) {
+        archiveFacets = {
+          activities: page.facets.activities || [],
+          categories: page.facets.categories || [],
+        };
+      }
+      for (const item of page.items || []) {
+        if (item.kind === 'video') {
+          if (withdrawnKeys.has(item.key) || withdrawnKeys.has(`${item.video?.platform}:${item.video?.videoId}`)) {
+            continue;
+          }
+          if (item.video?.withdrawn === true || item.video?.playbackStatus === 'withdrawn') continue;
+        } else if (item.kind === 'summary') {
+          if (
+            withdrawnKeys.has(item.key)
+            || withdrawnKeys.has(`chzzk:${item.summary?.videoNo}`)
+            || item.summary?.withdrawn === true
+          ) {
+            continue;
+          }
+          if (Array.isArray(item.summary?.scenes)) {
+            item.summary.scenes = item.summary.scenes.filter((s) => s?.approvalStatus === 'approved' && !s?.localReadback);
+          }
+        } else if (item.kind === 'record') {
+          item.links = stripWithdrawnFromRecordLinks(item.links, withdrawnKeys);
+        }
+        archiveItems.push(item);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    await writeJsonArtifact('data/archive-index.json', {
+      items: archiveItems,
+      total: archiveItems.length,
+      corpusRevision: archiveCorpusRevision || recentPayload?.corpusRevision || null,
+      facets: archiveFacets,
+    });
+
+    // 4. Sharded monthly records.
+    const { results: monthRows } = await store.DB.prepare(
+      `SELECT DISTINCT substr(local_date, 1, 7) AS month FROM broadcast_records WHERE ended_ms <= ? ORDER BY month ASC`
+    ).bind(nowMs).all();
+    const isGreetingOrEmpty = (t) => {
+      const s = String(t || '').trim();
+      return !s || /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|ㅎㅇ|하이|안녕(?:하세요|하세기|하세욤)?|안뇽|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(s);
+    };
+    const isRealTitle = (t) => {
+      const s = String(t || '').trim();
+      return Boolean(s && !/^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보)$/.test(s));
+    };
+    const exportedMonths = [];
+    for (const mr of monthRows || []) {
+      const month = String(mr.month || '');
+      if (!/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) continue;
+      let recRows;
+      try {
+        ({ results: recRows } = await store.DB.prepare(`
+          SELECT source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
+                 title, category, visual_json AS visualJson, details_json AS detailsJson, updated_at AS updatedAt,
+                 (SELECT dc.display_title FROM dayline_curations dc WHERE dc.withdrawn = 0 AND dc.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY dc.manager_locked DESC, (CASE WHEN dc.curation_source IN ('manager','llm_blind','hybrid') THEN 1 ELSE 0 END) DESC, dc.updated_at DESC LIMIT 1) AS curatedTitle,
+                 (SELECT av.title FROM dayline_archive_videos av WHERE av.platform = 'chzzk' AND av.video_id = broadcast_records.record_id AND COALESCE(av.playback_status, '') <> 'withdrawn' LIMIT 1) AS vodTitle
+          FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ?
+          ORDER BY start_at ASC LIMIT 2000
+        `).bind(month + '-%', nowMs).all());
+      } catch {
+        ({ results: recRows } = await store.DB.prepare(`
+          SELECT source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
+                 title, category, visual_json AS visualJson, details_json AS detailsJson, updated_at AS updatedAt
+          FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ?
+          ORDER BY start_at ASC LIMIT 2000
+        `).bind(month + '-%', nowMs).all());
+      }
+      const records = (recRows || []).map(({ visualJson, detailsJson, curatedTitle, vodTitle, ...r }) => {
+        const details = JSON.parse(detailsJson || '{}');
+        const cTitle = isRealTitle(curatedTitle) ? String(curatedTitle).trim() : '';
+        const vTitle = isRealTitle(vodTitle) ? String(vodTitle).trim() : '';
+        const rawTitle = r.title;
+        let resolvedTitle = rawTitle;
+        if (cTitle && (cTitle !== rawTitle || isGreetingOrEmpty(rawTitle))) resolvedTitle = cTitle;
+        else if (vTitle && isGreetingOrEmpty(rawTitle)) resolvedTitle = vTitle;
+        else if (!isRealTitle(rawTitle) && (cTitle || vTitle)) resolvedTitle = cTitle || vTitle;
+        return {
+          ...r,
+          ...details,
+          links: stripWithdrawnFromRecordLinks(details.links || [], withdrawnKeys),
+          visual: JSON.parse(visualJson || '{}'),
+          title: resolvedTitle,
+          ...(resolvedTitle !== rawTitle ? { rawTitle } : {}),
+          ...(cTitle ? { displayTitle: cTitle } : {}),
+        };
+      });
+      await writeJsonArtifact(`data/records/${month}.json`, { month, records });
+      exportedMonths.push(month);
+    }
+
+    // 5. Schedule & Game artwork.
+    const schedRow = await store.DB.prepare(
+      'SELECT published_version, published_json, published_at FROM schedule_state WHERE id = 1'
+    ).first();
+    await writeJsonArtifact('data/schedule.json', {
+      schedule: schedRow?.published_json ? JSON.parse(schedRow.published_json) : null,
+      version: schedRow?.published_version || 0,
+      publishedAt: schedRow?.published_at || null,
+    });
+
+    const { results: artworkRows } = await store.DB.prepare(
+      'SELECT game_name AS name, image_id AS imageId FROM schedule_game_artwork ORDER BY game_key'
+    ).all();
+    await writeJsonArtifact('data/game-artwork.json', { games: artworkRows || [] });
+
+    // 6. Cloudflare Pages _headers.
+    const headersContent = [
+      '/*',
+      '  X-Content-Type-Options: nosniff',
+      '  X-Frame-Options: DENY',
+      '  Referrer-Policy: strict-origin-when-cross-origin',
+      '  Permissions-Policy: geolocation=(), microphone=(), camera=()',
+      `  Content-Security-Policy: ${STATIC_CSP} frame-ancestors 'none';`,
+      '',
+      '/data/period-archive-*.json',
+      '  Cache-Control: public, max-age=3600',
+      '',
+      '/data/manifest.json',
+      '  Cache-Control: public, max-age=60',
+      '',
+    ].join('\n');
+    await writeFile(join(stagingDir, '_headers'), headersContent, 'utf8');
+
+    // 7. Write atomic manifest.json LAST matching DaylineDataSource shards contract.
+    const corpusRevision = await engine.discoveryStore.computeCorpusRevision(store.DB);
+    const numericYears = years.map((yr) => Number(yr)).filter((n) => Number.isFinite(n));
+    const manifest = {
+      schema: 'cva-dayline.static-manifest.v1',
+      basePath: normalizedBase,
+      sharded: true,
+      shards: {
+        periodIndex: 'period-index.json',
+        indexYear: null,
+        periodYears: numericYears,
+      },
+      corpusRevision,
+      archiveYears: years,
+      recordMonths: exportedMonths,
+      withdrawnFilteredCount: withdrawnKeys.size,
+      exportedAt: new Date(nowMs).toISOString(),
+      files: writtenFiles,
+    };
+    await writeFile(join(dataDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+
+    await mkdir(dirname(targetOutDir), { recursive: true });
+    await rm(targetOutDir, { recursive: true, force: true });
+    await rename(stagingDir, targetOutDir);
+
+    return {
+      ok: true,
+      outDir: targetOutDir,
+      basePath: normalizedBase,
+      manifest,
+    };
+  } catch (error) {
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  } finally {
+    store.close();
+  }
+}

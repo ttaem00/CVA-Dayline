@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" role="img" aria-labelledby="title desc">
+  <title id="title">CVA-Dayline 1.0.0 — 방송 달력부터 기간 탐색·타임라인·VODMatch까지</title>
+  <desc id="desc">치지직(CHZZK)과 유튜브(YouTube) 방송 이력을 12개월 자동 수집하고 적응형 추천 점수, 0MB VTT 구간 매칭, 로컬 데몬(127.0.0.1:18791) 및 GitHub·Cloudflare Pages 정적 배포로 연결하는 비공식 오픈 소스-공개형 도구입니다.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#101c25"/><stop offset="1" stop-color="#1b2836"/></linearGradient>
+    <linearGradient id="accent"><stop stop-color="#ef9638"/><stop offset="1" stop-color="#efa596"/></linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#9ab0c4" stroke-opacity=".05"/></pattern>
+  </defs>
+  <rect width="1200" height="340" rx="22" fill="url(#bg)"/>
+  <rect width="1200" height="340" rx="22" fill="url(#grid)"/>
+  <path d="M0 337H1200" stroke="url(#accent)" stroke-width="6"/>
+  <g font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif">
+    <text x="48" y="64" fill="#e6edf5" font-size="26" font-weight="700">CVA-Dayline</text>
+    <rect x="228" y="42" width="76" height="27" rx="13.5" fill="#2c3a4b"/>
+    <text x="266" y="60" text-anchor="middle" fill="#f7b973" font-size="13" font-weight="600">1.0.0</text>
+    <text x="48" y="136" fill="#ffffff" font-size="41" font-weight="750" letter-spacing="-1.5">방송 일정과 다시보기를 한눈에.</text>
+    <text x="50" y="174" fill="#b4c4d4" font-size="19">치지직 · 유튜브 12개월 기록을 달력 · 검색 · 기간 탐색 · 타임라인으로 엮습니다.</text>
+    <g font-size="13" font-weight="600" fill="#dbe6f2">
+      <rect x="48" y="208" width="152" height="33" rx="16.5" fill="#223244"/><circle cx="66" cy="224.5" r="4" fill="#ef9638"/><text x="79" y="229">npm 설치 불필요</text>
+      <rect x="211" y="208" width="160" height="33" rx="16.5" fill="#223244"/><circle cx="229" cy="224.5" r="4" fill="#00ffa3"/><text x="242" y="229">0MB VTT 매칭</text>
+      <rect x="382" y="208" width="176" height="33" rx="16.5" fill="#223244"/><circle cx="400" cy="224.5" r="4" fill="#efa596"/><text x="413" y="229">0-LLM 자동 갱신</text>
+    </g>
+    <text x="50" y="281" fill="#b4c4d4" font-size="15" font-weight="600">스트리머 개인 채널 무료 · 비공식 프로젝트</text>
+    <text x="50" y="307" fill="#8999ab" font-size="13">치지직(NAVER) 및 YouTube(Google)와 제휴·후원·보증 관계가 없습니다.</text>
+    <g transform="translate(766 53)">
+      <rect x="0" y="0" width="382" height="233" rx="16" fill="#131f2b" stroke="#3b4d61"/>
+      <path d="M0 36H382" stroke="#3b4d61"/>
+      <circle cx="19" cy="18" r="4" fill="#5e7187"/><circle cx="34" cy="18" r="4" fill="#5e7187"/><circle cx="49" cy="18" r="4" fill="#5e7187"/>
+      <text x="363" y="23" text-anchor="end" fill="#9fb0c2" font-size="12">127.0.0.1:18791 · Static Pages</text>
+      <rect x="20" y="54" width="106" height="68" rx="9" fill="#1d2d3f" stroke="#2f4358"/>
+      <text x="73" y="84" text-anchor="middle" fill="#ef9638" font-size="13" font-weight="700">달력 · 검색</text>
+      <text x="73" y="103" text-anchor="middle" fill="#9db0c4" font-size="11">일일 방송 기록</text>
+      <rect x="138" y="54" width="106" height="68" rx="9" fill="#1d2d3f" stroke="#2f4358"/>
+      <text x="191" y="84" text-anchor="middle" fill="#efa596" font-size="13" font-weight="700">기간 탐색</text>
+      <text x="191" y="103" text-anchor="middle" fill="#9db0c4" font-size="11">추천순 · 캐러셀</text>
+      <rect x="256" y="54" width="106" height="68" rx="9" fill="#1d2d3f" stroke="#2f4358"/>
+      <text x="309" y="84" text-anchor="middle" fill="#67e8f9" font-size="13" font-weight="700">타임라인</text>
+      <text x="309" y="103" text-anchor="middle" fill="#9db0c4" font-size="11">연간 흐름·전체조망</text>
+      <path d="M28 168H354" stroke="#36485c" stroke-width="2"/>
+      <path d="M48 168H334" stroke="url(#accent)" stroke-width="3"/>
+      <g fill="#131f2b" stroke="#ef9638" stroke-width="3"><circle cx="48" cy="168" r="6"/><circle cx="143" cy="168" r="6"/><circle cx="239" cy="168" r="6"/><circle cx="334" cy="168" r="6"/></g>
+      <g fill="#c2d0de" font-size="12" text-anchor="middle"><text x="48" y="199">채널 연결</text><text x="143" y="199">AI 초기가공</text><text x="239" y="199">VTT 매칭</text><text x="334" y="199">자동 갱신</text></g>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,19 @@
+{
+  "name": "cva-dayline",
+  "displayName": "CVA-Dayline",
+  "version": "1.0.0",
+  "description": "CHZZK·YouTube 방송 달력, 아카이브 검색, 기간 탐색 및 타임라인을 모든 스트리머용 로컬 서버(127.0.0.1:18791) 및 GitHub/Cloudflare Pages 정적 사이트로 생성·유지하는 Source-Available 플러그인입니다.",
+  "logo": "runtime/viewer/assets/cva-logo.svg",
+  "author": {
+    "name": "TTaem CVA contributors",
+    "url": "https://ttaem.com"
+  },
+  "homepage": "https://ttaem.com",
+  "repository": "https://github.com/ttaem00/CVA-Dayline",
+  "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
+  "suggestedPrompts": [
+    "CVA-Dayline으로 이 스트리머의 방송 달력·기간탐색·타임라인 로컬 서버(127.0.0.1:18791)를 초기화하고 동기화해줘.",
+    "기존 CVA-Loki 보고서 디렉터리를 연결하고 VODMatch-lite 엄격 매칭까지 적용해줘.",
+    "GitHub Pages / Cloudflare Pages 배포용 sharded 정적 사이트로 export-static 해줘."
+  ]
+}

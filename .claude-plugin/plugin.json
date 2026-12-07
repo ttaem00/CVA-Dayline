@@ -1,0 +1,22 @@
+{
+  "name": "cva-dayline",
+  "version": "1.0.0",
+  "description": "Source-Available CHZZK & YouTube streamer broadcast calendar, archive search, period explorer, timeline loopback server (127.0.0.1:18791), CVA-Loki summary bridge, and sharded static Pages exporter.",
+  "icon": "./runtime/viewer/assets/cva-logo.svg",
+  "author": {
+    "name": "TTaem CVA contributors",
+    "url": "https://ttaem.com"
+  },
+  "homepage": "https://ttaem.com",
+  "repository": "https://github.com/ttaem00/CVA-Dayline",
+  "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
+  "keywords": [
+    "dayline",
+    "chzzk",
+    "youtube",
+    "schedule",
+    "timeline",
+    "vodmatch",
+    "loki"
+  ]
+}

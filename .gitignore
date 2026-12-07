@@ -1,0 +1,13 @@
+# CVA-Dayline local secret, tool binary, SQLite DB, and staging guards
+.env
+.env*
+.tools/
+state/
+*.sqlite
+*.sqlite-*
+*.db
+*.key
+*.pem
+.cva-dayline-export-staging*
+node_modules/
+dist-*/

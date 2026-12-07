@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ko" data-theme="dark" data-theme-key="creator-theme">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141D2B">
+  <script id="dayline-head-boot">(()=>{const o=document.documentElement,n=o.dataset.themeKey||"cva-dayline-theme";let e="dark";try{const t=localStorage.getItem(n);(t==="light"||t==="dark")&&(e=t)}catch{}const a=t=>{e=t==="light"?"light":"dark",o.dataset.theme=e;const d=document.querySelector('meta[name="theme-color"]');d&&d.setAttribute("content",e==="dark"?"#141D2B":"#FAF7EF")};a(e);const i=()=>{const t=typeof document.getElementById=="function"?document.getElementById("dayline-fonts-css"):null;return t?(t.media==="print"&&(t.sheet?t.media="all":t.addEventListener("load",()=>{t.media="all"},{once:!0}),typeof setTimeout=="function"&&setTimeout(()=>{t.media==="print"&&(t.media="all")},1200)),!0):!1};i()||document.addEventListener("DOMContentLoaded",i,{once:!0}),window.DAYLINE_THEME={key:n,get:()=>e,set(t){a(t);try{localStorage.setItem(n,e)}catch{}return e},toggle(){return this.set(e==="light"?"dark":"light")}}})();(()=>{if(typeof window>"u"||location.protocol==="file:")return;const S=location.pathname||"",B=/(?:^|\/)period\/(?:index\.html)?$/.test(S),D=/(?:^|\/)timeline\/(?:index\.html)?$/.test(S);if(!B&&!D)return;const c=new URLSearchParams(location.search);if(c.get("dataset")==="fixture")return;const T=typeof document<"u"?document:null;if((T?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content")||"").trim()==="static-json")return;const A=T?.querySelector?.('meta[name="dayline-base-path"]')?.getAttribute("content"),b=e=>!e||e==="/"?"":"/"+e.trim().replace(/^\/+|\/+$/g,""),$=b(S.replace(/\/(?:period|timeline|admin|collab)(?:\/.*)?$/,"").replace(/\/index\.html$/,"")),N=A!=null?b(A):$,l=new URL((N||"")+"/api/period",location.origin),f=c.get("from"),p=c.get("end"),h=c.get("broadcast");f&&/^20\d{2}-\d{2}-\d{2}$/.test(f)&&l.searchParams.set("from",f),p&&/^20\d{2}-\d{2}-\d{2}$/.test(p)&&l.searchParams.set("end",p),h&&/^(?:chzzk:[1-9]\d{0,19}|record:[a-z0-9_-]{1,32}:[A-Za-z0-9_-]{1,120})$/.test(h)&&l.searchParams.set("broadcast",h);let m=null;if(D)m=12,l.searchParams.set("months","12");else{const e=c.has("months")||c.has("viewStart")||c.has("from")||c.has("month"),t=c.has("months")?Number(c.get("months")):e?NaN:12;[1,3,6,12].includes(t)&&(m=t,l.searchParams.set("months",String(t)))}const i=l.href,E="dayline-client-v4",q=6e4,X=7*864e5,y="dayline:corpusRevision",g=window.__DAYLINE_PERIOD_INFLIGHT__ instanceof Map?window.__DAYLINE_PERIOD_INFLIGHT__:window.__DAYLINE_PERIOD_INFLIGHT__=new Map,x=()=>{try{if(typeof localStorage<"u"){const e=localStorage.getItem(y);if(e)return e}}catch{}try{return typeof sessionStorage<"u"&&sessionStorage.getItem(y)||""}catch{return""}},I=e=>{if(!e)return;const t=String(e),n=x();try{typeof localStorage<"u"&&localStorage.setItem(y,t)}catch{}try{typeof sessionStorage<"u"&&sessionStorage.setItem(y,t)}catch{}if(n&&n!==t&&typeof CustomEvent=="function")try{window.dispatchEvent(new CustomEvent("dayline:revision",{detail:{previousRevision:n,corpusRevision:t}}))}catch{}},w=e=>{typeof requestIdleCallback=="function"?requestIdleCallback(()=>{e()},{timeout:1500}):typeof setTimeout=="function"?setTimeout(()=>{e()},120):e()};typeof caches<"u"&&typeof caches?.delete=="function"&&w(()=>Promise.all([caches.delete("dayline-client-v2"),caches.delete("dayline-client-v3")]).catch(()=>{}));const L=async(e,t,n,a="")=>{const o=n||t?.corpusRevision||"";if(o&&I(o),!(typeof caches>"u"||!caches?.open||!t||typeof t!="object"))try{await(await caches.open(E)).put(e,new Response(JSON.stringify(t),{status:200,headers:{"Content-Type":"application/json","X-Dayline-Stored-At":String(Date.now()),...o?{"X-Corpus-Revision":String(o)}:{},...a?{"X-Dayline-ETag":String(a)}:{}}}))}catch{}},j=async(e,t,n,a="")=>{if(!(typeof caches>"u"||!caches?.open||!t))try{const o=await t.text();if(!o)return;await(await caches.open(E)).put(e,new Response(o,{status:200,headers:{"Content-Type":"application/json","X-Dayline-Stored-At":String(Date.now()),...n?{"X-Corpus-Revision":String(n)}:{},...a?{"X-Dayline-ETag":String(a)}:{}}}))}catch{}},M=async(e,t=null)=>{if(typeof caches>"u"||!caches?.open)return null;try{const a=await(await caches.open(E)).match(e);if(!a)return null;const o=Number(a.headers.get("X-Dayline-Stored-At")||0),r=o>0?Math.max(0,Date.now()-o):X+1;if(r>X)return null;const s=a.headers.get("X-Corpus-Revision")||"",P=a.headers.get("X-Dayline-ETag")||a.headers.get("ETag")||"",u=x(),_=!!(u&&s&&s!==u),d=await a.json();return t&&d&&typeof d=="object"&&(d.defaultMonths=t),{data:d,age:r,etag:P,cachedRev:s,staleRev:_,fromUrl:e}}catch{return null}},v=(e=null,t=i)=>{const n=g.get(t);if(n)return n;const a={};e?.etag&&(a["If-None-Match"]=e.etag);const o={credentials:"same-origin",cache:e?"no-cache":"default",...e?.etag?{headers:a}:{}},r=fetch(t,o).then(async s=>{if(s.status===304&&e?.data){const C=s.headers?.get?.("X-Corpus-Revision")||e.cachedRev||"",O=s.headers?.get?.("ETag")||e.etag||"";return C&&I(C),w(()=>L(t,e.data,C,O)),e.data}if(!s.ok)throw new Error("HTTP_"+s.status);const P=s.headers?.get?.("X-Corpus-Revision")||"",u=s.headers?.get?.("ETag")||"",_=typeof s.clone=="function"?s.clone():null,d=await s.json(),R=P||d?.corpusRevision||"";return R&&I(R),w(_?()=>j(t,_,R,u):()=>L(t,d,R,u)),d}).finally(()=>{g.get(t)===r&&g.delete(t)});return g.set(t,r),r},k=typeof caches<"u"&&!!caches?.open?(async()=>{const e=await M(i);if(e&&!e.staleRev)return e.age>q&&v(e,i).catch(()=>{}),e.data;if(!f&&!p&&m){const t=new URL((N||"")+"/api/period?months=12",location.origin).href;if(t!==i){const n=await M(t,m),a=!h||Array.isArray(n?.data?.broadcasts)&&n.data.broadcasts.some(o=>o?.id===h);if(n&&!n.staleRev&&a)return n.age>q&&v(null,i).catch(()=>{}),n.data}}return v(e||null,i)})():v(null,i);window.__DAYLINE_PERIOD_BOOT__={href:i,promise:k.then(e=>window.DaylineDataSource?.hydratePeriodPayload?window.DaylineDataSource.hydratePeriodPayload(e):e)}})();</script>
+  <meta name="description" content="채널의 활동과 반응을 따라, 다시 볼 방송과 장면을 고르는 DAYLINE 기간 리포트.">
+  <title>다시 볼 영상 · DAYLINE</title>
+  <link rel="icon" href="assets/dayline-symbol.svg">
+  <link rel="preconnect" href="https://i.ytimg.com" crossorigin>
+  <link rel="preconnect" href="https://video-phinf.pstatic.net" crossorigin>
+  <link id="dayline-fonts-css" rel="stylesheet" href="../assets/fonts/fonts.css?v=82a56b9a75" media="print">
+  <link rel="stylesheet" href="styles.css?v=4f0686659b">
+  <link rel="stylesheet" href="atlas.css?v=a047cb717e">
+  <link rel="stylesheet" href="watch-focus.css?v=ee2d24de62">
+  <script src="../channel-pack/browser-pack.js?v=9dd0c80ff9" defer></script>
+  <script src="period.bundle.min.js?v=0760710c89" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#broadcast-list">영상 목록으로 건너뛰기</a>
+  <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5 19 12 8 18.5Z"/></symbol>
+    <symbol id="i-youtube" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M6.2 4.5h11.6A4.2 4.2 0 0 1 22 8.7v6.6a4.2 4.2 0 0 1-4.2 4.2H6.2A4.2 4.2 0 0 1 2 15.3V8.7a4.2 4.2 0 0 1 4.2-4.2Zm3.8 4v7l6-3.5-6-3.5Z"/></symbol>
+    <symbol id="i-chzzk" viewBox="0 0 24 24"><path d="M13.8 2.8 5.8 13.6h5.4l-1.4 7.6 8-10.8h-5.4Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 20V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v15l-6-4Z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M15 8V4H4v11h4"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L9 15M10 4H4v16h16v-6"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.8 8.8 0 0 1 9.8 4 8.8 8.8 0 1 0 20 14.2Z"/></symbol>
+    <symbol id="i-tools" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-7 0v6"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+    <symbol id="i-picture" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 5-4 4 3 4-6 4 6"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="m9 15 6-6M8.5 8.5l2-2a5 5 0 0 1 7 7l-2 2m-7-1-2 2a5 5 0 0 1-7-7l2-2" transform="translate(3 1)"/></symbol>
+    <symbol id="i-story" viewBox="0 0 24 24"><path d="M4.5 4.8A2.3 2.3 0 0 1 6.8 2.5H20v16.7a1.8 1.8 0 0 1-1.8 1.8H6.8a2.3 2.3 0 0 1-2.3-2.3v-14Zm2.3-.5a.5.5 0 0 0-.5.5v11.1c.4-.1.8-.2 1.3-.2h10.6V4.3H6.8Z"/></symbol>
+  </defs></svg>
+  <header class="site-header"><div class="header-inner">
+    <a class="brand" href="index.html" aria-label="DAYLINE by CVA · 기간 탐색 처음으로"><img src="assets/dayline-symbol.svg" alt="" width="28" height="28"><strong>DAYLINE</strong><span class="brand-by">by CVA</span></a>
+    <nav class="header-nav" aria-label="DAYLINE 탐색"><a id="calendar-nav-link" class="header-nav-link" href="../">방송 달력</a><a id="dayline-link" class="header-nav-link" href="../?view=search">기록 찾기</a><span class="header-nav-link is-current" aria-current="page">기간 탐색</span><a id="timeline-link" class="header-nav-link" href="../timeline/">타임라인</a></nav>
+    <div class="header-actions"><button id="theme-button" class="icon-button" type="button" aria-label="라이트 모드로 바꾸기"><svg class="icon"><use href="#i-moon"/></svg></button><button id="about-button" class="icon-button" type="button" aria-label="자료와 이용 안내"><svg class="icon"><use href="#i-info"/></svg></button></div>
+  </div></header>
+  <main class="page-shell" id="main" tabindex="-1">
+    <div id="app-status" class="load-state" role="status"><span id="app-status-text">방송 기록을 불러오고 있습니다.</span><button id="app-retry" class="primary-button load-retry" type="button" hidden>다시 불러오기</button></div>
+    <noscript><p>방송을 탐색하려면 브라우저에서 JavaScript를 켜 주세요.</p></noscript>
+    <div id="report" data-loading="true">
+      <aside id="revision-banner" class="data-notice is-revision" role="status" hidden><span>새로 갱신된 방송 자료가 있습니다.</span><button id="reload-revision" class="text-button" type="button">새 자료 불러오기</button></aside>
+      <aside id="data-notice" class="data-notice" aria-label="자료 확보 상태" hidden></aside>
+      <section class="report-heading" aria-labelledby="page-title">
+        <div class="heading-title-group">
+          <h1 id="page-title"><span id="report-channel">DAYLINE</span><span class="report-title-suffix"> · 다시 볼 영상</span></h1>
+          <span id="data-cutoff-note" class="data-cutoff-note">자료 기준일 2026.12.02</span>
+        </div>
+        <div class="heading-view-actions">
+          <div id="map-key-switch" class="map-key-switch" role="group" aria-label="영상 버전 전환">
+            <button id="map-key-all" class="map-key-btn" type="button" data-map-key-kind="all" aria-pressed="true">함께 보기</button>
+            <button id="map-key-replay" class="map-key-btn" type="button" data-map-key-kind="replay" aria-pressed="false"><svg class="icon tiny platform-icon is-chzzk"><use href="#i-chzzk"/></svg><span>다시보기 버전</span><small id="map-key-replay-count" class="map-key-count"></small></button>
+            <button id="map-key-youtube" class="map-key-btn" type="button" data-map-key-kind="youtube" aria-pressed="false"><svg class="icon tiny platform-icon is-youtube"><use href="#i-youtube"/></svg><span>유튜브 버전</span><small id="map-key-youtube-count" class="map-key-count"></small></button>
+            <button id="map-key-shorts" class="map-key-btn" type="button" data-map-key-kind="shorts" aria-pressed="false" hidden><svg class="icon tiny platform-icon is-youtube"><use href="#i-youtube"/></svg><span>쇼츠</span><small id="map-key-shorts-count" class="map-key-count"></small></button>
+          </div>
+          <a id="map-timeline-link" class="text-button timeline-jump-link" href="../timeline/">카드형 타임라인 보기 →</a>
+        </div>
+      </section>
+      <div class="explorer-hub">
+        <section class="explorer-controls" aria-label="영상 탐색 조건">
+          <div class="explorer-bar">
+            <div class="explorer-filters">
+              <details id="search-disclosure" class="search-disclosure" open>
+                <summary class="search-disclosure-summary"><svg class="icon tiny"><use href="#i-search"/></svg><span>검색어</span></summary>
+                <label class="search-box"><svg class="icon tiny"><use href="#i-search"/></svg><span class="sr-only">게임·방송·편집본 검색</span><input id="search" type="search" placeholder="게임·방송·편집본 찾기" autocomplete="off"></label>
+              </details>
+              <div id="category-combobox" class="filter-combo"><button id="category-filter" class="filter-combo-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">게임·카테고리</button><button id="category-clear" class="filter-combo-clear" type="button" aria-label="게임·카테고리 필터 해제" hidden>×</button><div id="category-popover" class="filter-combo-popover" hidden><input id="category-search" class="filter-combo-input" type="search" placeholder="롤, 마크, 데바데 등 검색" aria-label="게임·카테고리 검색" autocomplete="off"><ul id="category-options" class="filter-combo-list" role="listbox" aria-label="게임·카테고리 목록"></ul></div></div>
+              <div id="event-combobox" class="filter-combo"><button id="event-filter" class="filter-combo-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">대회·서버·활동</button><button id="event-clear" class="filter-combo-clear" type="button" aria-label="활동 필터 해제" hidden>×</button><div id="event-popover" class="filter-combo-popover" hidden><input id="event-search" class="filter-combo-input" type="search" placeholder="서버, 대회, 합방 등 검색" aria-label="활동 검색" autocomplete="off"><div id="event-kind-tabs" class="filter-combo-tabs" role="group" aria-label="활동 종류"></div><ul id="event-options" class="filter-combo-list" role="listbox" aria-label="활동 목록"></ul></div></div>
+              <div id="active-filter" class="active-filter" hidden></div>
+              <div id="key-weight-controls" class="key-weight-controls" role="group" aria-label="핵심 영상 가중치 설정">
+                <span class="weight-group-heading">핵심 기준</span>
+                <label id="replay-weight-box" class="weight-mini-ctrl is-replay" for="replay-weight-input" title="핵심 다시보기 기준 강도 (기본 70 · 낮출수록 더 많은 영상 노출)">
+                  <span class="weight-mini-label"><svg class="icon tiny platform-icon is-chzzk" aria-hidden="true"><use href="#i-chzzk"/></svg><span>다시보기</span></span>
+                  <input id="replay-weight-input" class="weight-mini-range" type="range" min="25" max="95" step="1" value="70" aria-label="핵심 다시보기 가중치">
+                  <output id="replay-weight-value" class="weight-mini-val" for="replay-weight-input">70</output>
+                </label>
+                <label id="youtube-weight-box" class="weight-mini-ctrl is-youtube" for="youtube-weight-input" title="핵심 유튜브 기준 강도 (기본 70 · 낮출수록 더 많은 영상 노출)">
+                  <span class="weight-mini-label"><svg class="icon tiny platform-icon is-youtube" aria-hidden="true"><use href="#i-youtube"/></svg><span>유튜브</span></span>
+                  <input id="youtube-weight-input" class="weight-mini-range" type="range" min="25" max="95" step="1" value="70" aria-label="핵심 유튜브 가중치">
+                  <output id="youtube-weight-value" class="weight-mini-val" for="youtube-weight-input">70</output>
+                </label>
+                <button id="weight-reset-btn" class="weight-reset-btn" type="button" aria-label="핵심 가중치 기본값으로 복원" hidden>기본값</button>
+              </div>
+            </div>
+            <span id="unified-total-count" class="count-label explorer-total-count"></span>
+          </div>
+        </section>
+        <section class="topic-collections-wrap" aria-label="주제별 모아보기">
+          <div id="topic-collections" class="topic-collections" aria-label="주제별 모아보기">
+            <div class="collection-row"><span class="collection-label">서버·대회</span><div id="server-collections" class="collection-pills" role="group" aria-label="서버·대회 모아보기"></div></div>
+            <div class="collection-row"><span class="collection-label">합방</span><div id="collab-collections" class="collection-pills" role="group" aria-label="합방 모아보기"></div></div>
+            <div class="collection-row"><span class="collection-label">스토리</span><div id="story-collections" class="collection-pills" role="group" aria-label="스토리 모아보기"></div></div>
+            <div class="collection-row"><span class="collection-label">인기 게임</span><div id="game-collections" class="collection-pills" role="group" aria-label="게임 모아보기"></div></div>
+          </div>
+        </section>
+      </div>
+      <div id="filter-relax-notice" class="map-feedback is-relax" hidden role="status"></div>
+      <div id="map-feedback" class="map-feedback" hidden role="status"></div>
+      <section id="period-map" class="period-map time-atlas" aria-labelledby="map-title">
+        <p id="range-readout" class="sr-only" aria-live="polite"></p>
+        <div class="atlas-surface">
+          <div class="section-heading atlas-head">
+            <div class="heading-line"><h2 id="map-title">날짜 · 활동 · 영상 흐름</h2><span id="map-count" class="count-label"></span><span id="map-zoom-label" class="map-zoom-label" hidden></span></div>
+            <div class="map-navigation">
+              <fieldset class="period-switch"><legend class="sr-only">탐색 기간</legend><label><input type="radio" name="months" value="1"><span>1개월</span></label><label><input type="radio" name="months" value="3"><span>3개월</span></label><label><input type="radio" name="months" value="6"><span>6개월</span></label><label><input type="radio" name="months" value="12" checked><span>1년</span></label></fieldset>
+              <button id="date-button" class="date-button" type="button" aria-haspopup="dialog"><span id="period-label"></span><svg class="icon tiny"><use href="#i-chev"/></svg></button>
+              <div class="map-scale-control" role="group" aria-label="지도 확대와 축소"><button id="zoom-out" type="button" aria-label="지도 축소">−</button><button id="zoom-in" type="button" aria-label="지도 확대">+</button></div>
+            </div>
+          </div>
+          <div class="map-layout"><div id="map-labels" class="map-labels" aria-hidden="true"></div><div id="map-scroller" class="map-scroller" tabindex="0" aria-describedby="map-gesture-help" role="region" aria-label="방송과 활동의 날짜 지도. 좌우 키로 이동하고 더하기 또는 빼기 키로 확대하거나 축소할 수 있습니다."><div id="map-canvas" class="map-canvas"><div id="map-thumbnails" class="map-thumbnails" role="group" aria-label="기간 내 핵심 영상 카드"></div><div id="map-points" class="map-points" role="group" aria-label="핵심 방송 날짜"></div><div id="map-months" class="map-months" role="group" aria-label="월별 확대"></div><div id="map-events" class="map-events" role="group" aria-label="확인된 활동 날짜와 기간"></div><div id="map-heatmap" class="map-heatmap" role="group" aria-label="날짜별 종합 점수"></div><div id="map-axis" class="map-axis" aria-hidden="true"></div><div id="map-cursor" class="map-cursor" aria-hidden="true" hidden></div></div></div></div>
+          <div class="map-bottom"><div class="scale-tools"><span class="score-basis-badge">종합 점수 (0–100)</span><button id="heatmap-info" class="icon-button" type="button" aria-label="지도와 종합 점수 안내" aria-haspopup="dialog" aria-controls="info-dialog"><svg class="icon tiny"><use href="#i-info"/></svg></button></div><div class="atlas-links"><button id="atlas-activities" class="text-button" type="button" aria-controls="group-panel" hidden>활동</button><button id="atlas-scenes" class="text-button" type="button" aria-controls="info-dialog" hidden>장면</button></div></div>
+          <div class="response-status"><p id="response-readout" class="response-readout" aria-live="polite"></p><button id="response-peak" class="text-button" type="button" hidden></button></div>
+          <div class="map-overview"><div id="overview-track" class="overview-track" role="slider" tabindex="0" aria-label="1년 안에서 현재 날짜 범위 이동" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div id="overview-window" class="overview-window" aria-hidden="true"></div></div><div class="overview-dates sr-only"><span id="overview-start"></span><span id="overview-end"></span></div></div>
+        </div>
+        <div id="map-guide" hidden><div class="map-meaning"><span><i class="meaning-point" aria-hidden="true"></i>핵심 방송</span><span><i class="meaning-day" aria-hidden="true"></i>하루 활동</span><span><i class="meaning-range" aria-hidden="true"></i>확인된 기간</span><span><i class="meaning-key-cap" aria-hidden="true"></i>핵심 방송의 막대</span></div><div class="heat-legend"><strong id="response-title" class="sr-only">종합 점수</strong><span id="response-scale"></span><span id="heat-colors" class="heat-colors" aria-label="막대 높이와 같은 값의 낮은 구간에서 높은 구간 순서"><span>낮음</span><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span>높음</span></span><span class="missing-key"><i class="reaction-missing" aria-hidden="true"></i><span id="response-missing-label">미산정</span></span></div><p id="response-caption" class="response-caption"></p></div>
+        <p class="sr-only" id="map-gesture-help">마름모나 핵심 영상 카드를 선택해 방송을 고르세요. Ctrl/Alt + 휠, +/− 키로 확대하고 ←/→ 키로 이동할 수 있습니다. 가까운 점은 목록에서 각각 선택할 수 있습니다.</p>
+        <p id="map-comparison-note" class="comparison-note" hidden></p>
+        <section id="group-panel" class="group-panel" aria-labelledby="group-title" hidden><div><h3 id="group-title" tabindex="-1"></h3><button id="close-group" class="icon-button" type="button" aria-label="지도 상세 닫기"><svg class="icon tiny"><use href="#i-close"/></svg></button></div><div id="group-items"></div></section>
+      </section>
+      <section id="quick-discovery" class="quick-discovery" aria-label="인기 편집 영상과 다시보기">
+        <div id="quick-videos" class="quick-shelf" aria-labelledby="quick-videos-title">
+          <div class="quick-shelf-head">
+            <h2 id="quick-videos-title">인기 편집 영상 · 다시보기</h2>
+            <span id="quick-videos-count" class="count-label"></span>
+            <div id="quick-kind-switch" class="quick-kind-switch" role="group" aria-label="영상 버전 전환" hidden>
+              <button type="button" class="quick-kind-btn" data-quick-kind="all" aria-pressed="true">함께 보기</button>
+              <button type="button" class="quick-kind-btn" data-quick-kind="youtube" aria-pressed="false"><svg class="icon tiny platform-icon is-youtube"><use href="#i-youtube"/></svg>유튜브 버전</button>
+              <button type="button" class="quick-kind-btn" data-quick-kind="replay" aria-pressed="false"><svg class="icon tiny platform-icon is-chzzk"><use href="#i-chzzk"/></svg>다시보기 버전</button>
+              <button type="button" class="quick-kind-btn" data-quick-kind="shorts" aria-pressed="false" hidden><svg class="icon tiny platform-icon is-youtube"><use href="#i-youtube"/></svg>쇼츠</button>
+            </div>
+            <button id="quick-edits-expand-year" class="text-button quick-shelf-action" type="button" hidden>1년 전체 보기</button>
+            <button id="quick-videos-toggle" class="text-button quick-collapse-btn" type="button" aria-expanded="true" aria-controls="quick-videos-body">접기 ▴</button>
+          </div>
+          <div id="quick-videos-body" class="quick-shelf-body">
+            <div id="quick-edits-group" class="quick-subgroup" hidden>
+              <div class="quick-subhead"><span class="quick-subhead-title is-yt-edit"><svg class="icon tiny platform-icon is-youtube"><use href="#i-youtube"/></svg>YouTube 편집 영상</span><span id="quick-edits-subcount" class="count-label"></span></div>
+              <ul id="quick-edits-list" class="quick-strip is-video-grid"></ul>
+            </div>
+            <div id="quick-vod-divider" class="vod-section-divider" role="separator" hidden><span>다시보기 VOD</span></div>
+            <div id="quick-replays-group" class="quick-subgroup">
+              <div class="quick-subhead">
+                <span class="quick-subhead-title is-chzzk"><svg class="icon tiny platform-icon is-chzzk"><use href="#i-chzzk"/></svg>다시보기 VOD</span>
+                <div class="quick-subhead-end">
+                  <span id="quick-replays-subcount" class="count-label"></span>
+                  <div id="quick-replays-nav" class="carousel-nav-group" role="group" aria-label="다시보기 추천 슬라이드 탐색" hidden>
+                    <button id="quick-replays-prev" class="carousel-nav-btn" type="button" aria-label="이전 다시보기">‹</button>
+                    <button id="quick-replays-next" class="carousel-nav-btn" type="button" aria-label="다음 다시보기">›</button>
+                  </div>
+                </div>
+              </div>
+              <ul id="quick-videos-list" class="quick-strip is-video-grid"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="explorer-workspace">
+        <div class="explorer-browse">
+          <section id="broadcast-browse" class="broadcast-section" aria-labelledby="list-title">
+            <div class="section-heading">
+              <div class="heading-line"><h2 id="list-title" tabindex="-1">전체 영상</h2><span id="list-count" class="count-label"></span></div>
+            </div>
+            <div class="list-toolbar">
+              <div class="sort-switch" role="group" aria-label="영상 정렬"><button type="button" data-sort="recommended" aria-pressed="true">추천순</button><button type="button" data-sort="views" aria-pressed="false">조회수순</button><button type="button" data-sort="date" aria-pressed="false">시간순</button></div>
+              <div id="unified-kind-chips" class="list-filters" role="group" aria-label="영상 버전 전환"><button type="button" class="scene-filter" data-u-kind="" aria-pressed="true">함께 보기</button><button type="button" class="scene-filter" data-u-kind="youtube_edit" aria-pressed="false">유튜브 버전</button><button type="button" class="scene-filter" data-u-kind="youtube_short" aria-pressed="false" hidden>쇼츠</button><button type="button" class="scene-filter" data-u-kind="replay" aria-pressed="false">다시보기 버전</button><button id="scene-filter" class="scene-filter" type="button" aria-pressed="false" hidden>장면 있음 <span id="scene-filter-count"></span></button></div>
+            </div>
+            <div id="list-section-jumps" class="list-section-jumps" role="navigation" aria-label="영상 섹션 바로가기" hidden><button id="jump-edits-btn" type="button" class="section-jump-chip is-edit" hidden><svg class="icon tiny platform-icon is-youtube" aria-hidden="true"><use href="#i-youtube"/></svg><span>편집 영상</span><span id="jump-edits-count" class="section-jump-count">0편</span></button><button id="jump-replays-btn" type="button" class="section-jump-chip is-replay" hidden><svg class="icon tiny platform-icon is-chzzk" aria-hidden="true"><use href="#i-chzzk"/></svg><span>다시보기 VOD</span><span id="jump-replays-count" class="section-jump-count">0편</span></button></div>
+            <p id="response-profile-note" class="response-profile-note" hidden></p>
+            <ul id="broadcast-list" class="broadcast-list"></ul>
+            <div id="no-results" class="empty-state" hidden></div>
+            <button id="unified-load-more" class="edits-load-more" type="button" hidden>영상 더 보기</button>
+          </section>
+        </div>
+        <div id="selection-backdrop" class="selection-backdrop" hidden aria-hidden="true"></div>
+        <section id="selection-panel" class="focus-layout watch-focus" aria-labelledby="selected-title" tabindex="-1">
+          <div class="selection-topline"><div class="selection-heading-meta"><button id="back-to-browse" class="back-to-browse" type="button">← 목록으로 돌아가기</button><span id="selection-kind-badge" class="step-badge">선택한 영상</span><span id="selection-label" class="sr-only">선택한 방송</span><p id="selected-meta" class="selected-meta"></p></div><div class="selection-stepper"><button id="return-to-map-point" class="text-button return-map-btn" type="button">지도 점 복귀</button><span id="next-broadcast-hint" class="sr-only"></span><span id="selection-position" class="selection-position"></span><button id="previous-broadcast" class="icon-button" type="button" aria-label="이전 방송"><svg class="icon flip"><use href="#i-chev"/></svg></button><button id="next-broadcast" class="icon-button" type="button" aria-label="다음 방송" aria-describedby="next-broadcast-hint"><svg class="icon"><use href="#i-chev"/></svg></button><button id="selection-sheet-close" class="icon-button sheet-close-btn" type="button" aria-label="상세 닫기" hidden><svg class="icon tiny"><use href="#i-close"/></svg></button></div></div>
+          <div id="selection-empty" class="selection-empty" hidden><h2 id="empty-title">조건에 맞는 방송이 없습니다</h2><p id="empty-description">검색어나 필터를 바꿔 보세요.</p></div>
+          <div id="selection-outside" class="selection-outside" hidden><span>선택한 방송을 유지하고 있습니다.</span><button id="show-selected-date" class="text-button" type="button">이 날짜로 이동</button></div>
+          <div id="selection-content" class="focus-content">
+            <div class="selection-rail">
+              <div id="selection-media" class="selection-media" hidden><a id="selected-image-link" class="scene-image-link" target="_blank" rel="noopener noreferrer"><img id="selected-image" alt="" width="640" height="360" loading="eager" fetchpriority="high" decoding="async"><span id="selected-duration" class="selection-media-dur" hidden></span><span class="scene-image-play" aria-hidden="true"><svg class="icon solid"><use href="#i-play"/></svg></span></a><button id="image-info" class="image-info" type="button" aria-label="선택한 이미지 출처"><span id="image-info-label" class="sr-only">이미지 출처</span><svg class="icon tiny"><use href="#i-info"/></svg></button></div>
+              <div id="selected-actions" class="selected-actions"><button id="selection-evidence" class="text-button" type="button" hidden>방송 정보<svg class="icon tiny"><use href="#i-info"/></svg></button></div>
+              <dl id="selection-metrics" class="selection-metrics"></dl>
+            </div>
+            <div class="selection-main">
+              <p id="image-missing" class="image-status" hidden>미리보기 이미지 없음</p>
+              <h2 id="selected-title" tabindex="-1"></h2>
+              <p id="selected-why" class="selected-why"></p>
+              <section id="paired-segments" class="paired-segments" aria-labelledby="paired-segments-title" hidden><h3 id="paired-segments-title" class="paired-segments-heading">함께 볼 YouTube 편집본</h3><div id="paired-segments-list" class="paired-segments-list"></div></section>
+            </div>
+            <section id="scene-picker" class="scene-picker" aria-labelledby="scenes-title" hidden>
+              <div class="scene-picker-heading"><h3 id="scenes-title">방송 내용</h3><span id="scene-count"></span></div>
+              <div id="scene-list" class="scene-list"></div>
+              <div id="scene-context" class="scene-context" aria-live="polite" hidden><h3 id="selected-scene-title" class="sr-only"></h3><p id="selected-scene-why"></p><div id="scene-play-actions"></div></div>
+            </section>
+          </div>
+        </section>
+      </div>
+      <footer class="page-footer"><p id="generated-note"></p><nav aria-label="이용 안내"><button id="footer-about" type="button">이용 안내</button><button id="footer-method" type="button">방송을 고르는 기준</button></nav><a id="data-download" href="data.json" download hidden>데이터</a><a id="fixture-link" href="index.html?dataset=fixture" hidden>검증용 가상 사례</a></footer>
+    </div>
+  </main>
+  <footer id="cva-dayline-attribution" class="cva-dayline-attribution" aria-label="TTaem CVA 출처">
+    <div class="cva-attribution-brand">
+      <a class="cva-attribution-home" href="https://ttaem.com" rel="noopener noreferrer">
+        <img src="assets/cva-logo.svg" width="24" height="24" alt="" aria-hidden="true">
+        <span>Powered by TTaem CVA · ttaem.com</span>
+      </a>
+      <nav class="cva-attribution-links" aria-label="CVA 프로젝트 링크">
+        <a href="https://github.com/ttaem00/CVA-Dayline" rel="noopener noreferrer">CVA-Dayline</a>
+        <a href="https://github.com/ttaem00/CVA-Loki" rel="noopener noreferrer">CVA-Loki</a>
+      </nav>
+    </div>
+    <p class="cva-attribution-note">치지직·유튜브 공개 기록 기반 비공식 일정·탐색 뷰어이며 방송 플랫폼·게임사의 공식 서비스가 아닙니다.</p>
+  </footer>
+  <dialog id="info-dialog" aria-labelledby="dialog-title"><div class="dialog-heading"><h2 id="dialog-title"></h2><button id="dialog-close" class="icon-button" type="button" aria-label="닫기"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="dialog-body"></div></dialog>
+  <div class="sr-only" id="announcer" aria-live="polite"></div>
+</body>
+</html>
