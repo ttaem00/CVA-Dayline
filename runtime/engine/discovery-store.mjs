@@ -218,7 +218,19 @@ export async function runDiscoveryOperation(db, input, { action = 'discovery-pre
 
   const effectiveCurations = batch.curations.map(next => {
     const prev = existingCurations.get(next.broadcastKey);
+    const prevSnapshot = prev?.score_snapshot_json ? JSON.parse(prev.score_snapshot_json) : {};
+    const nextSnapshot = (next.scoreSnapshot && typeof next.scoreSnapshot === 'object') ? next.scoreSnapshot : {};
     if (prev && prev.manager_locked === 1 && !next.managerOverride) {
+      const mergedLockedSnapshot = { ...prevSnapshot };
+      if (nextSnapshot.metrics && typeof nextSnapshot.metrics === 'object') {
+        const prevMetrics = (prevSnapshot.metrics && typeof prevSnapshot.metrics === 'object') ? { ...prevSnapshot.metrics } : {};
+        for (const metricKey of ['peakViewers', 'averageViewers']) {
+          if (prevMetrics[metricKey]?.value == null && nextSnapshot.metrics[metricKey]?.value != null) {
+            prevMetrics[metricKey] = nextSnapshot.metrics[metricKey];
+          }
+        }
+        if (Object.keys(prevMetrics).length) mergedLockedSnapshot.metrics = prevMetrics;
+      }
       return {
         ...next,
         isKey: Boolean(prev.is_key),
@@ -229,7 +241,7 @@ export async function runDiscoveryOperation(db, input, { action = 'discovery-pre
         whyWatch: prev.why_watch,
         scenes: JSON.parse(prev.scenes_json || '[]'),
         gameChapters: JSON.parse(prev.game_chapters_json || '[]'),
-        scoreSnapshot: JSON.parse(prev.score_snapshot_json || '{}'),
+        scoreSnapshot: mergedLockedSnapshot,
         llmProposal: JSON.parse(prev.llm_proposal_json || '{}'),
         managerLocked: true,
         withdrawn: Boolean(prev.withdrawn),
@@ -243,10 +255,23 @@ export async function runDiscoveryOperation(db, input, { action = 'discovery-pre
     const preservedGameChapters = (next.clearGameChapters !== true && (!Array.isArray(next.gameChapters) || next.gameChapters.length === 0) && prev?.game_chapters_json && prev.game_chapters_json !== '[]')
       ? JSON.parse(prev.game_chapters_json)
       : next.gameChapters;
+    let mergedScoreSnapshot = nextSnapshot;
+    if (next.clearScoreSnapshot !== true && prevSnapshot && Object.keys(prevSnapshot).length) {
+      const hasPrevMetrics = prevSnapshot.metrics && typeof prevSnapshot.metrics === 'object' && Object.keys(prevSnapshot.metrics).length;
+      const hasNextMetrics = nextSnapshot.metrics && typeof nextSnapshot.metrics === 'object' && Object.keys(nextSnapshot.metrics).length;
+      mergedScoreSnapshot = {
+        ...prevSnapshot,
+        ...nextSnapshot,
+        ...((hasPrevMetrics || hasNextMetrics)
+          ? { metrics: { ...(prevSnapshot.metrics || {}), ...(nextSnapshot.metrics || {}) } }
+          : {}),
+      };
+    }
     return {
       ...next,
       scenes: preservedScenes,
       gameChapters: preservedGameChapters,
+      scoreSnapshot: mergedScoreSnapshot,
       preservedManagerLock: false
     };
   });

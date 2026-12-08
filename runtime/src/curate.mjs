@@ -1,13 +1,37 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock } from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
 const VALID_INPUT_TYPES = new Set(['tournament', 'server', 'collab', 'story', 'event', 'watchparty']);
 const VALID_ROLES = new Set(['actual_participation', 'practice', 'spectating', 'prep', 'recap', 'mention']);
+
+async function readCachedVttExcerptLocal(vttCacheDir, videoId) {
+  if (!vttCacheDir || !/^[A-Za-z0-9_-]{11}$/.test(String(videoId || '')) || !existsSync(vttCacheDir)) {
+    return '';
+  }
+  try {
+    const files = (await readdir(vttCacheDir)).filter((f) => f.startsWith(`${videoId}.`) && f.endsWith('.vtt')).sort();
+    if (!files.length) return '';
+    const raw = await readFile(join(vttCacheDir, files[0]), 'utf8');
+    const lines = [];
+    for (const rawLine of String(raw || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line === 'WEBVTT' || /^NOTE\b/i.test(line) || /^Kind:/i.test(line) || /^Language:/i.test(line)) continue;
+      if (/^\d+$/.test(line) || /-->/.test(line)) continue;
+      const clean = line.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      if (!clean || lines[lines.length - 1] === clean) continue;
+      lines.push(clean);
+      if (lines.join(' ').length >= 480) break;
+    }
+    return lines.join(' ').slice(0, 480).trim();
+  } catch {
+    return '';
+  }
+}
 
 function sanitizeActivityId(rawId, title, type) {
   const clean = String(rawId || '')
@@ -25,30 +49,40 @@ function sanitizeActivityId(rawId, title, type) {
 export async function exportCurationCorpus(workspaceDir, {
   outPath = '',
   incrementalOnly = false,
+  packOverviewOnly = false,
+  excludeBroadcastKeys = [],
+  excludeEditIds = [],
   maxBroadcasts = 25,
   maxEdits = 30,
   rootDir = undefined,
   nowMs = Date.now(),
 } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
+  const vttCacheDir = join(paths.stateDir, 'vtt-cache');
+  const excludedBroadcastSet = new Set(Array.isArray(excludeBroadcastKeys) ? excludeBroadcastKeys : [...(excludeBroadcastKeys || [])]);
+  const excludedEditSet = new Set(Array.isArray(excludeEditIds) ? excludeEditIds : [...(excludeEditIds || [])]);
   const wsCfg = existsSync(paths.configPath)
     ? JSON.parse(await readFile(paths.configPath, 'utf8'))
     : {};
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
-    const [{ results: recordRows }, { results: editRows }, { results: actRows }, { results: memRows }, { results: curRows }, { results: summaryRows }] = await Promise.all([
+    const [{ results: recordRows }, { results: editRows }, { results: relRows }, { results: actRows }, { results: memRows }, { results: curRows }, { results: summaryRows }] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
          FROM broadcast_records WHERE local_date IS NOT NULL ORDER BY local_date ASC, start_at ASC`
       ).all(),
       store.DB.prepare(
-        `SELECT video_id, title, published_on, video_kind, metadata_json
+        `SELECT video_id, title, published_on, video_kind, match_status, metadata_json
          FROM dayline_archive_videos
          WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_full_replay')
            AND COALESCE(playback_status, '') <> 'withdrawn'
+           AND COALESCE(match_status, '') <> 'held'
            AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
          ORDER BY published_on DESC LIMIT 400`
       ).all(),
+      store.DB.prepare(
+        `SELECT video_id, local_date, relation FROM dayline_archive_relations WHERE platform = 'youtube'`
+      ).all().catch(() => ({ results: [] })),
       store.DB.prepare(
         `SELECT activity_id, title, activity_type, aliases_json, summary, source_ids_json
          FROM dayline_activities WHERE withdrawn = 0 ORDER BY activity_id ASC`
@@ -125,21 +159,67 @@ export async function exportCurationCorpus(workspaceDir, {
       };
     });
 
-    const broadcasts = incrementalOnly
+    const sameDayCounts = new Map();
+    for (const b of allBroadcasts) {
+      if (!b.date || b.withdrawn) continue;
+      sameDayCounts.set(b.date, (sameDayCounts.get(b.date) || 0) + 1);
+    }
+
+    const broadcasts = packOverviewOnly
       ? allBroadcasts
-          .filter((b) => !b.withdrawn && !b.managerLocked && !b.hasRichCuration)
+          .filter((b) => !b.withdrawn)
           .slice()
           .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-          .slice(0, maxBroadcasts)
-      : allBroadcasts;
+          .slice(0, Math.max(maxBroadcasts, 40))
+          .map((b) => ({
+            broadcastKey: b.broadcastKey,
+            date: b.date,
+            category: b.category,
+            title: b.title,
+            ...(b.lokiSummary ? { lokiHeadline: b.lokiSummary.headline || b.lokiSummary.title || '' } : {}),
+          }))
+      : (incrementalOnly
+          ? allBroadcasts
+              .filter((b) => !b.withdrawn && !b.managerLocked && !b.hasRichCuration && !excludedBroadcastSet.has(b.broadcastKey))
+              .slice()
+              .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+              .slice(0, maxBroadcasts)
+          : allBroadcasts.filter((b) => !excludedBroadcastSet.has(b.broadcastKey)));
+
+    const relDatesByVideo = new Map();
+    const hasEditLinkSet = new Set();
+    for (const rel of relRows || []) {
+      if (!rel?.video_id) continue;
+      if (rel.relation === 'broadcast_edit') {
+        hasEditLinkSet.add(rel.video_id);
+        if (!relDatesByVideo.has(rel.video_id)) relDatesByVideo.set(rel.video_id, []);
+        if (rel.local_date) relDatesByVideo.get(rel.video_id).push(rel.local_date);
+      }
+    }
 
     const allYoutubeEdits = (editRows || []).map((v) => {
       let meta = {};
       try { meta = JSON.parse(v.metadata_json || '{}'); } catch { meta = {}; }
+      const bDates = relDatesByVideo.get(v.video_id) || (Array.isArray(meta.broadcastDates) ? meta.broadcastDates : []);
+      const matchStatus = String(v.match_status || meta.matchStatus || 'unmatched');
+      const primaryDate = bDates[0] || '';
+      const sameDayCount = primaryDate ? (sameDayCounts.get(primaryDate) || 0) : 0;
+      const isAlreadyMatchedStatus = ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(matchStatus);
+      const needsBroadcastMatch = v.video_kind === 'youtube_edit'
+        && meta.managerLocked !== true
+        && meta.agentStandaloneLocked !== true
+        && !meta.intervalVerified
+        && meta.curationSource !== 'llm'
+        && !isAlreadyMatchedStatus
+        && (!hasEditLinkSet.has(v.video_id) || matchStatus === 'unmatched' || (matchStatus === 'date_only' && sameDayCount > 1));
       return {
         videoId: v.video_id,
         videoKind: v.video_kind,
         publishedOn: v.published_on || '',
+        broadcastDates: bDates,
+        matchStatus,
+        agentStandaloneLocked: meta.agentStandaloneLocked === true,
+        needsBroadcastMatch,
         title: v.title || '',
         durationSeconds: meta.durationSeconds ?? null,
         topicHint: typeof meta.topicHint === 'string' ? meta.topicHint : '',
@@ -152,11 +232,48 @@ export async function exportCurationCorpus(workspaceDir, {
     const uncuratedEditOnly = allYoutubeEdits.filter((v) => (
       v.videoKind === 'youtube_edit'
       && !v.managerLocked
-      && (!String(v.topicHint || '').trim() || (!v.explicitCategories.length && v.curationSource !== 'llm'))
+      && !excludedEditSet.has(v.videoId)
+      && (
+        ((!String(v.topicHint || '').trim() || !v.explicitCategories.length) && v.curationSource !== 'llm' && !v.agentStandaloneLocked)
+        || v.needsBroadcastMatch
+      )
     ));
-    const youtubeEdits = incrementalOnly
-      ? uncuratedEditOnly.slice(0, maxEdits)
-      : allYoutubeEdits;
+    const selectedRawEdits = packOverviewOnly
+      ? []
+      : (incrementalOnly
+          ? uncuratedEditOnly.slice(0, maxEdits)
+          : allYoutubeEdits.filter((v) => !excludedEditSet.has(v.videoId)));
+    const youtubeEdits = await Promise.all(selectedRawEdits.map(async (ed) => {
+      if (!ed.needsBroadcastMatch) return ed;
+      const pubOn = String(ed.publishedOn || '').trim();
+      const pubMs = pubOn ? Date.parse(`${pubOn}T23:59:59+09:00`) : NaN;
+      const candidateBroadcasts = allBroadcasts
+        .filter((b) => {
+          if (b.withdrawn) return false;
+          if (pubOn && b.date > pubOn) return false;
+          if (Number.isFinite(pubMs)) {
+            const bMs = Date.parse(`${b.date}T00:00:00+09:00`);
+            if (Number.isFinite(bMs) && (pubMs - bMs) > 90 * 86_400_000) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+        .slice(0, 10)
+        .map((b) => ({
+          broadcastKey: b.broadcastKey,
+          date: b.date,
+          title: b.title,
+          category: b.category,
+          ...(b.changes?.length ? { changes: b.changes.map((c) => c.title || c.category).filter(Boolean).slice(0, 5) } : {}),
+          ...(b.lokiSummary ? { lokiHeadline: b.lokiSummary.headline || b.lokiSummary.title || '' } : {}),
+        }));
+      const transcriptExcerpt = await readCachedVttExcerptLocal(vttCacheDir, ed.videoId);
+      return {
+        ...ed,
+        candidateBroadcasts,
+        ...(transcriptExcerpt ? { transcriptExcerpt } : {}),
+      };
+    }));
 
     const membersByAct = new Map();
     for (const m of memRows || []) {
@@ -224,14 +341,17 @@ export async function exportCurationCorpus(workspaceDir, {
       collabMentions: collabMentions.slice(0, 80),
     };
 
-    const hasWork = incrementalOnly
-      ? Boolean(broadcasts.length || uncuratedEditOnly.length)
-      : Boolean(broadcasts.length || allYoutubeEdits.length);
+    const hasWork = packOverviewOnly
+      ? Boolean(broadcasts.length || allYoutubeEdits.length)
+      : (incrementalOnly
+          ? Boolean(broadcasts.length || uncuratedEditOnly.length)
+          : Boolean(broadcasts.length || allYoutubeEdits.length));
 
     const corpus = {
       schema: 'cva-dayline.curation-corpus.v2',
       exportedAt: new Date(nowMs).toISOString(),
       incrementalOnly: Boolean(incrementalOnly),
+      packOverviewOnly: Boolean(packOverviewOnly),
       hasWork,
       streamer: {
         name: wsCfg?.streamer?.name || '',
@@ -634,13 +754,18 @@ export async function applyCuratedActivities(workspaceDir, {
     const excludedEditCollabPatch = {};
     if (editCurations.length) {
       const { results: videoMetaRows } = await store.DB.prepare(
-        `SELECT video_id, metadata_json, playback_status FROM dayline_archive_videos WHERE platform = 'youtube'`
+        `SELECT video_id, published_on, match_status, metadata_json, playback_status FROM dayline_archive_videos WHERE platform = 'youtube'`
       ).all();
       const metaByVideoId = new Map();
       for (const vr of videoMetaRows || []) {
         let meta = {};
         try { meta = JSON.parse(vr.metadata_json || '{}'); } catch { meta = {}; }
-        metaByVideoId.set(vr.video_id, { meta, playbackStatus: vr.playback_status });
+        metaByVideoId.set(vr.video_id, {
+          meta,
+          publishedOn: vr.published_on || meta.publishedOn || '',
+          matchStatus: vr.match_status || meta.matchStatus || 'unmatched',
+          playbackStatus: vr.playback_status,
+        });
       }
       const cleanStrList = (arr, limit = 8) => (
         Array.isArray(arr)
@@ -659,8 +784,50 @@ export async function applyCuratedActivities(workspaceDir, {
         const excludedCats = cleanStrList(ec?.excludedCategories, 6);
         const explicitActs = cleanStrList(ec?.explicitActivityIds, 8);
         const excludedActs = cleanStrList(ec?.excludedActivityIds, 8);
-        if (!topicHint && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length) {
+        const matchConfidence = String(ec?.matchConfidence || '').trim().toLowerCase();
+        const matchReason = typeof ec?.matchReason === 'string' ? ec.matchReason.trim().slice(0, 120) : '';
+        const rawMatchedKeys = Array.isArray(ec?.matchedBroadcastKeys)
+          ? ec.matchedBroadcastKeys
+          : (ec?.matchedBroadcastKey ? [ec.matchedBroadcastKey] : []);
+        const validMatched = [];
+        if (matchConfidence === 'high' && !found.meta?.intervalVerified) {
+          const seenKeys = new Set();
+          for (const rawKey of rawMatchedKeys) {
+            const bKey = String(rawKey || '').trim();
+            if (!bKey || seenKeys.has(bKey)) continue;
+            const rec = recordByKey.get(bKey);
+            if (!rec?.date) continue;
+            if (found.publishedOn && rec.date > found.publishedOn) continue;
+            seenKeys.add(bKey);
+            validMatched.push(rec);
+          }
+        }
+        const setStandaloneLock = matchConfidence === 'none' && !found.meta?.intervalVerified;
+        if (!topicHint && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock) {
           continue;
+        }
+        let nextMatchStatus = found.matchStatus;
+        let nextBroadcastDates = Array.isArray(found.meta?.broadcastDates) ? found.meta.broadcastDates : [];
+        if (validMatched.length > 0) {
+          nextBroadcastDates = [...new Set(validMatched.map((m) => m.date))].sort();
+          nextMatchStatus = nextBroadcastDates.length > 1 ? 'multi_broadcast' : 'verified_broadcast';
+          statements.push(store.DB.prepare(
+            `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
+          ).bind(videoId));
+          const cleanReason = (matchReason || 'llm').replace(/[^\w\uAC00-\uD7A3:_-]+/g, '_');
+          for (const m of validMatched) {
+            statements.push(store.DB.prepare(
+              `INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+               VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
+               ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence`,
+            ).bind(videoId, m.date, `https://www.youtube.com/watch?v=${videoId}`, `target:${m.broadcastKey} llm_curation_match:${cleanReason}`));
+          }
+        } else if (setStandaloneLock) {
+          nextBroadcastDates = [];
+          nextMatchStatus = 'unmatched';
+          statements.push(store.DB.prepare(
+            `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
+          ).bind(videoId));
         }
         const nextMeta = {
           ...found.meta,
@@ -669,11 +836,13 @@ export async function applyCuratedActivities(workspaceDir, {
           ...(excludedCats?.length ? { excludedCategories: excludedCats } : {}),
           ...(explicitActs?.length ? { explicitActivityIds: explicitActs } : {}),
           ...(excludedActs?.length ? { excludedActivityIds: excludedActs } : {}),
+          ...(validMatched.length > 0 ? { broadcastDates: nextBroadcastDates, matchStatus: nextMatchStatus, agentStandaloneLocked: false } : {}),
+          ...(setStandaloneLock ? { broadcastDates: [], matchStatus: 'unmatched', agentStandaloneLocked: true } : {}),
           curationSource: 'llm',
         };
         statements.push(store.DB.prepare(
-          `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
-        ).bind(JSON.stringify(nextMeta), videoId));
+          `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
+        ).bind(nextMatchStatus, JSON.stringify(nextMeta), videoId));
         if (topicHint) editDisplayOverrides[videoId] = topicHint;
         if (explicitCats?.length) explicitEditCategoriesPatch[videoId] = explicitCats;
         if (excludedCats?.length) excludedEditCategoriesPatch[videoId] = excludedCats;

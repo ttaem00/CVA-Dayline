@@ -873,7 +873,7 @@ export async function computeAndSaveQuantitativeCurations(store, {
 
   const { results: existingCurations } = await store.DB.prepare(
     `SELECT broadcast_key, curation_source, manager_locked, scenes_json, game_chapters_json,
-            display_title, what_happened, why_watch, role_label, is_key
+            score_snapshot_json, display_title, what_happened, why_watch, role_label, is_key
      FROM dayline_curations`
   ).all();
   const curMap = new Map((existingCurations || []).map((r) => [r.broadcast_key, r]));
@@ -911,8 +911,10 @@ export async function computeAndSaveQuantitativeCurations(store, {
     const ytReplayViews = primaryYtReplay?.obs?.views ?? null;
     const ytReplayLikes = primaryYtReplay?.obs?.likes ?? null;
 
-    const peakVal = Number.isFinite(Number(details.peakViewers)) ? Number(details.peakViewers) : null;
-    const chatVal = Number.isFinite(Number(details.chatPeak)) ? Number(details.chatPeak) : null;
+    const peakRaw = details.metrics?.peakViewers?.value ?? details.peakViewers;
+    const chatRaw = details.metrics?.chatPeak?.value ?? details.chatPeak;
+    const peakVal = peakRaw != null && Number.isFinite(Number(peakRaw)) ? Number(peakRaw) : null;
+    const chatVal = chatRaw != null && Number.isFinite(Number(chatRaw)) ? Number(chatRaw) : null;
 
     const editCount = verifiedEditsByDate.get(r.date) || 0;
     const dayEdits = editRowsByDate.get(r.date) || [];
@@ -1187,19 +1189,33 @@ export async function computeAndSaveQuantitativeCurations(store, {
 
   for (const it of items) {
     const ex = it.existing;
-    if (ex && (ex.manager_locked === 1 || ex.curation_source === 'manager' || ex.curation_source === 'llm_blind')) {
-      preservedLocked += 1;
-      if (ex.is_key === 1) keyCount += 1;
-      continue;
+    let prevSnapshot = {};
+    if (ex?.score_snapshot_json) {
+      try { prevSnapshot = JSON.parse(ex.score_snapshot_json || '{}') || {}; } catch { prevSnapshot = {}; }
     }
-    const isKey = it.hasApprovedLokiScenes || (!it.isWatchpartyDamped && topKeySet.has(it.key));
-    if (isKey) keyCount += 1;
-    const scoreSnapshot = {
-      value: it.score,
-      cohortSize,
-      comparisonGroup: 'channel_12m_quantitative',
-      formulaVersion: 'cva-dayline-open-tail-v1',
-      metrics: Number.isFinite(it.chzzkViews)
+    const prevMetrics = (prevSnapshot.metrics && typeof prevSnapshot.metrics === 'object') ? prevSnapshot.metrics : {};
+    const livePeakMetric = (it.metrics?.peakViewers && Number.isFinite(Number(it.metrics.peakViewers.value)))
+      ? {
+          platform: 'CHZZK',
+          provider: 'CHZZK Live',
+          metricType: '최고 동시 시청자',
+          unit: 'viewers',
+          comparisonGroup: 'candidate-contract:peakViewers',
+          coverage: {
+            scope: 'provider_recorded_session',
+            status: 'provider_completeness_unknown',
+          },
+          targetId: it.key,
+          sourceId: 'chzzk-live-stats',
+          sourceIds: ['chzzk-live-stats'],
+          observedAt: it.endAt || it.startAt || nowIso,
+          ...prevMetrics.peakViewers,
+          value: it.metrics.peakViewers.value,
+        }
+      : null;
+    const freshMetrics = {
+      ...prevMetrics,
+      ...(Number.isFinite(it.chzzkViews)
         ? {
             vodViews: {
               platform: 'CHZZK',
@@ -1212,7 +1228,37 @@ export async function computeAndSaveQuantitativeCurations(store, {
               sourceId: it.vodId ? `chzzk-vod:${it.vodId}` : it.key,
             },
           }
-        : {},
+        : {}),
+      ...(livePeakMetric ? { peakViewers: livePeakMetric } : {}),
+    };
+
+    if (ex && (ex.manager_locked === 1 || ex.curation_source === 'manager' || ex.curation_source === 'llm_blind')) {
+      const preserveScore = (ex.manager_locked === 1 || ex.curation_source === 'manager') && prevSnapshot.value != null;
+      const mergedLockedSnapshot = {
+        ...prevSnapshot,
+        value: preserveScore ? prevSnapshot.value : (Number.isFinite(it.score) ? it.score : prevSnapshot.value),
+        cohortSize,
+        comparisonGroup: prevSnapshot.comparisonGroup || 'channel_12m_quantitative',
+        formulaVersion: 'cva-dayline-open-tail-v1',
+        metrics: freshMetrics,
+        components: it.components,
+      };
+      await store.DB.prepare(
+        `UPDATE dayline_curations SET score_snapshot_json = ?, updated_at = ? WHERE broadcast_key = ?`,
+      ).bind(JSON.stringify(mergedLockedSnapshot), nowIso, it.key).run();
+      preservedLocked += 1;
+      if (ex.is_key === 1) keyCount += 1;
+      continue;
+    }
+    const isKey = it.hasApprovedLokiScenes || (!it.isWatchpartyDamped && topKeySet.has(it.key));
+    if (isKey) keyCount += 1;
+    const scoreSnapshot = {
+      ...prevSnapshot,
+      value: it.score,
+      cohortSize,
+      comparisonGroup: 'channel_12m_quantitative',
+      formulaVersion: 'cva-dayline-open-tail-v1',
+      metrics: freshMetrics,
       components: it.components,
     };
     const nextSource = ex?.curation_source === 'hybrid' ? 'hybrid' : 'quantitative';

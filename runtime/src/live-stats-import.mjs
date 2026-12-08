@@ -251,23 +251,39 @@ export async function importLiveStats(workspaceDir, {
         if (peakVal) {
           nextMetrics.peakViewers = {
             platform: 'CHZZK',
+            provider: 'CHZZK Live',
+            metricType: '최고 동시 시청자',
             kind: 'peak_viewers',
             unit: 'viewers',
+            comparisonGroup: 'candidate-contract:peakViewers',
+            coverage: {
+              scope: 'provider_recorded_session',
+              status: 'provider_completeness_unknown',
+            },
             ...(prevMetrics.peakViewers || {}),
             value: peakVal,
             observedAt: nowIso,
             sourceId: 'imported_live_stats',
+            sourceIds: ['imported_live_stats'],
           };
         }
         if (avgVal) {
           nextMetrics.averageViewers = {
             platform: 'CHZZK',
+            provider: 'CHZZK Live',
+            metricType: '평균 동시 시청자',
             kind: 'average_viewers',
             unit: 'viewers',
+            comparisonGroup: 'candidate-contract:averageViewers',
+            coverage: {
+              scope: 'provider_recorded_session',
+              status: 'provider_completeness_unknown',
+            },
             ...(prevMetrics.averageViewers || {}),
             value: avgVal,
             observedAt: nowIso,
             sourceId: 'imported_live_stats',
+            sourceIds: ['imported_live_stats'],
           };
         }
         const prevChanges = Array.isArray(details.changes) ? details.changes : [];

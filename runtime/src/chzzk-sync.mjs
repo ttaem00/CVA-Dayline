@@ -88,6 +88,86 @@ async function fetchJsonWithRetry(url, fetchFn, { retries = 3 } = {}) {
   throw lastErr || new Error(`CHZZK_FETCH_FAILED:${url}`);
 }
 
+export async function pollChzzkLiveStatus(channelId, {
+  store = null,
+  fetchFn = fetch,
+  nowMs = Date.now(),
+} = {}) {
+  if (!/^[0-9a-f]{32}$/i.test(String(channelId || ''))) {
+    return null;
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  let content = null;
+  try {
+    const ld = await fetchJsonWithRetry(
+      `https://api.chzzk.naver.com/service/v2/channels/${channelId}/live-detail`,
+      fetchFn,
+      { retries: 1 },
+    );
+    if (ld?.content && (!ld.content.channel?.channelId || ld.content.channel.channelId === channelId)) {
+      content = ld.content;
+    }
+  } catch {
+    content = null;
+  }
+  if (!content) {
+    try {
+      const ls = await fetchJsonWithRetry(
+        `https://api.chzzk.naver.com/service/v1/channels/${channelId}/live-status`,
+        fetchFn,
+        { retries: 1 },
+      );
+      if (ls?.content) content = ls.content;
+    } catch {
+      content = null;
+    }
+  }
+  if (!content) return null;
+
+  const status = String(content.status || '').trim().toUpperCase() || 'CLOSE';
+  const openDateRaw = String(content.openDate || '').trim();
+  const openIso = openDateRaw ? (kstClockFromChzzkSpace(openDateRaw) || toKstIso(nowMs)) : toKstIso(nowMs);
+  const ccu = Number.isFinite(Number(content.concurrentUserCount))
+    ? Math.max(0, Math.round(Number(content.concurrentUserCount)))
+    : null;
+  const acc = Number.isFinite(Number(content.accumulateCount))
+    ? Math.max(0, Math.round(Number(content.accumulateCount)))
+    : null;
+  const liveTitle = String(content.liveTitle || '').trim();
+  const liveCategory = String(content.liveCategoryValue || content.liveCategory || '').trim();
+  const categoryType = String(content.categoryType || '').trim();
+  const liveId = content.liveId ? String(content.liveId) : '';
+
+  if (store && status === 'OPEN' && ccu != null) {
+    const snapLocalDate = toKstDate(openIso) || toKstDate(nowMs);
+    const snapKey = openDateRaw || openIso.slice(0, 19).replace('T', ' ');
+    await store.DB.prepare(`
+      INSERT INTO cva_dayline_live_snapshots
+        (channel_id, open_date_kst, observed_ms, local_date, concurrent_viewers, accumulate_count, live_title, live_category, category_type)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(channel_id, open_date_kst, observed_ms) DO UPDATE SET
+        concurrent_viewers = excluded.concurrent_viewers,
+        accumulate_count = COALESCE(excluded.accumulate_count, cva_dayline_live_snapshots.accumulate_count),
+        live_title = excluded.live_title,
+        live_category = excluded.live_category,
+        category_type = excluded.category_type
+    `).bind(channelId, snapKey, nowMs, snapLocalDate, ccu, acc, liveTitle, liveCategory, categoryType).run().catch(() => {});
+  }
+
+  return {
+    status,
+    liveId,
+    openDate: openDateRaw || null,
+    openDateKst: openIso,
+    concurrentUserCount: ccu,
+    accumulateCount: acc,
+    liveTitle,
+    liveCategoryValue: liveCategory,
+    categoryType,
+    observedAtIso: nowIso,
+  };
+}
+
 export async function syncChzzkChannel(store, {
   channelId,
   nowMs = Date.now(),
@@ -537,25 +617,43 @@ export async function syncChzzkChannel(store, {
     const prevMetrics = (prevDetails.metrics && typeof prevDetails.metrics === 'object') ? prevDetails.metrics : {};
     const nextMetrics = { ...prevMetrics };
     if (mergedPeak && mergedPeak > 0) {
+      const peakSrc = impPeak && (!snapPeak || impPeak >= snapPeak) ? 'imported_live_stats' : (snapPeak ? 'chzzk:live-detail' : (prevMetrics.peakViewers?.sourceId || 'chzzk:live-detail'));
       nextMetrics.peakViewers = {
         platform: 'CHZZK',
+        provider: 'CHZZK Live',
+        metricType: '최고 동시 시청자',
         kind: 'peak_viewers',
         unit: 'viewers',
+        comparisonGroup: 'candidate-contract:peakViewers',
+        coverage: {
+          scope: 'provider_recorded_session',
+          status: 'provider_completeness_unknown',
+        },
         ...(prevMetrics.peakViewers || {}),
         value: mergedPeak,
         observedAt: nowIso,
-        sourceId: impPeak && (!snapPeak || impPeak >= snapPeak) ? 'imported_live_stats' : (snapPeak ? 'chzzk:live-detail' : (prevMetrics.peakViewers?.sourceId || 'chzzk:live-detail')),
+        sourceId: peakSrc,
+        sourceIds: [peakSrc],
       };
     }
     if (mergedAvg && mergedAvg > 0) {
+      const avgSrc = impAvg && (!snapAvg || impAvg >= snapAvg) ? 'imported_live_stats' : (snapAvg ? 'chzzk:live-detail' : (prevMetrics.averageViewers?.sourceId || 'chzzk:live-detail'));
       nextMetrics.averageViewers = {
         platform: 'CHZZK',
+        provider: 'CHZZK Live',
+        metricType: '평균 동시 시청자',
         kind: 'average_viewers',
         unit: 'viewers',
+        comparisonGroup: 'candidate-contract:averageViewers',
+        coverage: {
+          scope: 'provider_recorded_session',
+          status: 'provider_completeness_unknown',
+        },
         ...(prevMetrics.averageViewers || {}),
         value: mergedAvg,
         observedAt: nowIso,
-        sourceId: impAvg && (!snapAvg || impAvg >= snapAvg) ? 'imported_live_stats' : (snapAvg ? 'chzzk:live-detail' : (prevMetrics.averageViewers?.sourceId || 'chzzk:live-detail')),
+        sourceId: avgSrc,
+        sourceIds: [avgSrc],
       };
     }
 

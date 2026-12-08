@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, readEnvLocalFile, resolveWorkspacePaths } from './store.mjs';
-import { ensureWorkspaceGitignore, writeWorkspaceEnvLocal } from './youtube-key-setup.mjs';
+import { ensureWorkspaceGitignore, readYoutubeApiKeyFile, writeWorkspaceEnvLocal } from './youtube-key-setup.mjs';
 
 const DEFAULT_TEMPLATE_ID = '00000000000000000000000000000000';
 const DEFAULT_TEMPLATE_NAME = 'Creator';
@@ -629,17 +629,28 @@ export async function initWorkspace(workspaceDir, options = {}) {
   const shortName = String(options.shortName || name).trim() || name;
 
   const envFromFile = await readEnvLocalFile(paths.envLocalPath);
+  const youtubeApiKeyFile = String(
+    options.youtubeApiKeyFile !== undefined
+      ? options.youtubeApiKeyFile
+      : (envFromFile.YOUTUBE_API_KEY_FILE || process.env.YOUTUBE_API_KEY_FILE || ''),
+  ).trim();
+  const keyFromFile = youtubeApiKeyFile ? await readYoutubeApiKeyFile(youtubeApiKeyFile) : '';
   const youtubeApiKey = String(
     options.youtubeApiKey !== undefined
       ? options.youtubeApiKey
-      : (process.env.YOUTUBE_API_KEY || envFromFile.YOUTUBE_API_KEY || ''),
+      : (keyFromFile || process.env.YOUTUBE_API_KEY || envFromFile.YOUTUBE_API_KEY || ''),
   ).trim();
   const rawProvider = String(options.provider || '').trim();
   const isKeylessAlias = rawProvider === 'keyless';
   const normalizedProvider = isKeylessAlias ? 'rss_public' : rawProvider;
-  const provider = normalizedProvider === 'youtube_api'
+  let fallbackReason = '';
+  let provider = normalizedProvider === 'youtube_api'
     ? 'youtube_api'
     : ((!normalizedProvider || normalizedProvider === 'auto') && youtubeApiKey ? 'youtube_api' : (normalizedProvider && normalizedProvider !== 'auto' ? normalizedProvider : 'rss_public'));
+  if (provider === 'youtube_api' && !youtubeApiKey && options.requireApiKey !== true) {
+    provider = 'rss_public';
+    fallbackReason = 'youtube_api_key_missing';
+  }
   const ytdlpSlowEnrich = provider === 'youtube_api'
     ? false
     : (isKeylessAlias ? true : Boolean(options.ytdlpSlowEnrich));
@@ -717,6 +728,7 @@ export async function initWorkspace(workspaceDir, options = {}) {
     DAYLINE_PROVIDER: validatedProvider,
     DAYLINE_YTDLP_SLOW_ENRICH: validatedYtdlpEnabled ? '1' : '0',
     YOUTUBE_API_KEY: youtubeApiKey,
+    ...(youtubeApiKeyFile ? { YOUTUBE_API_KEY_FILE: resolve(youtubeApiKeyFile) } : {}),
     CVA_LOKI_REPORTS_DIR: String(options.lokiReportsDir || ''),
   });
   await ensureWorkspaceGitignore(paths.root);
@@ -765,6 +777,9 @@ export async function initWorkspace(workspaceDir, options = {}) {
     workspace: paths.root,
     paths,
     streamer: normalizedPack.streamer,
-    collector: workspaceConfig.collector,
+    collector: {
+      ...workspaceConfig.collector,
+      ...(fallbackReason ? { fallbackReason } : {}),
+    },
   };
 }
