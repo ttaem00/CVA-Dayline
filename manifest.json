@@ -1,6 +1,6 @@
 {
   "schema": "cva-dayline.release.v1",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
   "files": [
     {
@@ -10,22 +10,22 @@
     },
     {
       "path": ".agents/skills/cva-dayline/SKILL.md",
-      "sha256": "36838b290d2790e6ea0d774f965b5057c87b0cff4926f656d8da6f30bfbcd115",
-      "bytes": 10966
+      "sha256": "bd81c4633e80d787f31243b7bc5e442b7a956694254bdba76832db0f32b0dd96",
+      "bytes": 10987
     },
     {
       "path": ".claude-plugin/marketplace.json",
-      "sha256": "a5859c4f6a62e75600a2aebf5bef290f87cde91ee6156729934df1d9a9e50883",
+      "sha256": "a54102f8aafe25671ff0af268d5c9b51704c928096fdd509374de9b0ba6f2a06",
       "bytes": 537
     },
     {
       "path": ".claude-plugin/plugin.json",
-      "sha256": "c5829eb14d21d2e0c37c89fed5f008953cd9149800a402097f1ae029948e8a93",
+      "sha256": "e285d56b918ee4fde0057c6701e128d2892c24617e4f36108faf7b485e066fd6",
       "bytes": 681
     },
     {
       "path": ".codex-plugin/plugin.json",
-      "sha256": "c4c61f5395a95419d2e4d8cd821fd1b4604e7c8e75741d0b6609fc7aef229141",
+      "sha256": "eadb2ad77559c31bc7077921f2f62db247cc12f619fab0d5d98c1f929e073fb8",
       "bytes": 1531
     },
     {
@@ -40,8 +40,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "3792dd820e6579ca052db5f99d69d465c0aee57b812f11bb578b78549e41b7db",
-      "bytes": 7587
+      "sha256": "822bd668fedbbf9fbf504b46658392b21366ceed2bf076769a99673fb04f34d4",
+      "bytes": 8461
     },
     {
       "path": "docs/assets/chzzk-logo-ko.png",
@@ -55,7 +55,7 @@
     },
     {
       "path": "docs/assets/readme-hero.svg",
-      "sha256": "53373480e07bca044153e05f3df99ef23f373d846b54c8e43fb77abff6a46408",
+      "sha256": "9ab80a64795e886ca8f32adab27a1090047e1ca84565513d6ba3de89c62f7b2e",
       "bytes": 4651
     },
     {
@@ -70,27 +70,27 @@
     },
     {
       "path": "docs/llm-guides/ANTIGRAVITY_SETUP.md",
-      "sha256": "74683589c1396d8ccc64808517b578fe01759dcb14dec077c91ad0575baaec2d",
+      "sha256": "3d09b963cd77b0c7545e9a2a64ee8ac38a3a338c9709d9b8c667d23b861e4b29",
       "bytes": 2196
     },
     {
       "path": "docs/llm-guides/CLAUDE_CODE_SETUP.md",
-      "sha256": "a92b6469a279e88694fa20703917edb86a2cfbe62b7beed60f5628d320511bc6",
+      "sha256": "bf0e753cc9e352ada91a4ba288c2fff21fcd649005a1a54993d62cdd3d09056b",
       "bytes": 2391
     },
     {
       "path": "docs/llm-guides/CODEX_SETUP.md",
-      "sha256": "b0f00fa8e5b93d84d6353cbe53606626608f51e2754f4b82e50a2eafadf9a10e",
+      "sha256": "ba15f5739d66e214e9a72438ac4bc84c3e4702044728cbee88c1e86e0018c76e",
       "bytes": 3189
     },
     {
       "path": "docs/llm-guides/GEMINI_CLI_SETUP.md",
-      "sha256": "0d61d498df065c8ac433c76acb91eaf8e97ab259fb7038592385e36f2661e366",
+      "sha256": "7a2b281fe99cf43d1588ad5125fac3e8e37ae252dc95804f5ed3c0823227d893",
       "bytes": 1784
     },
     {
       "path": "gemini-extension.json",
-      "sha256": "74a989be5c7d83e8cd3f55b5c1b022b091e9650282af22bd198652b8453c3748",
+      "sha256": "0411253dec14d5ea2b03142ad3229c490d32aa2ef5d573b998ba3a5e1eabf8b2",
       "bytes": 326
     },
     {
@@ -100,7 +100,7 @@
     },
     {
       "path": "plugin.json",
-      "sha256": "fd42fa831c8d781b755c6f61b6e347848763bed6b7add2868ea8cbe2d9f5de0e",
+      "sha256": "1fad9f11cad35b5c101a7f669f1293d6482e323890ed017712e08f506d941a15",
       "bytes": 1028
     },
     {
@@ -125,17 +125,17 @@
     },
     {
       "path": "README.md",
-      "sha256": "0e180506c73c84cb8a9e6ff8a4f0386aa7642dcfd217febeb8c120523fc260ff",
+      "sha256": "12b30d89d9759a6cc81111628215d68d2a72188872966712524b9deaaec51d83",
       "bytes": 16622
     },
     {
       "path": "rules/AGENTS.md",
-      "sha256": "fde5893cf17dae372599cf7c930b7e945ff08d5007bbda616f07b85b35db0384",
+      "sha256": "b2fe8279097d0251177ee8d524b46ceac2afb2ccc2361bc88a5f0aeac33fb6c0",
       "bytes": 2642
     },
     {
       "path": "rules/GEMINI.md",
-      "sha256": "792081df6f2c8bd75e63a344b3f12fe4e22dff6363501f6834079bc24ba427e2",
+      "sha256": "144808a5f3a61f7af51b2d07b4260f8510b7b7bbce120605220c15979b8b0ff9",
       "bytes": 1572
     },
     {
@@ -160,8 +160,8 @@
     },
     {
       "path": "runtime/engine/discovery-store.mjs",
-      "sha256": "87150322aa7bfd9d83e3fee507c35ec4ca79d7ea0f60576adddf7e4aa5252bc6",
-      "bytes": 27287
+      "sha256": "a7558fc0ead591ec0a8b48820eed7b230862c5e3f8ad798a45836b92b67cb0a9",
+      "bytes": 27771
     },
     {
       "path": "runtime/engine/model.mjs",
@@ -170,8 +170,8 @@
     },
     {
       "path": "runtime/engine/period-api.mjs",
-      "sha256": "0d7e7214e32b09a52f2f4466d2038be7a2e8707634986de2d6c0cc7ba8bc2809",
-      "bytes": 196510
+      "sha256": "e749156d4707617949f02348d474611b279ebe1c6fda3d0b4417a8ef3bc7751f",
+      "bytes": 196694
     },
     {
       "path": "runtime/migrations/0001_schedule.sql",
@@ -280,7 +280,7 @@
     },
     {
       "path": "runtime/package.json",
-      "sha256": "aa182e3ec1ec648e3a1d490a1ff9e580715534c3d2a820dfb6f7981215a10845",
+      "sha256": "b58b654a741bfdbccc90c7d7bab337eea0e79596b06f99aa7d35f23a3dfee9aa",
       "bytes": 435
     },
     {
@@ -300,8 +300,8 @@
     },
     {
       "path": "runtime/src/activity-extractor.mjs",
-      "sha256": "f9487ebc516c55bfa823b8332c0f61df149fab3037ad60803c9200b115bb0e5e",
-      "bytes": 37812
+      "sha256": "2964e8bfec9043e86130281c0c78c6b811f70d04d76530276e99fe73ce76b14a",
+      "bytes": 40230
     },
     {
       "path": "runtime/src/auto-curate.mjs",
@@ -320,8 +320,8 @@
     },
     {
       "path": "runtime/src/curate.mjs",
-      "sha256": "49504f50509b9c42d37f3c794acb74afaaed056f3640d608ea7948e18a925ab0",
-      "bytes": 49927
+      "sha256": "5f9dacff4a1602a7d6513cfb9e750a86abe53b9424eba20a3041e715cec4c77b",
+      "bytes": 50091
     },
     {
       "path": "runtime/src/daemon.mjs",
@@ -340,8 +340,8 @@
     },
     {
       "path": "runtime/src/index.mjs",
-      "sha256": "d661932db64b87905752a20e0a30b890500cf950877f0c3b4839e9190d6ed87b",
-      "bytes": 3511
+      "sha256": "1edb64cbfbfb1162f31488b57821f88f80cff8033b90327ad333318b7dcf2241",
+      "bytes": 3538
     },
     {
       "path": "runtime/src/init.mjs",
@@ -360,8 +360,8 @@
     },
     {
       "path": "runtime/src/loki-bridge.mjs",
-      "sha256": "04c193f4418fabf01bb330c17a5464ec2f3bf53c5bb845589ce1f76f47b3c386",
-      "bytes": 7841
+      "sha256": "5383285e4c171c43cf2ed4f5ced70286e80abbb295603a76a47feb7b6a0bc605",
+      "bytes": 23701
     },
     {
       "path": "runtime/src/publish-pages.mjs",
@@ -1390,8 +1390,8 @@
     },
     {
       "path": "skills/cva-dayline/SKILL.md",
-      "sha256": "36838b290d2790e6ea0d774f965b5057c87b0cff4926f656d8da6f30bfbcd115",
-      "bytes": 10966
+      "sha256": "bd81c4633e80d787f31243b7bc5e442b7a956694254bdba76832db0f32b0dd96",
+      "bytes": 10987
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",

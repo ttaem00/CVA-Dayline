@@ -367,7 +367,18 @@ export async function runDiscoveryOperation(db, input, { action = 'discovery-pre
         title=excluded.title, activity_type=excluded.activity_type, official_ranges_json=excluded.official_ranges_json,
         aliases_json=excluded.aliases_json, summary=excluded.summary, source_ids_json=excluded.source_ids_json,
         withdrawn=excluded.withdrawn, updated_at=excluded.updated_at
-      WHERE COALESCE(dayline_activities.withdrawn, 0) = 0 OR excluded.withdrawn = 1 OR excluded.source_ids_json NOT LIKE '%"agent_curated"%'`)
+      WHERE (
+        COALESCE(dayline_activities.withdrawn, 0) = 0
+        OR (excluded.withdrawn = 1 AND excluded.source_ids_json NOT LIKE '%"content_card"%')
+        OR (excluded.source_ids_json NOT LIKE '%"agent_curated"%' AND excluded.source_ids_json NOT LIKE '%"content_card"%')
+      ) AND (
+        excluded.source_ids_json NOT LIKE '%"content_card"%'
+        OR (
+          COALESCE(dayline_activities.withdrawn, 0) = 0
+          AND COALESCE(dayline_activities.source_ids_json, '') NOT LIKE '%"agent_curated"%'
+          AND COALESCE(dayline_activities.source_ids_json, '') NOT LIKE '%"manager"%'
+        )
+      )`)
       .bind(row.activityId, row.channelId, row.title, row.activityType, JSON.stringify(row.officialRanges),
         JSON.stringify(row.aliases), row.summary, JSON.stringify(row.sourceIds), row.withdrawn ? 1 : 0, row.updatedAt, nextVersion, token));
   }

@@ -40,7 +40,7 @@ export { syncExternalLiveStats } from './live-stats-sync.mjs';
 export { runSetup } from './setup.mjs';
 export { SERVICE_PLATFORMS, generateServiceConfig } from './service-templates.mjs';
 export { buildScheduledGithubPagesWorkflow, ensurePublishGitignore, GITHUB_PAGES_WORKFLOW_YAML, publishPages, seedHydrateWorkspace } from './publish-pages.mjs';
-export { extractAndSaveActivities, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
+export { exportDaylineContentCards, extractAndSaveActivities, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
 export { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
 export { AUTO_CURATE_PROVIDERS, buildAutoCurationPrompt, extractJsonFromLlmText, runAutoCurate } from './auto-curate.mjs';
 export { AUTOMATION_LLMS, generateAutomationConfigs, parseDailyTime } from './automation-templates.mjs';

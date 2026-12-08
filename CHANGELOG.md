@@ -1,6 +1,11 @@
 # CVA-Dayline 변경 이력 (Changelog)
 
-이 저장소의 공식 배포 버전은 **v1.1.3** 입니다.
+이 저장소의 공식 배포 버전은 **v1.1.4** 입니다.
+
+## v1.1.4
+
+- **CVA-Loki 양방향 0-LLM 연동 (`content_cards.json` ↔ `content_cards.export.json`)**: `importLokiReports`가 `content_cards.json` 및 보고서 `content_cards_used`를 읽어 1회차 방송(Day 1)부터 스트리머 서버·대회·합방 활동(`loki_content_card`, `general` 게임 카드 제외)을 0-LLM으로 자동 등록하고 비활성화(`disabled`) 카드를 철회하며, 기존 `agent_curated`/`manager` 항목은 덮어쓰지 않고 보존합니다.
+- **콘텐츠 카드 역방향 공유 (`content_cards.export.json`)**: `extractAndSaveActivities` 및 `curate-apply` 완료 시 알려진 서버·대회·합방 목록을 `content_cards.export.json`으로 내보내 `CVA-Loki 3.0.9.3`의 `context_pack_prepare.py --dayline-dir`가 추가 LLM 호출 없이 기존 로컬 카드 필드를 보존하면서 병합·재사용할 수 있습니다.
 
 ## v1.1.3
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock } from './activity-extractor.mjs';
+import { exportDaylineContentCards, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock } from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow, parseVttCues } from './vodmatch-vtt.mjs';
@@ -1011,6 +1011,8 @@ export async function applyCuratedActivities(workspaceDir, {
       rootDir,
     });
 
+    const cardsExport = await exportDaylineContentCards(store, workspaceDir, { nowMs });
+
     return {
       ok: true,
       appliedCount: normalized.length,
@@ -1020,6 +1022,7 @@ export async function applyCuratedActivities(workspaceDir, {
       editCurationsApplied,
       taxonomyUpdated: Boolean(taxSync.updated),
       packUpdated: Boolean(taxSync.updated),
+      exportedContentCards: cardsExport.count,
       byType: {
         tournament: normalized.filter((a) => a.semanticType === 'tournament').length,
         server: normalized.filter((a) => a.semanticType === 'server').length,
