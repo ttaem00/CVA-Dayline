@@ -1,9 +1,9 @@
 ---
 name: cva-dayline
-description: One-touch streamer setup for CVA-Dayline 1.1.1 broadcast calendar, archive search, adaptive period explorer, interactive timeline (`127.0.0.1:18791`), 0-LLM sleep-resilient sync daemon, daily 12:00 4-LLM incremental auto-curation, adaptive VODMatch, CVA-Loki report bridge, and scheduled GitHub/Cloudflare Pages export (`Source-Available 1.1`).
+description: One-touch streamer setup for CVA-Dayline 1.1.2 broadcast calendar, archive search, adaptive period explorer, interactive timeline (`127.0.0.1:18791`), 0-LLM sleep-resilient sync daemon, daily 12:00 4-LLM incremental auto-curation, adaptive VODMatch, CVA-Loki report bridge, and scheduled GitHub/Cloudflare Pages export (`Source-Available 1.1`).
 ---
 
-# CVA-Dayline 1.1.1 Streamer Onboarding & Operation
+# CVA-Dayline 1.1.2 Streamer Onboarding & Operation
 
 Follow this exact **6-step workflow** (works identically across Codex, Claude Code, Antigravity, and Gemini CLI; non-interactive tests/automation may pass explicit flags):
 
@@ -18,10 +18,15 @@ Follow this exact **6-step workflow** (works identically across Codex, Claude Co
        - **Guided browser masked fallback (`set-api-key --open-browser`):** If `gcloud` is missing or blocked, open Google Cloud Console (`apis/credentials`), wait for user to create/copy the key, and read it via masked stdin prompt directly into `.env.local` (**never ask users to paste raw `AIza...` keys in chat, never echo raw keys in stdout/logs**).
      - **Option B (`keyless`: `yt-dlp + RSS`):** Start immediately without an API key (`--provider keyless`, uses `SHA2-256SUMS`-verified `yt-dlp` initial backfill + RSS incremental polling with `--extractor-args "youtube:lang=ko;youtubetab:approximate_date"`). **Explicitly warn the user:** `yt-dlp` is an unofficial scraping path and may become unstable or stop due to YouTube HTML changes, rate limits, or temporary IP blocks.
 
-3. **Step 3 — 12-Month Backfill, Auto Live-Stats Sync & Host-LLM Activity Curation**:
+3. **Step 3 — 12-Month Backfill, Auto Live-Stats Sync & 2-Pass Batched Host-LLM Curation**:
    - Run `init` + `sync --full-backfill` (or `setup --no-serve`) to collect 12 months of CHZZK broadcasts (including `OPEN` live viewer snapshots accumulated on incremental runs) and YouTube `/videos` + `/streams` + `/shorts` (Shorts kept strictly separated; never overwrite Korean titles with English auto-translations or save approximate playlist relative dates as `published_on`/`upload`).
    - `sync` automatically attempts a best-effort read-only public live-stats sync (`syncExternalLiveStats`); if any external stats host returns `403`/Turnstile/CAPTCHA or is unreachable, `cva-dayline` stops immediately without bypass and cleanly falls back to optional manual `node runtime/bin/cva-dayline.mjs import-live-stats --workspace "<ws>" --input <file>` (or 0-penalty VOD+YouTube scoring when absent).
-   - Run `curate-export` -> inspect `candidateSignals` + `llmOptimizationSignals` and refine Servers/Tournaments/Collabs/Story campaigns, label external pro-match/sports/show watch-parties as `"type": "watchparty"` (with `"role": "spectating"`), and optionally output `broadcastCurations` + streamer `channelPackPatch` rules per `prompts/activity-curation-prompt.md` -> `curate-apply` (locks baseline curations across future incremental `sync` runs and syncs `channel-pack/`).
+   - **Pass 1 — Channel-Pack Overview (`--pack-overview-only`):** Run `node runtime/bin/cva-dayline.mjs curate-export --workspace "<ws>" --pack-overview-only --out "<ws>/state/curation-overview.json"`, inspect `candidateSignals` + `llmOptimizationSignals`, and apply initial arc definitions (labeling external pro-match/sports/show watch-parties as `"type": "watchparty"` with `"role": "spectating"`) and streamer-specific `channelPackPatch` rules via `curate-apply --workspace "<ws>" --input "<ws>/state/curation-overview-plan.json"` (syncs `channel-pack/` and locks baseline curations).
+   - **Pass 2A — Automated Full Batch Sweep (Optional When Headless CLI Installed):** Or run `node runtime/bin/cva-dayline.mjs auto-curate --workspace "<ws>" --full` to iterate checkpointed batches (`25` broadcasts + `30` edits per call) across all eligible historical items.
+   - **Pass 2B — Interactive Host Batch Loop (Default Across All 4 Platforms, Prevents Token Overflow):** Repeat until `hasWork` is `false`:
+     1) Export one bounded batch: `node runtime/bin/cva-dayline.mjs curate-export --workspace "<ws>" --incremental --max-broadcasts 25 --max-edits 30 --out "<ws>/state/curation-corpus.json"`.
+     2) Read that batch (`broadcasts` plus `youtubeEdits` including any `needsBroadcastMatch` + `candidateBroadcasts` + `transcriptExcerpt`) and follow `prompts/activity-curation-prompt.md` to produce `broadcastCurations` (`displayTitle`, `roleLabel`, `whatHappened`, `whyWatch`, `gameChapters`), `editCurations` (`topicHint`, `explicitCategories`, and `matchedBroadcastKeys` + `matchConfidence` + `matchReason` — or `matchConfidence: "none"` for standalone content), and `activities`/`channelPackPatch`.
+     3) Apply non-destructively with `--keep-auto`: `node runtime/bin/cva-dayline.mjs curate-apply --workspace "<ws>" --input "<ws>/state/curated-activities.json" --keep-auto`.
 
 4. **Step 4 — Adaptive Per-Streamer Scoring Calibration (`scoring-profile.json`)**:
    - Run `node runtime/bin/cva-dayline.mjs score-export --workspace "<ws>" --out "<ws>/state/scoring-diagnostics.json"`.

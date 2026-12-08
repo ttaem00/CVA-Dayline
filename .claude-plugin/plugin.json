@@ -1,6 +1,6 @@
 {
   "name": "cva-dayline",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Source-Available CHZZK & YouTube streamer broadcast calendar, archive search, period explorer, timeline loopback server (127.0.0.1:18791), CVA-Loki summary bridge, and sharded static Pages exporter.",
   "icon": "./runtime/viewer/assets/cva-logo.svg",
   "author": {

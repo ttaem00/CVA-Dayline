@@ -1,6 +1,12 @@
 # CVA-Dayline 변경 이력 (Changelog)
 
-이 저장소의 공식 배포 버전은 **v1.1.1** 입니다.
+이 저장소의 공식 배포 버전은 **v1.1.2** 입니다.
+
+## v1.1.2
+
+- **VTT 8-gram 메모리 최적화 핫픽스 & 모음집 다중 클립 정렬**: `vodmatch-vtt.mjs`에 `collectTargetCueGrams` + `allowedGrams` 필터링 역인덱스, 경량 큐 객체(`{ startSec, endSec, norm }`), 단일 `readdir` VTT 인덱스(`buildVttDirIndex`), 3단계 다운로드 예산 상한, 달력 창 모음집(주간/월간 핫클립) 클립당 완화 임계값(`40 / 4 / 12`)을 적용해 1년 치 대용량 채널 온보딩 시 메모리 폭발과 멈춤을 방지합니다.
+- **4대 플랫폼 원터치 배치 온보딩 & 잔여 매칭 계약 완성**: `curate-export --pack-overview-only`를 CLI에 정식 연결하고 `SKILL.md` 3단계를 **Pass 1(`--pack-overview-only`) + Pass 2A(`auto-curate --full`) / Pass 2B(`--incremental --max-broadcasts 25 --max-edits 30` -> `curate-apply --keep-auto` 반복 루프)** 구조로 개편했습니다. `activity-curation-prompt.md`에 `editCurations`의 `matchedBroadcastKeys`/`matchConfidence`/`matchReason` 계약을 반영하고 Antigravity `sidecar.json`에도 `vodmatch-vtt --incremental --months 12 --soft-fail`, 잔여 `needsBroadcastMatch` 처리, `export-static` 단계를 통일했습니다.
+- **Pages 커스텀 도메인 시드 URL & 로컬 시드 동기화**: `publish-pages --schedule` 워크플로우에서 `actions/configure-pages@v5`(`id: pages`)를 시드 내려받기 단계 앞으로 이동해 `${{ steps.pages.outputs.base_url }}` 기반으로 커스텀 도메인과 기본 GitHub Pages 경로를 모두 지원하고, `auto-curate --export-out` 실행 시 `<workspace>/seed/public-seed.json.gz`를 자동 최신화합니다.
 
 ## v1.1.1
 

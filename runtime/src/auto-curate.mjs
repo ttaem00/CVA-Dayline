@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
@@ -9,6 +9,25 @@ import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
 import { computeAndSaveQuantitativeCurations } from './vodmatch-lite.mjs';
 import { runVodMatchVtt } from './vodmatch-vtt.mjs';
+
+async function exportStaticAndSyncLocalSeed({ workspace, exportOut, basePath, rootDir }) {
+  if (!exportOut) return null;
+  const resolvedOut = resolve(exportOut);
+  await mkdir(resolvedOut, { recursive: true });
+  const exportSiteRes = await exportStaticSite({
+    workspace,
+    outDir: resolvedOut,
+    basePath: String(basePath || ''),
+    rootDir,
+  });
+  const seedSrc = join(resolvedOut, 'data', 'public-seed.json.gz');
+  if (existsSync(seedSrc)) {
+    const seedDstDir = join(workspace, 'seed');
+    await mkdir(seedDstDir, { recursive: true });
+    await copyFile(seedSrc, join(seedDstDir, 'public-seed.json.gz'));
+  }
+  return exportSiteRes;
+}
 
 export const AUTO_CURATE_PROVIDERS = ['auto', 'codex', 'claude', 'gemini'];
 
@@ -336,16 +355,12 @@ export async function runAutoCurate(workspaceDir, {
       }
     }
 
-    let exportSiteRes = null;
-    if (exportOut) {
-      await mkdir(resolve(exportOut), { recursive: true });
-      exportSiteRes = await exportStaticSite({
-        workspace: paths.root,
-        outDir: resolve(exportOut),
-        basePath: String(basePath || ''),
-        rootDir,
-      });
-    }
+    const exportSiteRes = await exportStaticAndSyncLocalSeed({
+      workspace: paths.root,
+      exportOut,
+      basePath,
+      rootDir,
+    });
 
     return {
       ok: true,
@@ -373,6 +388,12 @@ export async function runAutoCurate(workspaceDir, {
   });
 
   if (!exportRes.hasWork) {
+    const exportSiteRes = await exportStaticAndSyncLocalSeed({
+      workspace: paths.root,
+      exportOut,
+      basePath,
+      rootDir,
+    });
     return {
       ok: true,
       skipped: true,
@@ -382,6 +403,7 @@ export async function runAutoCurate(workspaceDir, {
       sync: syncResult,
       ...(vodmatchResult ? { vodmatchVtt: vodmatchResult } : {}),
       corpusCounts: exportRes.counts,
+      ...(exportSiteRes ? { exported: exportSiteRes } : {}),
     };
   }
 
@@ -400,16 +422,12 @@ export async function runAutoCurate(workspaceDir, {
     nowMs,
   });
 
-  let exportSiteRes = null;
-  if (exportOut) {
-    await mkdir(resolve(exportOut), { recursive: true });
-    exportSiteRes = await exportStaticSite({
-      workspace: paths.root,
-      outDir: resolve(exportOut),
-      basePath: String(basePath || ''),
-      rootDir,
-    });
-  }
+  const exportSiteRes = await exportStaticAndSyncLocalSeed({
+    workspace: paths.root,
+    exportOut,
+    basePath,
+    rootDir,
+  });
 
   return {
     ok: true,

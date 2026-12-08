@@ -4,11 +4,15 @@ Use this prompt after `cva-dayline setup` (or `cva-dayline sync`) to refine raw 
 
 ## Workflow
 
-1. Export the compact 1-year corpus:
+1. **Pass 1 — Channel-pack overview (`--pack-overview-only`) or compact 1-year export:**
    ```bash
-   node runtime/bin/cva-dayline.mjs curate-export --workspace "<ws>" --out "<ws>/state/curation-corpus.json"
+   node runtime/bin/cva-dayline.mjs curate-export --workspace "<ws>" --pack-overview-only --out "<ws>/state/curation-overview.json"
    ```
-2. Read `<ws>/state/curation-corpus.json` (`broadcasts`, `youtubeEdits`, `candidateSignals`, and `llmOptimizationSignals`) and write refined arcs, broadcast curations, and streamer-specific `channelPackPatch` rules into `<ws>/state/curated-activities.json`:
+   Or for a paginated incremental batch (recommended for onboarding large channels or daily incremental runs — repeat until `hasWork: false`):
+   ```bash
+   node runtime/bin/cva-dayline.mjs curate-export --workspace "<ws>" --incremental --max-broadcasts 25 --max-edits 30 --out "<ws>/state/curation-corpus.json"
+   ```
+2. Read `<ws>/state/curation-corpus.json` (`broadcasts`, `youtubeEdits` including any `needsBroadcastMatch` + `candidateBroadcasts` + `transcriptExcerpt`, `candidateSignals`, and `llmOptimizationSignals`) and write refined arcs, broadcast curations, edit curations/matches, and streamer-specific `channelPackPatch` rules into `<ws>/state/curated-activities.json`:
    ```json
    {
      "activities": [
@@ -42,7 +46,10 @@ Use this prompt after `cva-dayline setup` (or `cva-dayline sync`) to refine raw 
          "videoId": "editId11chr",
          "topicHint": "결승 마지막 세트 바론 한타 역전 하이라이트",
          "explicitCategories": ["리그 오브 레전드"],
-         "explicitActivityIds": ["trn-chzzk-cup-2026"]
+         "explicitActivityIds": ["trn-chzzk-cup-2026"],
+         "matchedBroadcastKeys": ["chzzk:123456"],
+         "matchConfidence": "high",
+         "matchReason": "자막·제목과 방송 챕터 일치"
        }
      ],
      "channelPackPatch": {
@@ -60,10 +67,15 @@ Use this prompt after `cva-dayline setup` (or `cva-dayline sync`) to refine raw 
      "withdrawnIds": []
    }
    ```
-3. Apply back to SQLite + `channel-pack/` (automatically validates regexes and updates `web/channel-pack/`):
+   - When an item in `youtubeEdits` has `needsBroadcastMatch: true`:
+     - If `candidateBroadcasts` + `transcriptExcerpt` clearly identify the original stream(s) (or compilation segments across multiple broadcasts), set `matchedBroadcastKeys: [...]`, `matchConfidence: "high"`, and a concise `matchReason`.
+     - If the edit is a standalone IRL/vlog/compilation with no matching candidate broadcast, set `matchedBroadcastKeys: []`, `matchConfidence: "none"`, `matchReason: "단독 콘텐츠"` (`agentStandaloneLocked = 1` prevents future re-prompting).
+     - Omit match fields if uncertain so VTT/STT can retry later.
+3. Apply back to SQLite + `channel-pack/` (automatically validates regexes and updates `web/channel-pack/`). For incremental batches use `--keep-auto` so prior `auto` / `llm_blind` entries are preserved:
    ```bash
-   node runtime/bin/cva-dayline.mjs curate-apply --workspace "<ws>" --input "<ws>/state/curated-activities.json"
+   node runtime/bin/cva-dayline.mjs curate-apply --workspace "<ws>" --input "<ws>/state/curated-activities.json" --keep-auto
    ```
+   Then export `curate-export --incremental` again and repeat until `hasWork` is `false`.
 
 ## Host-LLM Optimization Signals (`llmOptimizationSignals`)
 
