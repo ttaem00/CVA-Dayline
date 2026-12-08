@@ -42,6 +42,8 @@ export { SERVICE_PLATFORMS, generateServiceConfig } from './service-templates.mj
 export { buildScheduledGithubPagesWorkflow, ensurePublishGitignore, GITHUB_PAGES_WORKFLOW_YAML, publishPages } from './publish-pages.mjs';
 export { extractAndSaveActivities, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
 export { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
+export { AUTO_CURATE_PROVIDERS, buildAutoCurationPrompt, extractJsonFromLlmText, runAutoCurate } from './auto-curate.mjs';
+export { AUTOMATION_LLMS, generateAutomationConfigs, parseDailyTime } from './automation-templates.mjs';
 export { applyScoringProfile, exportScoringDiagnostics } from './score-profile.mjs';
 export {
   alignSubtitleCues,

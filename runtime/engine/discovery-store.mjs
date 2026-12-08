@@ -341,7 +341,8 @@ export async function runDiscoveryOperation(db, input, { action = 'discovery-pre
       ON CONFLICT(activity_id) DO UPDATE SET
         title=excluded.title, activity_type=excluded.activity_type, official_ranges_json=excluded.official_ranges_json,
         aliases_json=excluded.aliases_json, summary=excluded.summary, source_ids_json=excluded.source_ids_json,
-        withdrawn=excluded.withdrawn, updated_at=excluded.updated_at`)
+        withdrawn=excluded.withdrawn, updated_at=excluded.updated_at
+      WHERE COALESCE(dayline_activities.withdrawn, 0) = 0 OR excluded.withdrawn = 1 OR excluded.source_ids_json NOT LIKE '%"agent_curated"%'`)
       .bind(row.activityId, row.channelId, row.title, row.activityType, JSON.stringify(row.officialRanges),
         JSON.stringify(row.aliases), row.summary, JSON.stringify(row.sourceIds), row.withdrawn ? 1 : 0, row.updatedAt, nextVersion, token));
   }
@@ -349,12 +350,14 @@ export async function runDiscoveryOperation(db, input, { action = 'discovery-pre
   for (const row of batch.activityMemberships) {
     statements.push(db.prepare(`INSERT INTO dayline_activity_memberships
       (activity_id, broadcast_key, local_date, participation_role, is_actual_participation, evidence, source_ids_json, updated_at)
-      SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM dayline_archive_state WHERE id=1 AND version=? AND operation_token=?)
+      SELECT ?,?,?,?,?,?,?,?
+      WHERE EXISTS(SELECT 1 FROM dayline_archive_state WHERE id=1 AND version=? AND operation_token=?)
+        AND COALESCE((SELECT withdrawn FROM dayline_activities WHERE activity_id = ?), 0) = 0
       ON CONFLICT(activity_id, broadcast_key, local_date, participation_role) DO UPDATE SET
         is_actual_participation=excluded.is_actual_participation, evidence=excluded.evidence,
         source_ids_json=excluded.source_ids_json, updated_at=excluded.updated_at`)
       .bind(row.activityId, row.broadcastKey, row.localDate, row.participationRole,
-        row.isActualParticipation ? 1 : 0, row.evidence, JSON.stringify(row.sourceIds), row.updatedAt, nextVersion, token));
+        row.isActualParticipation ? 1 : 0, row.evidence, JSON.stringify(row.sourceIds), row.updatedAt, nextVersion, token, row.activityId));
   }
 
   for (const row of effectiveCurations) {

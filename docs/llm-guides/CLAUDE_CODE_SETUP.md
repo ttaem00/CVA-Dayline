@@ -1,4 +1,4 @@
-# Claude Code — CVA-Dayline 1.0.0 설치 및 실행 가이드
+# Claude Code — CVA-Dayline 1.1.0 설치 및 실행 가이드
 
 ## 1. 사전 준비
 
@@ -36,7 +36,19 @@ cva-dayline 스킬의 6단계 온보딩 절차대로 내 채널 워크스페이�
 로컬 127.0.0.1:18791 데몬 또는 GitHub Pages 자동 갱신 설정까지 완료해줘.
 ```
 
-## 4. 주의 사항
+## 4. 매일 12:00 자동 제목·분류·그루핑 (Claude 비대화형 스케줄러)
+
+신규 방송이나 유튜브 편집본이 올라왔을 때만 `claude -p`로 증분 큐레이션(새 항목이 없으면 0 토큰 종료)을 돌리려면 매일 12:00 스케줄러 템플릿을 생성하세요.
+
+```bash
+# ./my-channel/automation/claude/ 에 Windows(.ps1), macOS(.plist), Linux(systemd/crontab) 생성
+node runtime/bin/cva-dayline.mjs automation-config --workspace ./my-channel --llm claude --time 12:00 --write
+
+# 즉시 1회 테스트 실행
+node runtime/bin/cva-dayline.mjs auto-curate --workspace ./my-channel --llm claude
+```
+
+## 5. 주의 사항
 
 - `.env.local`의 `YOUTUBE_API_KEY` 값을 채팅 화면에 그대로 출력하거나 붙여넣지 마세요 (`set-api-key --open-browser` 숨김 입력 권장).
 - 로컬 서버는 `127.0.0.1`에만 바인딩되며 `state/dayline.sqlite`와 비밀키는 `.gitignore`로 보호됩니다.

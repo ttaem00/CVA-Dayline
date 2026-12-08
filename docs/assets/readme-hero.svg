@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" role="img" aria-labelledby="title desc">
-  <title id="title">CVA-Dayline 1.0.0 — 방송 달력부터 기간 탐색·타임라인·VODMatch까지</title>
+  <title id="title">CVA-Dayline 1.1.0 — 방송 달력부터 기간 탐색·타임라인·VODMatch까지</title>
   <desc id="desc">치지직(CHZZK)과 유튜브(YouTube) 방송 이력을 12개월 자동 수집하고 적응형 추천 점수, 0MB VTT 구간 매칭, 로컬 데몬(127.0.0.1:18791) 및 GitHub·Cloudflare Pages 정적 배포로 연결하는 비공식 오픈 소스-공개형 도구입니다.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#101c25"/><stop offset="1" stop-color="#1b2836"/></linearGradient>
@@ -12,7 +12,7 @@
   <g font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif">
     <text x="48" y="64" fill="#e6edf5" font-size="26" font-weight="700">CVA-Dayline</text>
     <rect x="228" y="42" width="76" height="27" rx="13.5" fill="#2c3a4b"/>
-    <text x="266" y="60" text-anchor="middle" fill="#f7b973" font-size="13" font-weight="600">1.0.0</text>
+    <text x="266" y="60" text-anchor="middle" fill="#f7b973" font-size="13" font-weight="600">1.1.0</text>
     <text x="48" y="136" fill="#ffffff" font-size="41" font-weight="750" letter-spacing="-1.5">방송 일정과 다시보기를 한눈에.</text>
     <text x="50" y="174" fill="#b4c4d4" font-size="19">치지직 · 유튜브 12개월 기록을 달력 · 검색 · 기간 탐색 · 타임라인으로 엮습니다.</text>
     <g font-size="13" font-weight="600" fill="#dbe6f2">

@@ -75,8 +75,26 @@ const youtubeChannels = new Set();
 const videoKinds = new Set(['chzzk_vod', 'youtube_full_replay', 'youtube_edit', 'youtube_short', 'unknown']);
 const playbackStatuses = new Set(['playable', 'expired', 'restricted', 'unverified', 'check_failed', 'error', 'withdrawn', 'restored']);
 const matchStatuses = new Set(['verified_broadcast', 'multi_broadcast', 'inferred', 'date_only', 'unmatched', 'held']);
+const curationSources = new Set(['auto', 'llm', 'manager']);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const invalid = field => { throw new Error('INVALID_ARCHIVE_' + field); };
+function normalizeCurationTagList(rawList, fieldName, { maxItems = 12, maxLen = 80 } = {}) {
+  if (!Array.isArray(rawList) || rawList.length > maxItems) invalid(fieldName);
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string') invalid(fieldName);
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > maxLen || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(trimmed)) {
+      invalid(fieldName);
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
 const MIN_LOKI_VERSION_CODE = 3_000_007_000;
 const hasHangulText = value => /[가-힣]/.test(String(value || ''));
 
@@ -244,6 +262,36 @@ export function normalizeArchiveBatch(input, now = Date.now()) {
     if (raw.matchStatus !== undefined) {
       if (!matchStatuses.has(raw.matchStatus)) invalid('MATCH_STATUS');
       video.matchStatus = raw.matchStatus;
+    }
+    if (raw.topicHint !== undefined) {
+      if (raw.topicHint === null) {
+        video.topicHint = '';
+      } else {
+        if (typeof raw.topicHint !== 'string' || raw.topicHint.length > 300 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(raw.topicHint)) {
+          invalid('TOPIC_HINT');
+        }
+        video.topicHint = raw.withdrawn ? '' : raw.topicHint.trim().replace(/\s+/g, ' ');
+      }
+    }
+    if (raw.explicitCategories !== undefined) {
+      video.explicitCategories = normalizeCurationTagList(raw.explicitCategories, 'EXPLICIT_CATEGORIES');
+    }
+    if (raw.excludedCategories !== undefined) {
+      video.excludedCategories = normalizeCurationTagList(raw.excludedCategories, 'EXCLUDED_CATEGORIES');
+    }
+    if (raw.explicitActivityIds !== undefined) {
+      video.explicitActivityIds = normalizeCurationTagList(raw.explicitActivityIds, 'EXPLICIT_ACTIVITY_IDS');
+    }
+    if (raw.excludedActivityIds !== undefined) {
+      video.excludedActivityIds = normalizeCurationTagList(raw.excludedActivityIds, 'EXCLUDED_ACTIVITY_IDS');
+    }
+    if (raw.curationSource !== undefined) {
+      if (raw.curationSource !== null && !curationSources.has(raw.curationSource)) invalid('CURATION_SOURCE');
+      if (raw.curationSource) video.curationSource = raw.curationSource;
+    }
+    if (raw.managerLocked !== undefined) {
+      if (typeof raw.managerLocked !== 'boolean') invalid('MANAGER_LOCKED');
+      video.managerLocked = raw.managerLocked;
     }
     video.relations = checkedRelations;
     video.observedAt = observedAt;
@@ -531,7 +579,15 @@ async function lookupVerifiedIntervalIds(db, videos) {
   for (const field of ['thumbnailUrl', 'durationSeconds', 'publishedAt', 'publishedOn', 'broadcastStartAt']) {
     if (after[field] === null && after.withdrawn !== true) after[field] = before[field];
   }
-  for (const field of ['searchText', 'searchFields', 'videoKind', 'playbackStatus', 'matchStatus']) {
+  const editCurationFields = ['topicHint', 'explicitCategories', 'excludedCategories', 'explicitActivityIds', 'excludedActivityIds', 'curationSource', 'managerLocked'];
+  const keepLockedEdit = before?.managerLocked === true && after.curationSource !== 'manager' && after.withdrawn !== true;
+  if (keepLockedEdit) {
+    for (const field of editCurationFields) {
+      if (before[field] !== undefined) after[field] = before[field];
+      else delete after[field];
+    }
+  }
+  for (const field of ['searchText', 'searchFields', 'videoKind', 'playbackStatus', 'matchStatus', ...editCurationFields]) {
     if (after[field] === undefined && before[field] !== undefined && after.withdrawn !== true) {
       if (!(wasWithdrawn && restored === true && field === 'playbackStatus' && before[field] === 'withdrawn')) {
         after[field] = before[field];
@@ -558,6 +614,7 @@ async function lookupVerifiedIntervalIds(db, videos) {
     after.thumbnailUrl = null;
     after.searchText = '';
     after.playbackStatus = 'withdrawn';
+    for (const field of editCurationFields) delete after[field];
   }
   // Invariant 3: At most one 'upload' relation per video, aligned with publishedOn when set.
   const uploadRels = [...mergedRelations.values()].filter(r => r.relation === 'upload');
@@ -1698,12 +1755,14 @@ function enrichRecordContext(record, ctx, { category, activity, videoKind, keyOn
   for (const edit of broadcastEdits) {
     if (!edit || edit.matchStatus === 'held' || edit.relationScope === 'same_day_shared') continue;
     if (/하이라이트|핫클립|총집편/.test(edit.title || '')) continue;
-    const explicitEditCats = packCtx.explicitEditCategories[edit.videoId];
+    const vidObj = ctx.videosByKey?.get(`youtube:${edit.videoId}`);
+    const explicitEditCats = Object.hasOwn(packCtx.explicitEditCategories, edit.videoId)
+      ? packCtx.explicitEditCategories[edit.videoId]
+      : (Array.isArray(vidObj?.explicitCategories) && vidObj.explicitCategories.length ? vidObj.explicitCategories : null);
     const cats = explicitEditCats || eng.detectTextCategories(edit.title || '');
     for (const c of cats) {
       if (c && c !== 'talk') editBackpropCats.push(c);
     }
-    const vidObj = ctx.videosByKey?.get(`youtube:${edit.videoId}`);
     const vidChapterText = [vidObj?.metadata?.description, vidObj?.searchText].filter(Boolean).join('\n');
     if (vidChapterText) {
       for (const c of eng.extractTimestampChapterCategories(vidChapterText)) {
@@ -1814,7 +1873,14 @@ function videoMatchesCategoryClean(video, category, recordCategoriesByVideoKey, 
   if (!category) return true;
   if (!video) return false;
   const eng = packCtx.engine;
-  const explicitCats = packCtx.explicitEditCategories[video.videoId];
+  const excludedCats = [
+    ...(Array.isArray(packCtx.excludedEditCategories[video.videoId]) ? packCtx.excludedEditCategories[video.videoId] : []),
+    ...(Array.isArray(video.excludedCategories) ? video.excludedCategories : [])
+  ];
+  if (excludedCats.length && excludedCats.some(c => eng.matchesCategoryFilter(category, c))) return false;
+  const explicitCats = Object.hasOwn(packCtx.explicitEditCategories, video.videoId)
+    ? packCtx.explicitEditCategories[video.videoId]
+    : (Array.isArray(video.explicitCategories) && video.explicitCategories.length ? video.explicitCategories : null);
   if (Array.isArray(explicitCats) && explicitCats.length) {
     return explicitCats.some(c => eng.matchesCategoryFilter(category, c));
   }
@@ -1823,8 +1889,6 @@ function videoMatchesCategoryClean(video, category, recordCategoriesByVideoKey, 
   if (/하이라이트|핫클립/.test(titleText)) return false;
   const replaySuffixRe = packCtx.replaySuffixRe;
   if (video.videoKind === 'youtube_full_replay' || (replaySuffixRe && replaySuffixRe.test(titleText))) return false;
-  const excludedCats = packCtx.excludedEditCategories[video.videoId];
-  if (Array.isArray(excludedCats) && excludedCats.some(c => eng.matchesCategoryFilter(category, c))) return false;
   if (video.videoKind === 'youtube_edit') {
     if (recordCategoriesByVideoKey?.has(video.key)) {
       const nonTalk = (recordCategoriesByVideoKey.get(video.key) || []).filter(c => c !== 'talk');
@@ -1850,9 +1914,11 @@ function resolveScopedVideoFilter(ctx, allowedRecordVideoKeys, recordLinkedVideo
     : [];
   const videoMatchesActivity = video => {
     if (!activity) return true;
+    if (Array.isArray(video.excludedActivityIds) && video.excludedActivityIds.includes(activity)) return false;
+    if (Array.isArray(video.explicitActivityIds) && video.explicitActivityIds.includes(activity)) return true;
     if (allowedRecordVideoKeys.has(video.key)) return true;
     const allowSearch = Array.isArray(video.searchFields) && video.searchFields.some(f => f === 'description' || f === 'summary' || f === 'topic');
-    const rawTxt = [video.title, allowSearch ? video.searchText : ''].filter(Boolean).join(' ');
+    const rawTxt = [video.title, video.topicHint || '', allowSearch ? video.searchText : ''].filter(Boolean).join(' ');
     const normTxt = normalizeCategoryKey(rawTxt);
     return rawActTerms.some(term => {
       const k = normalizeCategoryKey(term);

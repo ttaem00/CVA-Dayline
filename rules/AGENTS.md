@@ -1,6 +1,6 @@
-# CVA-Dayline 1.0.0 Agent Instructions
+# CVA-Dayline 1.1.0 Agent Instructions
 
-Use `skills/cva-dayline/SKILL.md` (and `.agents/skills/cva-dayline/SKILL.md`) and strictly follow the **6-step onboarding order**:
+Use `skills/cva-dayline/SKILL.md` (and `.agents/skills/cva-dayline/SKILL.md`) and strictly follow the **6-step onboarding order** plus daily `automation-config` / `auto-curate` templates:
 
 1. Resolve streamer name, CHZZK channel, YouTube main channel, and detect any replay channel (`discover-channels`).
 2. Before running backfill, ask the user to choose `youtube_api` (recommended — automate via `setup-youtube-key` with `gcloud`, or masked stdin via `set-api-key --open-browser`, never printing raw `AIza...` keys) vs `keyless` (`yt-dlp + RSS`, explicitly disclosing scraping/rate-limit instability). Never mix `youtube_api` statistics polling with `yt-dlp`.

@@ -24,6 +24,9 @@ function sanitizeActivityId(rawId, title, type) {
 
 export async function exportCurationCorpus(workspaceDir, {
   outPath = '',
+  incrementalOnly = false,
+  maxBroadcasts = 25,
+  maxEdits = 30,
   rootDir = undefined,
   nowMs = Date.now(),
 } = {}) {
@@ -33,7 +36,7 @@ export async function exportCurationCorpus(workspaceDir, {
     : {};
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
-    const [{ results: recordRows }, { results: editRows }, { results: actRows }, { results: memRows }] = await Promise.all([
+    const [{ results: recordRows }, { results: editRows }, { results: actRows }, { results: memRows }, { results: curRows }, { results: summaryRows }] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
          FROM broadcast_records WHERE local_date IS NOT NULL ORDER BY local_date ASC, start_at ASC`
@@ -54,9 +57,32 @@ export async function exportCurationCorpus(workspaceDir, {
         `SELECT activity_id, broadcast_key, local_date, participation_role
          FROM dayline_activity_memberships ORDER BY local_date ASC`
       ).all(),
+      store.DB.prepare(
+        `SELECT broadcast_key, curation_source, display_title, role_label, what_happened, why_watch, manager_locked, withdrawn
+         FROM dayline_curations`
+      ).all(),
+      store.DB.prepare(
+        `SELECT video_no, title, broadcast_date, metadata_json FROM dayline_archive_summaries`
+      ).all().catch(() => ({ results: [] })),
     ]);
 
-    const broadcasts = (recordRows || []).map((r) => {
+    const curationByKey = new Map();
+    for (const c of curRows || []) {
+      if (c?.broadcast_key) curationByKey.set(c.broadcast_key, c);
+    }
+    const summaryByVodNo = new Map();
+    for (const s of summaryRows || []) {
+      let meta = {};
+      try { meta = JSON.parse(s.metadata_json || '{}'); } catch { meta = {}; }
+      summaryByVodNo.set(String(s.video_no), {
+        title: s.title || '',
+        headline: meta.headline || '',
+        summary: String(meta.summary || '').slice(0, 500),
+        topics: Array.isArray(meta.topics) ? meta.topics.slice(0, 8) : [],
+      });
+    }
+
+    const allBroadcasts = (recordRows || []).map((r) => {
       let details = {};
       try { details = JSON.parse(r.details_json || '{}'); } catch { details = {}; }
       const sMs = Date.parse(r.start_at);
@@ -68,21 +94,46 @@ export async function exportCurationCorpus(workspaceDir, {
         ? details.changes.slice(0, 8).map((c) => ({
             category: c?.category || '',
             title: String(c?.title || '').slice(0, 90),
+            startOffsetSec: c?.startOffsetSec ?? null,
+            durationSec: c?.durationSec ?? null,
           }))
         : [];
+      const bKey = resolveRecordBroadcastKey(r);
+      const cur = curationByKey.get(bKey) || null;
+      const vodId = String(bKey).startsWith('chzzk:') ? String(bKey).slice(6) : '';
+      const lokiSummary = vodId ? (summaryByVodNo.get(vodId) || null) : null;
       return {
-        broadcastKey: resolveRecordBroadcastKey(r),
+        broadcastKey: bKey,
         date: r.local_date,
         durationHours,
         category: r.category || '',
         title: r.title || '',
+        curationSource: cur?.curation_source || '',
+        displayTitle: cur?.display_title || '',
+        managerLocked: cur?.manager_locked === 1,
+        withdrawn: cur?.withdrawn === 1,
+        hasRichCuration: Boolean(
+          cur
+          && ['llm_blind', 'hybrid', 'manager'].includes(cur.curation_source)
+          && String(cur.display_title || '').trim()
+          && String(cur.what_happened || cur.why_watch || '').trim()
+        ),
         peakViewers: details?.metrics?.peakViewers?.value ?? null,
         vodViews: details?.metrics?.vodViews?.value ?? null,
         ...(changes.length ? { changes } : {}),
+        ...(lokiSummary ? { lokiSummary } : {}),
       };
     });
 
-    const youtubeEdits = (editRows || []).map((v) => {
+    const broadcasts = incrementalOnly
+      ? allBroadcasts
+          .filter((b) => !b.withdrawn && !b.managerLocked && !b.hasRichCuration)
+          .slice()
+          .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+          .slice(0, maxBroadcasts)
+      : allBroadcasts;
+
+    const allYoutubeEdits = (editRows || []).map((v) => {
       let meta = {};
       try { meta = JSON.parse(v.metadata_json || '{}'); } catch { meta = {}; }
       return {
@@ -91,8 +142,21 @@ export async function exportCurationCorpus(workspaceDir, {
         publishedOn: v.published_on || '',
         title: v.title || '',
         durationSeconds: meta.durationSeconds ?? null,
+        topicHint: typeof meta.topicHint === 'string' ? meta.topicHint : '',
+        explicitCategories: Array.isArray(meta.explicitCategories) ? meta.explicitCategories : [],
+        explicitActivityIds: Array.isArray(meta.explicitActivityIds) ? meta.explicitActivityIds : [],
+        curationSource: meta.curationSource || '',
+        managerLocked: meta.managerLocked === true,
       };
     });
+    const uncuratedEditOnly = allYoutubeEdits.filter((v) => (
+      v.videoKind === 'youtube_edit'
+      && !v.managerLocked
+      && (!String(v.topicHint || '').trim() || (!v.explicitCategories.length && v.curationSource !== 'llm'))
+    ));
+    const youtubeEdits = incrementalOnly
+      ? uncuratedEditOnly.slice(0, maxEdits)
+      : allYoutubeEdits;
 
     const membersByAct = new Map();
     for (const m of memRows || []) {
@@ -104,13 +168,17 @@ export async function exportCurationCorpus(workspaceDir, {
       });
     }
 
-    const currentActivities = (actRows || []).map((a) => ({
-      id: a.activity_id,
-      title: a.title,
-      type: a.activity_type === 'event' ? 'story' : a.activity_type,
-      summary: a.summary || '',
-      members: membersByAct.get(a.activity_id) || [],
-    }));
+    const currentActivities = (actRows || []).map((a) => {
+      let srcIds = [];
+      try { srcIds = JSON.parse(a.source_ids_json || '[]'); } catch { srcIds = []; }
+      return {
+        id: a.activity_id,
+        title: a.title,
+        type: a.activity_type === 'event' ? (srcIds.includes('watchparty') ? 'watchparty' : 'story') : a.activity_type,
+        summary: a.summary || '',
+        members: membersByAct.get(a.activity_id) || [],
+      };
+    });
 
     const bracketClusters = new Map();
     const worldcupMentions = [];
@@ -156,9 +224,15 @@ export async function exportCurationCorpus(workspaceDir, {
       collabMentions: collabMentions.slice(0, 80),
     };
 
+    const hasWork = incrementalOnly
+      ? Boolean(broadcasts.length || uncuratedEditOnly.length)
+      : Boolean(broadcasts.length || allYoutubeEdits.length);
+
     const corpus = {
       schema: 'cva-dayline.curation-corpus.v2',
       exportedAt: new Date(nowMs).toISOString(),
+      incrementalOnly: Boolean(incrementalOnly),
+      hasWork,
       streamer: {
         name: wsCfg?.streamer?.name || '',
         channelId: wsCfg?.streamer?.channelId || '',
@@ -244,6 +318,8 @@ export async function exportCurationCorpus(workspaceDir, {
 
     return {
       ok: true,
+      hasWork,
+      incrementalOnly: Boolean(incrementalOnly),
       workspace: paths.root,
       outPath: outPath || null,
       counts: {
@@ -279,10 +355,11 @@ export async function applyCuratedActivities(workspaceDir, {
   }
   const channelPackPatch = raw?.channelPackPatch && typeof raw.channelPackPatch === 'object' ? raw.channelPackPatch : null;
   const broadcastCurations = Array.isArray(raw?.broadcastCurations) ? raw.broadcastCurations : [];
+  const editCurations = Array.isArray(raw?.editCurations) ? raw.editCurations : [];
   const hasActivitiesArray = Array.isArray(raw) || Array.isArray(raw?.activities);
   const activitiesIn = hasActivitiesArray
     ? (Array.isArray(raw) ? raw : raw.activities)
-    : ((channelPackPatch || broadcastCurations.length || Array.isArray(raw?.withdrawnIds)) ? [] : null);
+    : ((channelPackPatch || broadcastCurations.length || editCurations.length || Array.isArray(raw?.withdrawnIds)) ? [] : null);
   if (!activitiesIn) throw new Error('CURATE_ACTIVITIES_ARRAY_REQUIRED');
   const withdrawnIds = Array.isArray(raw?.withdrawnIds)
     ? raw.withdrawnIds.map((x) => String(x || '').trim()).filter(Boolean)
@@ -291,14 +368,24 @@ export async function applyCuratedActivities(workspaceDir, {
   const nowIso = new Date(nowMs).toISOString();
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
-    const [{ results: recordRows }, { results: existingActs }] = await Promise.all([
+    const [{ results: recordRows }, { results: existingActs }, { results: existingCurs }] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, details_json FROM broadcast_records WHERE local_date IS NOT NULL`
       ).all(),
       store.DB.prepare(
-        `SELECT activity_id, source_ids_json, withdrawn FROM dayline_activities`
+        `SELECT activity_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn FROM dayline_activities`
+      ).all(),
+      store.DB.prepare(
+        `SELECT broadcast_key, manager_locked, withdrawn FROM dayline_curations`
       ).all(),
     ]);
+
+    const lockedOrWithdrawnBroadcasts = new Set();
+    for (const c of existingCurs || []) {
+      if (c?.broadcast_key && (c.manager_locked === 1 || c.withdrawn === 1)) {
+        lockedOrWithdrawnBroadcasts.add(c.broadcast_key);
+      }
+    }
 
     const recordByKey = new Map();
     const recordsByDate = new Map();
@@ -311,12 +398,14 @@ export async function applyCuratedActivities(workspaceDir, {
     }
 
     const withdrawnExisting = new Set();
+    const existingActById = new Map();
     const existingAutoIds = [];
     for (const row of existingActs || []) {
       let sources = [];
       try { sources = JSON.parse(row.source_ids_json || '[]'); } catch { sources = []; }
       if (row.withdrawn === 1) withdrawnExisting.add(row.activity_id);
       if (sources.includes('auto_extracted')) existingAutoIds.push(row.activity_id);
+      existingActById.set(row.activity_id, row);
     }
 
     const statements = [];
@@ -412,6 +501,39 @@ export async function applyCuratedActivities(workspaceDir, {
     }
 
     for (const act of normalized) {
+      const existingAct = !replaceAuto ? existingActById.get(act.id) : null;
+      let mergedRanges = act.officialRanges;
+      let mergedAliases = act.aliases;
+      let mergedTitle = act.title;
+      let mergedSummary = act.summary;
+      let mergedSources = act.semanticType === 'watchparty'
+        ? ['agent_curated', 'watchparty']
+        : (act.semanticType === 'story' ? ['agent_curated', 'story'] : ['agent_curated']);
+      let mergedDbType = act.dbType;
+      if (existingAct && existingAct.withdrawn !== 1) {
+        let prevRanges = [];
+        let prevAliases = [];
+        let prevSources = [];
+        try { prevRanges = JSON.parse(existingAct.official_ranges_json || '[]'); } catch { prevRanges = []; }
+        try { prevAliases = JSON.parse(existingAct.aliases_json || '[]'); } catch { prevAliases = []; }
+        try { prevSources = JSON.parse(existingAct.source_ids_json || '[]'); } catch { prevSources = []; }
+        const seenR = new Set();
+        mergedRanges = [...(Array.isArray(prevRanges) ? prevRanges : []), ...(Array.isArray(act.officialRanges) ? act.officialRanges : [])]
+          .filter((r) => r?.startDate && r?.endDate)
+          .filter((r) => {
+            const k = `${r.startDate}:${r.endDate}`;
+            if (seenR.has(k)) return false;
+            seenR.add(k);
+            return true;
+          })
+          .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate));
+        mergedAliases = [...new Set([...(Array.isArray(prevAliases) ? prevAliases : []), ...act.aliases])];
+        if (String(existingAct.title || '').trim()) mergedTitle = existingAct.title;
+        if (String(existingAct.summary || '').trim()) mergedSummary = existingAct.summary;
+        mergedSources = [...new Set([...(Array.isArray(prevSources) ? prevSources : []), ...mergedSources])];
+        if (existingAct.activity_type) mergedDbType = existingAct.activity_type;
+      }
+
       statements.push(store.DB.prepare(`
         INSERT INTO dayline_activities
           (activity_id, channel_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn, updated_at)
@@ -428,16 +550,18 @@ export async function applyCuratedActivities(workspaceDir, {
       `).bind(
         act.id,
         channelId,
-        act.title,
-        act.dbType,
-        JSON.stringify(act.officialRanges),
-        JSON.stringify(act.aliases),
-        act.summary,
-        JSON.stringify(act.semanticType === 'watchparty' ? ['agent_curated', 'watchparty'] : ['agent_curated']),
+        mergedTitle,
+        mergedDbType,
+        JSON.stringify(mergedRanges),
+        JSON.stringify(mergedAliases),
+        mergedSummary,
+        JSON.stringify(mergedSources),
         nowIso,
       ));
 
-      statements.push(store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(act.id));
+      if (replaceAuto || !existingAct) {
+        statements.push(store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(act.id));
+      }
       for (const m of act.members) {
         statements.push(store.DB.prepare(`
           INSERT INTO dayline_activity_memberships
@@ -461,9 +585,10 @@ export async function applyCuratedActivities(workspaceDir, {
     }
 
     let broadcastCurationsApplied = 0;
+    const broadcastDisplayOverrides = {};
     for (const bc of broadcastCurations) {
       const bKey = String(bc?.broadcastKey || '').trim();
-      if (!bKey) continue;
+      if (!bKey || lockedOrWithdrawnBroadcasts.has(bKey)) continue;
       const isKeyFlag = bc?.isKey === true ? 1 : (bc?.isKey === false ? 0 : null);
       const roleLabel = bc?.roleLabel != null ? String(bc.roleLabel).trim() : '';
       const displayTitle = bc?.displayTitle != null ? String(bc.displayTitle).trim() : '';
@@ -477,6 +602,7 @@ export async function applyCuratedActivities(workspaceDir, {
         VALUES (?, ?, COALESCE(?, 0), 'llm_blind', ?, ?, ?, ?, COALESCE(?, '[]'), COALESCE(?, '[]'), 0, 0, ?)
         ON CONFLICT(broadcast_key) DO UPDATE SET
           is_key = COALESCE(?, dayline_curations.is_key),
+          curation_source = CASE WHEN dayline_curations.curation_source IN ('auto', 'quantitative', '') THEN 'llm_blind' ELSE dayline_curations.curation_source END,
           role_label = CASE WHEN ? <> '' THEN ? ELSE dayline_curations.role_label END,
           display_title = CASE WHEN ? <> '' THEN ? ELSE dayline_curations.display_title END,
           what_happened = CASE WHEN ? <> '' THEN ? ELSE dayline_curations.what_happened END,
@@ -490,7 +616,71 @@ export async function applyCuratedActivities(workspaceDir, {
         bKey, channelId, isKeyFlag, roleLabel, displayTitle, whatHappened, whyWatch, scenesJson, gameChaptersJson, nowIso,
         isKeyFlag, roleLabel, roleLabel, displayTitle, displayTitle, whatHappened, whatHappened, whyWatch, whyWatch, scenesJson, gameChaptersJson,
       ));
+      if (displayTitle) {
+        broadcastDisplayOverrides[bKey] = {
+          title: displayTitle,
+          ...(whyWatch ? { watchLead: whyWatch } : (whatHappened ? { watchLead: whatHappened } : {})),
+          ...(roleLabel ? { tag: roleLabel } : {}),
+        };
+      }
       broadcastCurationsApplied += 1;
+    }
+
+    let editCurationsApplied = 0;
+    const editDisplayOverrides = {};
+    const explicitEditCategoriesPatch = {};
+    const excludedEditCategoriesPatch = {};
+    const explicitEditCollabPatch = {};
+    const excludedEditCollabPatch = {};
+    if (editCurations.length) {
+      const { results: videoMetaRows } = await store.DB.prepare(
+        `SELECT video_id, metadata_json, playback_status FROM dayline_archive_videos WHERE platform = 'youtube'`
+      ).all();
+      const metaByVideoId = new Map();
+      for (const vr of videoMetaRows || []) {
+        let meta = {};
+        try { meta = JSON.parse(vr.metadata_json || '{}'); } catch { meta = {}; }
+        metaByVideoId.set(vr.video_id, { meta, playbackStatus: vr.playback_status });
+      }
+      const cleanStrList = (arr, limit = 8) => (
+        Array.isArray(arr)
+          ? [...new Set(arr.map((x) => String(x || '').trim().slice(0, 80)).filter(Boolean))].slice(0, limit)
+          : null
+      );
+      for (const ec of editCurations) {
+        const videoId = String(ec?.videoId || '').trim();
+        if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) continue;
+        const found = metaByVideoId.get(videoId);
+        if (!found || found.playbackStatus === 'withdrawn' || found.meta?.managerLocked === true || found.meta?.withdrawn === true) {
+          continue;
+        }
+        const topicHint = typeof ec?.topicHint === 'string' ? ec.topicHint.trim().replace(/\s+/g, ' ').slice(0, 220) : '';
+        const explicitCats = cleanStrList(ec?.explicitCategories, 6);
+        const excludedCats = cleanStrList(ec?.excludedCategories, 6);
+        const explicitActs = cleanStrList(ec?.explicitActivityIds, 8);
+        const excludedActs = cleanStrList(ec?.excludedActivityIds, 8);
+        if (!topicHint && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length) {
+          continue;
+        }
+        const nextMeta = {
+          ...found.meta,
+          ...(topicHint ? { topicHint } : {}),
+          ...(explicitCats?.length ? { explicitCategories: explicitCats } : {}),
+          ...(excludedCats?.length ? { excludedCategories: excludedCats } : {}),
+          ...(explicitActs?.length ? { explicitActivityIds: explicitActs } : {}),
+          ...(excludedActs?.length ? { excludedActivityIds: excludedActs } : {}),
+          curationSource: 'llm',
+        };
+        statements.push(store.DB.prepare(
+          `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
+        ).bind(JSON.stringify(nextMeta), videoId));
+        if (topicHint) editDisplayOverrides[videoId] = topicHint;
+        if (explicitCats?.length) explicitEditCategoriesPatch[videoId] = explicitCats;
+        if (excludedCats?.length) excludedEditCategoriesPatch[videoId] = excludedCats;
+        if (explicitActs?.length) explicitEditCollabPatch[videoId] = explicitActs;
+        if (excludedActs?.length) excludedEditCollabPatch[videoId] = excludedActs;
+        editCurationsApplied += 1;
+      }
     }
 
     if (statements.length) {
@@ -524,6 +714,33 @@ export async function applyCuratedActivities(workspaceDir, {
       else if (row.activity_type === 'tournament') tournamentIds.push(row.activity_id);
     }
 
+    const mergedCurationPatch = {
+      ...(channelPackPatch?.curation || {}),
+      ...(Object.keys(explicitEditCategoriesPatch).length ? {
+        explicitEditCategories: { ...(channelPackPatch?.curation?.explicitEditCategories || {}), ...explicitEditCategoriesPatch },
+      } : {}),
+      ...(Object.keys(excludedEditCategoriesPatch).length ? {
+        excludedEditCategories: { ...(channelPackPatch?.curation?.excludedEditCategories || {}), ...excludedEditCategoriesPatch },
+      } : {}),
+      ...(Object.keys(explicitEditCollabPatch).length ? {
+        explicitEditCollabTopics: { ...(channelPackPatch?.curation?.explicitEditCollabTopics || {}), ...explicitEditCollabPatch },
+      } : {}),
+      ...(Object.keys(excludedEditCollabPatch).length ? {
+        excludedEditCollabTopics: { ...(channelPackPatch?.curation?.excludedEditCollabTopics || {}), ...excludedEditCollabPatch },
+      } : {}),
+      ...((Object.keys(broadcastDisplayOverrides).length || Object.keys(editDisplayOverrides).length || channelPackPatch?.curation?.displayCopy) ? {
+        displayCopy: {
+          ...(channelPackPatch?.curation?.displayCopy || {}),
+          ...(Object.keys(broadcastDisplayOverrides).length ? {
+            broadcasts: { ...(channelPackPatch?.curation?.displayCopy?.broadcasts || {}), ...broadcastDisplayOverrides },
+          } : {}),
+          ...(Object.keys(editDisplayOverrides).length ? {
+            edits: { ...(channelPackPatch?.curation?.displayCopy?.edits || {}), ...editDisplayOverrides },
+          } : {}),
+        },
+      } : {}),
+    };
+
     const taxSync = await syncTaxonomyAndPackFiles(workspaceDir, {
       storyIds,
       collabIds,
@@ -536,7 +753,7 @@ export async function applyCuratedActivities(workspaceDir, {
       exclusiveBuckets: hasActivitiesArray,
       streamerPatch: channelPackPatch?.streamer || null,
       taxonomyPatch: channelPackPatch?.taxonomy || null,
-      curationPatch: channelPackPatch?.curation || null,
+      curationPatch: mergedCurationPatch,
       rootDir,
     });
 
@@ -546,6 +763,7 @@ export async function applyCuratedActivities(workspaceDir, {
       deletedAutoCount: deletedAutoIds.length,
       withdrawnCount: withdrawnIds.length,
       broadcastCurationsApplied,
+      editCurationsApplied,
       taxonomyUpdated: Boolean(taxSync.updated),
       packUpdated: Boolean(taxSync.updated),
       byType: {

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { applyCuratedActivities, exportCurationCorpus } from '../src/curate.mjs';
+import { runAutoCurate } from '../src/auto-curate.mjs';
+import { generateAutomationConfigs } from '../src/automation-templates.mjs';
 import { createSyncDaemon } from '../src/daemon.mjs';
 import { exportStaticSite } from '../src/export-static.mjs';
 import { discoverStreamerChannels, initWorkspace } from '../src/init.mjs';
@@ -53,9 +55,11 @@ function usage() {
   cva-dayline serve --workspace <dir> [--port 18791]
   cva-dayline daemon --workspace <dir> [--interval-ms 3600000] [--port 18791]
   cva-dayline service-config --workspace <dir> [--platform windows|macos|linux] [--interval-ms 3600000] [--port 18791] [--write] [--out <dir>]
+  cva-dayline automation-config --workspace <dir> [--llm all|codex|claude|antigravity|gemini] [--time 12:00] [--timezone Asia/Seoul] [--platform windows|macos|linux] [--export-out <dir>] [--write] [--out <dir>]
+  cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--full] [--max-broadcasts 25] [--max-edits 30] [--export-out <dir>] [--base-path /repo]
   cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo]
   cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
-  cva-dayline curate-export --workspace <dir> [--out <corpus.json>]
+  cva-dayline curate-export --workspace <dir> [--incremental] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
   cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
   cva-dayline score-export --workspace <dir> [--months 12] [--out <diagnostics.json>]
   cva-dayline score-apply --workspace <dir> --input <scoring-profile.json> [--no-recompute]
@@ -244,9 +248,14 @@ async function main() {
 
   if (command === 'curate-export') {
     const outPath = flags.out || flags.outPath || '';
-    const res = await exportCurationCorpus(workspace, { outPath });
+    const res = await exportCurationCorpus(workspace, {
+      outPath,
+      incrementalOnly: Boolean(flags.incremental),
+      ...(flags['max-broadcasts'] !== undefined ? { maxBroadcasts: Number(flags['max-broadcasts']) } : {}),
+      ...(flags['max-edits'] !== undefined ? { maxEdits: Number(flags['max-edits']) } : {}),
+    });
     if (outPath) {
-      console.log(JSON.stringify({ ok: true, workspace: res.workspace, outPath: res.outPath, counts: res.counts }, null, 2));
+      console.log(JSON.stringify({ ok: true, hasWork: res.hasWork, workspace: res.workspace, outPath: res.outPath, counts: res.counts }, null, 2));
     } else {
       console.log(JSON.stringify(res.corpus, null, 2));
     }
@@ -259,6 +268,36 @@ async function main() {
     const res = await applyCuratedActivities(workspace, {
       inputPath,
       replaceAuto: !Boolean(flags['keep-auto']),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'auto-curate') {
+    const res = await runAutoCurate(workspace, {
+      llm: String(flags.llm || 'auto'),
+      skipSync: Boolean(flags['skip-sync']),
+      full: Boolean(flags.full),
+      lokiReportsDir: flags['loki-dir'] || '',
+      vodmatchMode: flags['vodmatch-mode'] || '',
+      ...(flags['max-broadcasts'] !== undefined ? { maxBroadcasts: Number(flags['max-broadcasts']) } : {}),
+      ...(flags['max-edits'] !== undefined ? { maxEdits: Number(flags['max-edits']) } : {}),
+      exportOut: flags['export-out'] || flags.out || '',
+      basePath: String(flags['base-path'] || ''),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'automation-config') {
+    const res = await generateAutomationConfigs(workspace, {
+      llm: String(flags.llm || 'all'),
+      time: String(flags.time || '12:00'),
+      timezone: String(flags.timezone || ''),
+      platform: String(flags.platform || ''),
+      exportOut: String(flags['export-out'] || ''),
+      writeFiles: Boolean(flags.write),
+      outDir: String(flags.out || flags.outDir || ''),
     });
     console.log(JSON.stringify(res, null, 2));
     return;

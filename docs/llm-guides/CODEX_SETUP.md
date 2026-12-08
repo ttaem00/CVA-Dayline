@@ -1,4 +1,4 @@
-# Codex CLI — CVA-Dayline 1.0.0 설치 및 실행 가이드
+# Codex CLI — CVA-Dayline 1.1.0 설치 및 실행 가이드
 
 ## 1. 사전 준비
 
@@ -34,12 +34,20 @@ cva-dayline 스킬의 6단계 온보딩 순서대로 진행해줘.
 4) 127.0.0.1:18791 데몬 또는 GitHub Pages 자동 업데이트 워크플로우 설정까지 안내해줘.
 ```
 
-## 4. 초기 설정 이후 무과금(0-LLM) 자동 업데이트
+## 4. 초기 설정 이후 무과금(0-LLM) 데몬 + 매일 12:00 자동 AI 큐레이션
 
-초기 6단계가 끝나면 AI 토큰 없이 백그라운드 데몬이나 GitHub Actions로만 유지됩니다.
+초기 6단계가 끝나면 AI 토큰 없이 백그라운드 데몬이나 GitHub Actions로 유지하며, **신규 방송·편집본 제목 다듬기·분류·그루핑**까지 매일 12:00에 자동화할 수 있습니다(새 항목이 없으면 LLM 토큰 0으로 종료).
 
 ```bash
-# 로컬 상시 데몬 + OS 자동 시작 템플릿 생성
+# 1) Codex 앱 및 OS용 매일 12:00 자동화 설정 생성 (./my-channel/automation/codex/)
+node runtime/bin/cva-dayline.mjs automation-config --workspace ./my-channel --llm codex --time 12:00 --write
+
+# Codex 앱 자동화 등록: ./my-channel/automation/codex/automation.toml (UTF-8 무BOM)을
+# ~/.codex/automations/cva-dayline-<slug>/automation.toml 로 복사
+# 또는 Windows/macOS/Linux OS 스케줄러로 매일 12:00 수동/배치 실행:
+node runtime/bin/cva-dayline.mjs auto-curate --workspace ./my-channel --llm codex
+
+# 2) 무과금 로컬 상시 데몬 + OS 자동 시작 템플릿 생성
 node runtime/bin/cva-dayline.mjs daemon --workspace ./my-channel --port 18791
 node runtime/bin/cva-dayline.mjs service-config --workspace ./my-channel --write
 

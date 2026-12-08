@@ -837,9 +837,10 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     const resolvedVideoKind = (rawVideoKind === 'unknown' && isVodChannelReplay)
       ? 'youtube_full_replay'
       : rawVideoKind;
-    const topicText = [row.title, allowTopicSearchText ? (row.search_text || searchText || '') : ''].filter(Boolean).join(' ');
+    const topicText = [row.title, safeMeta.topicHint || '', allowTopicSearchText ? (row.search_text || searchText || '') : ''].filter(Boolean).join(' ');
     const titleActivityIds = detectTopicActivityIds(row.title, activitiesRes.results);
-    const explicitEditCats = EXPLICIT_EDIT_CATEGORIES[row.video_id] || null;
+    const dynamicExplicitCats = Array.isArray(safeMeta.explicitCategories) && safeMeta.explicitCategories.length ? safeMeta.explicitCategories : null;
+    const explicitEditCats = Object.hasOwn(EXPLICIT_EDIT_CATEGORIES, row.video_id) ? EXPLICIT_EDIT_CATEGORIES[row.video_id] : dynamicExplicitCats;
     const titleCategories = explicitEditCats ? [...explicitEditCats] : detectTextCategories(row.title);
     const isWeeklyHighlight = /하이라이트|핫클립/.test(row.title || '');
     const isFullReplayRow = isFullReplayVideo({
@@ -850,8 +851,11 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     const rawTopicCategories = explicitEditCats
       ? [...explicitEditCats]
       : ((isWeeklyHighlight || isFullReplayRow || resolvedVideoKind === 'youtube_edit') ? titleCategories : detectTextCategories(topicText));
-    const excludedEditCats = EXCLUDED_EDIT_CATEGORIES[row.video_id];
-    const topicCategories = Array.isArray(excludedEditCats) && excludedEditCats.length
+    const excludedEditCats = [
+      ...(Array.isArray(EXCLUDED_EDIT_CATEGORIES[row.video_id]) ? EXCLUDED_EDIT_CATEGORIES[row.video_id] : []),
+      ...(Array.isArray(safeMeta.excludedCategories) ? safeMeta.excludedCategories : [])
+    ];
+    const topicCategories = excludedEditCats.length
       ? rawTopicCategories.filter(c => !excludedEditCats.includes(c))
       : rawTopicCategories;
     const rawPlaybackStatus = safeMeta.playbackStatus || row.playback_status || 'unverified';
@@ -879,6 +883,11 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       playbackStatus: effectivePlaybackStatus,
       matchStatus: safeMeta.matchStatus || row.match_status || 'unmatched',
       relations: relationsByVideo.get(key) || [],
+      ...(typeof safeMeta.topicHint === 'string' && safeMeta.topicHint.trim() ? { topicHint: safeMeta.topicHint.trim() } : {}),
+      ...(explicitEditCats ? { _explicitCategories: explicitEditCats } : {}),
+      ...(excludedEditCats.length ? { _excludedCategories: excludedEditCats } : {}),
+      ...(Array.isArray(safeMeta.explicitActivityIds) && safeMeta.explicitActivityIds.length ? { _explicitActivityIds: safeMeta.explicitActivityIds.filter(Boolean) } : {}),
+      ...(Array.isArray(safeMeta.excludedActivityIds) && safeMeta.excludedActivityIds.length ? { _excludedActivityIds: safeMeta.excludedActivityIds.filter(Boolean) } : {}),
       _titleActivityIds: titleActivityIds,
       _titleCategories: titleCategories,
       _topicActivityIds: topicActivityIds,
@@ -2371,12 +2380,14 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     const rawAliases = safeJsonParse(row.aliases_json, []);
     const actSourceIds = safeJsonParse(row.source_ids_json, []);
     const isWatchpartyActivity = Array.isArray(actSourceIds) && actSourceIds.includes('watchparty');
+    const isStoryActivity = Array.isArray(actSourceIds) && actSourceIds.includes('story');
     events.push({
       id: row.activity_id,
       title: stripServerOp(row.title) || row.title,
       kind: row.activity_type === 'tournament' ? '대회' : row.activity_type === 'server' ? '서버' : row.activity_type === 'collab' ? '합방' : '이벤트',
       activityType: row.activity_type,
       ...(isWatchpartyActivity ? { isWatchparty: true } : {}),
+      ...(isStoryActivity ? { isStory: true } : {}),
       summary: stripServerOp(row.summary || ''),
       aliases: Array.isArray(rawAliases) ? rawAliases.map(a => stripServerOp(a)).filter(Boolean) : [],
       confirmedRanges,
@@ -2459,17 +2470,20 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       }
     }
     const rawTopicCats = v._topicCategories || detectTextCategories(v.title);
-    const explicitCats = EXPLICIT_EDIT_CATEGORIES[v.videoId] || null;
+    const explicitCats = Object.hasOwn(EXPLICIT_EDIT_CATEGORIES, v.videoId)
+      ? EXPLICIT_EDIT_CATEGORIES[v.videoId]
+      : (Array.isArray(v._explicitCategories) && v._explicitCategories.length ? v._explicitCategories : null);
     const sanitizedOwnCats = explicitCats
       ? [...explicitCats]
       : ((verifiedIntervals.length > 0 || relatedEntries.length > 0)
         ? rawTopicCats.filter(c => titleCategories.includes(c) || linkedBroadcastCats.has(canonicalCategory(c)))
         : rawTopicCats);
-    const ownCategories = [...new Set(sanitizedOwnCats)];
+    const excludedCatSet = new Set(Array.isArray(v._excludedCategories) ? v._excludedCategories : []);
+    const ownCategories = [...new Set(sanitizedOwnCats)].filter(c => !excludedCatSet.has(c));
     const ownGameCats = ownCategories.filter(c => c !== 'talk');
     const isWeeklyHighlight = /하이라이트|핫클립/.test(v.title || '');
     const ecCategories = new Set(ownCategories);
-    const ecTopicActivityIds = new Set(v._topicActivityIds || []);
+    const ecTopicActivityIds = new Set([...(v._topicActivityIds || []), ...(v._explicitActivityIds || [])]);
     const storyRulesObj = channelPack.taxonomy?.storyActivityRules || {};
     const mergeLinkedActivityIds = (ids = [], sourceBroadcast = null, ivList = []) => {
       for (const eid of ids) {
@@ -2561,11 +2575,14 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         ecTopicActivityIds.delete(storyId);
       }
     }
-    for (const tid of EXPLICIT_EDIT_COLLAB_TOPICS[v.videoId] || []) {
+    for (const tid of [...(EXPLICIT_EDIT_COLLAB_TOPICS[v.videoId] || []), ...(v._explicitActivityIds || [])]) {
       ecTopicActivityIds.add(tid);
     }
-    for (const excludedId of EXCLUDED_EDIT_COLLAB_TOPICS[v.videoId] || []) {
+    for (const excludedId of [...(EXCLUDED_EDIT_COLLAB_TOPICS[v.videoId] || []), ...(v._excludedActivityIds || [])]) {
       ecTopicActivityIds.delete(excludedId);
+    }
+    for (const excludedCat of v._excludedCategories || []) {
+      ecCategories.delete(excludedCat);
     }
     const preCatalogTargets = INFERRED_PRECATALOG_REPLAY_TARGETS[v.videoId] || null;
     const sourceReplays = [];
@@ -2637,6 +2654,10 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       videoId: v.videoId,
       channelId: v.channelId,
       title: v.title,
+      ...(typeof v.topicHint === 'string' && v.topicHint.trim() ? { topicHint: v.topicHint.trim() } : {}),
+      ...(Array.isArray(v._excludedActivityIds) && v._excludedActivityIds.length ? { excludedActivityIds: [...v._excludedActivityIds] } : {}),
+      ...(v.curationSource ? { curationSource: v.curationSource } : {}),
+      ...(v.managerLocked ? { managerLocked: true } : {}),
       url: v.url,
       thumbnailUrl: v.thumbnailUrl,
       durationSeconds: v.durationSeconds,
@@ -2680,6 +2701,10 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       if (!ec) continue;
       ed.categories = [...(ec.categories || [])];
       ed.topicActivityIds = [...(ec.topicActivityIds || [])];
+      if (ec.topicHint) ed.topicHint = ec.topicHint;
+      if (ec.excludedActivityIds?.length) ed.excludedActivityIds = [...ec.excludedActivityIds];
+      if (ec.curationSource) ed.curationSource = ec.curationSource;
+      if (ec.managerLocked) ed.managerLocked = true;
     }
   }
 
@@ -2796,6 +2821,10 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       videoId: v.videoId,
       channelId: v.channelId,
       title: v.title,
+      ...(typeof v.topicHint === 'string' && v.topicHint.trim() ? { topicHint: v.topicHint.trim() } : {}),
+      ...(Array.isArray(v._excludedActivityIds) && v._excludedActivityIds.length ? { excludedActivityIds: [...v._excludedActivityIds] } : {}),
+      ...(v.curationSource ? { curationSource: v.curationSource } : {}),
+      ...(v.managerLocked ? { managerLocked: true } : {}),
       url: v.url,
       thumbnailUrl: v.thumbnailUrl,
       durationSeconds: v.durationSeconds,

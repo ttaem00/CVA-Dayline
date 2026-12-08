@@ -30,7 +30,19 @@ Use this prompt after `cva-dayline setup` (or `cva-dayline sync`) to refine raw 
          "displayTitle": "치지직컵 결승전 (팀 결성 ~ 우승)",
          "roleLabel": "대회 결승",
          "whatHappened": "예선 조별리그와 결승전을 하루에 연속 진행",
-         "whyWatch": "마지막 세트 역전승 명경기"
+         "whyWatch": "마지막 세트 역전승 명경기",
+         "gameChapters": [
+           { "category": "소통", "title": "1부 팀 전략 회의", "startSeconds": 0, "endSeconds": 1800 },
+           { "category": "리그 오브 레전드", "title": "2부 결승 풀세트", "startSeconds": 1800, "endSeconds": 9600 }
+         ]
+       }
+     ],
+     "editCurations": [
+       {
+         "videoId": "editId11chr",
+         "topicHint": "결승 마지막 세트 바론 한타 역전 하이라이트",
+         "explicitCategories": ["리그 오브 레전드"],
+         "explicitActivityIds": ["trn-chzzk-cup-2026"]
        }
      ],
      "channelPackPatch": {
