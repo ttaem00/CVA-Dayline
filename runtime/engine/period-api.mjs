@@ -2134,7 +2134,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     if (v.platform !== 'youtube' || v.matchStatus === 'held' || v.playbackStatus === 'withdrawn') continue;
     if (!isFullReplayVideo(v) || broadcastsByReplayVideoId.has(v.videoId)) continue;
     const explicitDates = [];
-    for (const em of String(v.title || '').matchAll(/(?<![\d./-])(20\d{2})[./-년\s]+(0?[1-9]|1[0-2])[./-월\s]+(0?[1-9]|[12]\d|3[01])(?![\d./-])/g)) {
+    for (const em of String(v.title || '').matchAll(/(?<![\d./-])(20\d{2})[.\-/년\s]+(0?[1-9]|1[0-2])[.\-/월\s]+(0?[1-9]|[12]\d|3[01])(?![\d./-])/g)) {
       const yr = Number(em[1]), mo = Number(em[2]), da = Number(em[3]);
       if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
         explicitDates.push(`${yr}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`);
@@ -2151,10 +2151,46 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     if (usedBroadcastIds.has(standaloneKey)) continue;
     usedBroadcastIds.add(standaloneKey);
 
+    const stMatchingCurations = [standaloneKey, v.key].map(k => curationsByKey.get(k)).filter(Boolean);
+    stMatchingCurations.sort((a, b) =>
+      ((b.managerLocked ? 1 : 0) - (a.managerLocked ? 1 : 0)) ||
+      ((b.broadcastKey === standaloneKey ? 1 : 0) - (a.broadcastKey === standaloneKey ? 1 : 0)) ||
+      String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    );
+    const stCur = stMatchingCurations[0] || null;
+    const stGameChapters = sanitizeGameChapters(
+      Array.isArray(stCur?.gameChapters)
+        ? stCur.gameChapters.map(ch => (ch && typeof ch === 'object' ? { ...ch, sourceUrl: ch.sourceUrl || v.url } : ch))
+        : [],
+      v.videoId,
+      publicSources
+    );
+    const stMemberSeen = new Set();
+    const stActivityObservations = [];
+    const stEventIdsSet = new Set(v._topicActivityIds || []);
+    for (const k of [standaloneKey, v.key]) {
+      for (const m of membershipsByBroadcastKey.get(k) || []) {
+        const uniq = `${m.activity_id}:${m.local_date}:${m.participation_role}`;
+        if (stMemberSeen.has(uniq)) continue;
+        stMemberSeen.add(uniq);
+        stEventIdsSet.add(m.activity_id);
+        stActivityObservations.push({
+          eventId: m.activity_id,
+          activityDate: m.local_date,
+          participationRole: m.participation_role,
+          isActualParticipation: m.is_actual_participation === 1,
+          ...(m.evidence ? { evidence: m.evidence } : {})
+        });
+      }
+    }
+
     const obs = latestObsByVideo.get(v.key);
-    const repCats = [...new Set((v._titleCategories?.length ? v._titleCategories : detectTextCategories(v.title)).map(canonicalCategory).filter(Boolean))];
+    const repCats = [...new Set([
+      ...(v._titleCategories?.length ? v._titleCategories : detectTextCategories(v.title)),
+      ...stGameChapters.map(ch => ch.category)
+    ].map(canonicalCategory).filter(Boolean))];
     if (!repCats.length) repCats.push('talk');
-    const repEvIds = [...new Set((v._topicActivityIds || []).filter(id => officialRangesByActivityId.size ? true : true))];
+    const repEvIds = [...stEventIdsSet];
     const startAtIso = v.broadcastStartAt || (v.publishedAt && repDate === v.publishedOn ? v.publishedAt : `${repDate}T18:00:00+09:00`);
     const durSec = Number.isFinite(Number(v.durationSeconds)) ? Number(v.durationSeconds) : null;
     const endAtIso = (startAtIso && durSec && durSec > 0 && Number.isFinite(Date.parse(startAtIso)))
@@ -2197,32 +2233,47 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       title: v.title || '',
       rawTitle: v.title || '',
       vodTitle: '',
-      curationTitle: '',
+      curationTitle: stCur?.displayTitle || '',
       youtubeReplays: [repLink],
       contentChanges: [],
       closingVodTitleBledToNext: false
     });
+    const rawStDisplayTitle = stripChzzkAutoSplitPrefix(stCur?.displayTitle || '');
+    const stFallbackTitle = v.title || `${repDate.replaceAll('-', '.')} 다시보기`;
     const standaloneObj = {
       id: standaloneKey,
       recordKey: standaloneKey,
       channelId: channelPack.streamer.channelId || '',
       originalBroadcastId: standaloneKey,
-      title: v.title || `${repDate.replaceAll('-', '.')} 다시보기`,
-      displayTitle: v.title || `${repDate.replaceAll('-', '.')} 다시보기`,
+      title: stFallbackTitle,
+      displayTitle: (rawStDisplayTitle && !isRestartPlaceholderTitle(rawStDisplayTitle)) ? rawStDisplayTitle : stFallbackTitle,
       startedAt: startAtIso,
       ...(endAtIso ? { endedAt: endAtIso } : {}),
       broadcastDate: repDate,
       durationSeconds: durSec,
       categories: repCats,
       ...(contentSegments.length ? { contentSegments } : {}),
-      isKey: false,
-      role: '일반 방송',
-      whatHappened: '',
-      whyWatch: '',
+      isKey: Boolean(stCur?.isKey),
+      ...(stCur?.curationSource ? { curationSource: stCur.curationSource } : {}),
+      ...(stCur?.managerLocked ? { managerLocked: true } : {}),
+      role: normalizeViewerRole(stCur?.roleLabel || ''),
+      whatHappened: stCur?.whatHappened || '',
+      whyWatch: stCur?.whyWatch || '',
       eventIds: repEvIds,
-      activityObservations: [],
-      metrics: {},
+      activityObservations: stActivityObservations,
+      metrics: sanitizeMetrics(stCur?.scoreSnapshot, publicSources, standaloneKey),
+      ...(stCur?.scoreSnapshot?.value != null ? {
+        scoreSnapshot: {
+          value: stCur.scoreSnapshot.value,
+          cohortSize: stCur.scoreSnapshot.cohortSize,
+          comparisonGroup: stCur.scoreSnapshot.comparisonGroup,
+          ...(Number.isFinite(stCur.scoreSnapshot.tier1MomentScore) ? { tier1MomentScore: stCur.scoreSnapshot.tier1MomentScore } : {}),
+          ...(stCur.scoreSnapshot.formulaVersion ? { formulaVersion: stCur.scoreSnapshot.formulaVersion } : {}),
+          ...(stCur.scoreSnapshot.components ? { components: stCur.scoreSnapshot.components } : {})
+        }
+      } : {}),
       ...(v.thumbnailUrl ? { thumbnail: { rightsStatus: 'public-cdn', sourceUrl: v.thumbnailUrl, sourceIds: [repSourceId] } } : {}),
+      ...(stGameChapters.length ? { gameChapters: stGameChapters } : {}),
       links: {
         youtubeReplays: [repLink],
         edits: [],

@@ -5,30 +5,62 @@ import { dirname, join } from 'node:path';
 import { resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock } from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
-import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow } from './vodmatch-vtt.mjs';
+import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow, parseVttCues } from './vodmatch-vtt.mjs';
 
 const VALID_INPUT_TYPES = new Set(['tournament', 'server', 'collab', 'story', 'event', 'watchparty']);
 const VALID_ROLES = new Set(['actual_participation', 'practice', 'spectating', 'prep', 'recap', 'mention']);
 
-async function readCachedVttExcerptLocal(vttCacheDir, videoId) {
+async function readCachedVttExcerptLocal(vttCacheDir, videoId, maxChars = 480, { multiScene = false, sceneWindows = 16 } = {}) {
   if (!vttCacheDir || !/^[A-Za-z0-9_-]{11}$/.test(String(videoId || '')) || !existsSync(vttCacheDir)) {
     return '';
   }
+  const fmtClock = (sec) => {
+    const total = Math.max(0, Math.floor(Number(sec || 0)));
+    const mm = String(Math.floor(total / 60)).padStart(2, '0');
+    const ss = String(total % 60).padStart(2, '0');
+    return `@${mm}:${ss}`;
+  };
   try {
-    const files = (await readdir(vttCacheDir)).filter((f) => f.startsWith(`${videoId}.`) && f.endsWith('.vtt')).sort();
+    const candidates = [`${videoId}.ko.vtt`, `${videoId}.ko-orig.vtt`, `${videoId}.vtt`, `${videoId}.en.vtt`]
+      .filter((name) => existsSync(join(vttCacheDir, name)));
+    const files = candidates.length
+      ? candidates
+      : (await readdir(vttCacheDir)).filter((f) => f.startsWith(`${videoId}.`) && f.endsWith('.vtt')).sort();
     if (!files.length) return '';
     const raw = await readFile(join(vttCacheDir, files[0]), 'utf8');
-    const lines = [];
-    for (const rawLine of String(raw || '').split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line === 'WEBVTT' || /^NOTE\b/i.test(line) || /^Kind:/i.test(line) || /^Language:/i.test(line)) continue;
-      if (/^\d+$/.test(line) || /-->/.test(line)) continue;
-      const clean = line.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-      if (!clean || lines[lines.length - 1] === clean) continue;
-      lines.push(clean);
-      if (lines.join(' ').length >= 480) break;
+    const cues = parseVttCues(raw);
+    const items = [];
+    let prevText = '';
+    for (const cue of cues) {
+      const text = String(cue?.text || '').replace(/\s+/g, ' ').trim();
+      if (!text || text === prevText) continue;
+      prevText = text;
+      items.push({ startSec: cue.startSec, text });
     }
-    return lines.join(' ').slice(0, 480).trim();
+    if (!items.length) return '';
+    if (multiScene && items.length > 20) {
+      const sampleCount = Math.max(4, Math.min(20, Number(sceneWindows) || 16));
+      const snippets = [];
+      const seenIdx = new Set();
+      for (let k = 0; k < sampleCount; k += 1) {
+        const idx = Math.min(items.length - 1, Math.floor((k * (items.length - 1)) / (sampleCount - 1)));
+        if (seenIdx.has(idx)) continue;
+        seenIdx.add(idx);
+        const parts = [];
+        for (let j = idx; j < items.length && parts.join(' ').length < 140; j += 1) {
+          parts.push(items[j].text);
+        }
+        snippets.push(`${fmtClock(items[idx].startSec)} ${parts.join(' ').slice(0, 145).trim()}`);
+      }
+      const joined = snippets.join(' | ').slice(0, maxChars).trim();
+      if (joined) return joined;
+    }
+    const lines = [];
+    for (const item of items) {
+      lines.push(item.text);
+      if (lines.join(' ').length >= maxChars) break;
+    }
+    return lines.join(' ').slice(0, maxChars).trim();
   } catch {
     return '';
   }
@@ -205,12 +237,14 @@ export async function exportCurationCorpus(workspaceDir, {
       const matchStatus = String(v.match_status || meta.matchStatus || 'unmatched');
       const primaryDate = bDates[0] || '';
       const sameDayCount = primaryDate ? (sameDayCounts.get(primaryDate) || 0) : 0;
+      const compWin = parseCompilationCalendarWindow(v.title || '', v.published_on || '');
+      const isCalendarWindowCompilation = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
+      const effectivelyStandaloneLocked = meta.agentStandaloneLocked === true && !isCalendarWindowCompilation;
       const isAlreadyMatchedStatus = ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(matchStatus);
       const needsBroadcastMatch = v.video_kind === 'youtube_edit'
         && meta.managerLocked !== true
-        && meta.agentStandaloneLocked !== true
+        && !effectivelyStandaloneLocked
         && !meta.intervalVerified
-        && meta.curationSource !== 'llm'
         && !isAlreadyMatchedStatus
         && (!hasEditLinkSet.has(v.video_id) || matchStatus === 'unmatched' || (matchStatus === 'date_only' && sameDayCount > 1));
       return {
@@ -268,7 +302,7 @@ export async function exportCurationCorpus(workspaceDir, {
           const bSameDay = Array.isArray(ed.broadcastDates) && ed.broadcastDates.includes(b.date) ? 0 : 1;
           return (aSameDay - bSameDay) || String(b.date).localeCompare(String(a.date));
         })
-        .slice(0, useCompWin ? 25 : 10)
+        .slice(0, useCompWin ? 35 : 10)
         .map((b) => ({
           broadcastKey: b.broadcastKey,
           date: b.date,
@@ -277,9 +311,14 @@ export async function exportCurationCorpus(workspaceDir, {
           ...(b.changes?.length ? { changes: b.changes.map((c) => c.title || c.category).filter(Boolean).slice(0, 5) } : {}),
           ...(b.lokiSummary ? { lokiHeadline: b.lokiSummary.headline || b.lokiSummary.title || '' } : {}),
         }));
-      const transcriptExcerpt = await readCachedVttExcerptLocal(vttCacheDir, ed.videoId);
+      const isComp = isCompilationEditTitle(ed.title) || useCompWin;
+      const transcriptExcerpt = await readCachedVttExcerptLocal(vttCacheDir, ed.videoId, isComp ? 2400 : 800, {
+        multiScene: isComp,
+        sceneWindows: isComp ? 16 : 10,
+      });
       return {
         ...ed,
+        ...(useCompWin ? { compilationWindow: { startDate: compWin.startDate, endDate: compWin.endDate } } : {}),
         candidateBroadcasts,
         ...(transcriptExcerpt ? { transcriptExcerpt } : {}),
       };
@@ -811,13 +850,16 @@ export async function applyCuratedActivities(workspaceDir, {
         const rawMatchedKeys = Array.isArray(ec?.matchedBroadcastKeys)
           ? ec.matchedBroadcastKeys
           : (ec?.matchedBroadcastKey ? [ec.matchedBroadcastKey] : []);
+        const compWin = parseCompilationCalendarWindow(found.title || '', found.publishedOn || '');
+        const isCalendarWindowCompilation = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
         const isImmutableMatch = Boolean(
           verifiedIntervalSet.has(videoId)
           || found.meta?.intervalVerified === true
           || ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(found.matchStatus)
         );
         const validMatched = [];
-        if (matchConfidence === 'high' && !isImmutableMatch) {
+        const confidenceAccepted = matchConfidence === 'high' || (isCalendarWindowCompilation && matchConfidence === 'medium');
+        if (confidenceAccepted && !isImmutableMatch) {
           const seenKeys = new Set();
           for (const rawKey of rawMatchedKeys) {
             const bKey = String(rawKey || '').trim();
@@ -825,12 +867,19 @@ export async function applyCuratedActivities(workspaceDir, {
             const rec = recordByKey.get(bKey);
             if (!rec?.date) continue;
             if (found.publishedOn && rec.date > found.publishedOn) continue;
+            if (isCalendarWindowCompilation && (rec.date < compWin.startDate || rec.date > compWin.endDate)) continue;
             seenKeys.add(bKey);
             validMatched.push(rec);
           }
         }
-        const setStandaloneLock = matchConfidence === 'none' && !isImmutableMatch;
-        if (!topicHint && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock) {
+        const hasCompCandidatesInWindow = isCalendarWindowCompilation && [...recordByKey.values()].some((r) => (
+          r.date >= compWin.startDate
+          && r.date <= compWin.endDate
+          && (!found.publishedOn || r.date <= found.publishedOn)
+        ));
+        const clearStaleCompilationLock = isCalendarWindowCompilation && found.meta?.agentStandaloneLocked === true;
+        const setStandaloneLock = matchConfidence === 'none' && !isCalendarWindowCompilation && !hasCompCandidatesInWindow && !isImmutableMatch;
+        if (!topicHint && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock && !clearStaleCompilationLock) {
           continue;
         }
         let nextMatchStatus = found.matchStatus;
@@ -870,7 +919,9 @@ export async function applyCuratedActivities(workspaceDir, {
           ...(excludedCats?.length ? { excludedCategories: excludedCats } : {}),
           ...(explicitActs?.length ? { explicitActivityIds: explicitActs } : {}),
           ...(excludedActs?.length ? { excludedActivityIds: excludedActs } : {}),
-          ...(validMatched.length > 0 ? { broadcastDates: nextBroadcastDates, matchStatus: nextMatchStatus, agentStandaloneLocked: false } : {}),
+          ...(validMatched.length > 0
+            ? { broadcastDates: nextBroadcastDates, matchStatus: nextMatchStatus, agentStandaloneLocked: false }
+            : (clearStaleCompilationLock ? { agentStandaloneLocked: false } : {})),
           ...(setStandaloneLock ? { broadcastDates: [], matchStatus: 'unmatched', agentStandaloneLocked: true } : {}),
           curationSource: 'llm',
         };

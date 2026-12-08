@@ -1,4 +1,4 @@
-# Claude Code — CVA-Dayline 1.1.2 설치 및 실행 가이드
+# Claude Code — CVA-Dayline 1.1.3 설치 및 실행 가이드
 
 ## 1. 사전 준비
 

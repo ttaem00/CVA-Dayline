@@ -957,9 +957,9 @@ export function parseExplicitOfficialReplayDates(title = '', publishedOn = '') {
   pushValid(baseIso);
 
   const after = s.slice(matchStart);
-  const trail = after.match(/^(?:\s*\(\d+\)|\s*\d+\s*부)?((?:\s*[+,&]\s*(?:(?:20\d{2}[./-])?\d{1,2}[./-월]\s*)?\d{1,2}(?:일)?(?=$|[^\d]))+)/);
+  const trail = after.match(/^(?:\s*\(\d+\)|\s*\d+\s*부)?((?:\s*[+,&]\s*(?:(?:20\d{2}[./-])?\d{1,2}[.\-/월]\s*)?\d{1,2}(?:일)?(?=$|[^\d]))+)/);
   if (trail) {
-    for (const seg of trail[1].matchAll(/[+,&]\s*(?:(20\d{2})[./-])?(?:(0?[1-9]|1[0-2])[./-월]\s*)?(3[01]|[12]\d|0?[1-9])(?:일)?(?=$|[^\d])/g)) {
+    for (const seg of trail[1].matchAll(/[+,&]\s*(?:(20\d{2})[./-])?(?:(0?[1-9]|1[0-2])[.\-/월]\s*)?(3[01]|[12]\d|0?[1-9])(?:일)?(?=$|[^\d])/g)) {
       const yr = seg[1]
         ? Number(seg[1])
         : (seg[2] && pubMonth != null && Number(seg[2]) > pubMonth && baseMonth <= pubMonth ? baseYear - 1 : baseYear);
