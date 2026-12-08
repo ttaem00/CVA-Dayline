@@ -36,8 +36,8 @@
     const bTitle = stripChannelPrefix(b?.title || "");
     const cTitle = stripChannelPrefix(copy?.title || "");
     const dTitle = stripChannelPrefix(b?.displayTitle || "");
-    if (cTitle && !isPlaceholderTitle(cTitle) && cTitle !== bTitle) return cTitle;
     if (dTitle && !isPlaceholderTitle(dTitle) && dTitle !== bTitle) return dTitle;
+    if (cTitle && !isPlaceholderTitle(cTitle) && cTitle !== bTitle) return cTitle;
     if (cTitle && !isPlaceholderTitle(cTitle)) return cTitle;
     const vodTitle = stripChannelPrefix(b?.links?.vod?.title || "");
     if (vodTitle && !isPlaceholderTitle(vodTitle)) return vodTitle;
@@ -190,7 +190,7 @@
     return null;
   };
   const isServerEvent = (evId, ev) => SERVER_EVENT_IDS.has(evId) || ev?.activityType === "server";
-  const isStoryEvent = (evId, _ev) => STORY_EVENT_IDS.has(evId);
+  const isStoryEvent = (evId, ev) => STORY_EVENT_IDS.has(evId) || Boolean(ev?.isStory) || ev?.activityType === "story";
   const isCollabEvent = (evId, ev) =>
     COLLAB_EVENT_IDS.has(evId) || ev?.activityType === "collab" || Boolean(ev?.isDerivedCollab);
   const isTournamentEvent = (evId, ev) =>
@@ -236,15 +236,20 @@
     const isWeeklyHighlight = /하이라이트|핫클립/.test(e.title || "");
     const ownCats = Array.isArray(e.ownCategories) ? e.ownCategories : (Array.isArray(e.categories) ? e.categories : []);
     const ownGameCats = ownCats.filter(c => c !== "talk");
-    const topicIds = new Set(e.topicActivityIds || []);
+    const excludedEvIds = new Set(e.excludedActivityIds || []);
+    const topicIds = new Set((e.topicActivityIds || []).filter(eid => !excludedEvIds.has(eid)));
     const relEventIds = new Set();
     for (const iv of (e.verifiedIntervals || [])) {
       const b = iv.broadcastId ? model.broadcastMap.get(iv.broadcastId) : null;
-      for (const eid of (b?.eventIds || [])) relEventIds.add(eid);
+      for (const eid of (b?.eventIds || [])) {
+        if (!excludedEvIds.has(eid)) relEventIds.add(eid);
+      }
     }
     for (const rb of (e.relatedBroadcasts || [])) {
       if (rb.relationScope === "same_day_shared" && !(rb.intervals && rb.intervals.length)) continue;
-      for (const eid of (rb.eventIds || [])) relEventIds.add(eid);
+      for (const eid of (rb.eventIds || [])) {
+        if (!excludedEvIds.has(eid)) relEventIds.add(eid);
+      }
     }
     const allEvIds = new Set([...topicIds, ...relEventIds]);
     const hay = [e.title, hookText, e.topicHint].filter(Boolean).join(" ");
@@ -270,11 +275,16 @@
     if (kind === "server_tournament") return matchesServer() || matchesTournament();
     if (kind === "collab") return matchesCollab();
     if (kind === "story") {
-      if (!isWeeklyHighlight && ((ownGameCats.length > 0 && !ownGameCats.some(c => EDIT_STORY_CATS.has(c))) || EDIT_STORY_EXCL_RE?.test(hay))) {
+      if (EDIT_STORY_EXCL_RE?.test(hay)) return false;
+      if ([...topicIds].some(id => isStoryEvent(id, model.eventMap.get(id)))) return true;
+      const dynamicStoryCats = new Set([
+        ...EDIT_STORY_CATS,
+        ...(model?.events || []).filter(ev => isStoryEvent(ev.id, ev) && ev.category).map(ev => ev.category)
+      ]);
+      if (!isWeeklyHighlight && dynamicStoryCats.size > 0 && ownGameCats.length > 0 && !ownGameCats.some(c => dynamicStoryCats.has(c))) {
         return false;
       }
-      return [...topicIds].some(id => isStoryEvent(id, model.eventMap.get(id)))
-        || ownCats.some(c => EDIT_STORY_CATS.has(c))
+      return ownCats.some(c => dynamicStoryCats.has(c))
         || Boolean(EDIT_STORY_INCL_RE?.test(hay))
         || [...relEventIds].some(id => isStoryEvent(id, model.eventMap.get(id)));
     }

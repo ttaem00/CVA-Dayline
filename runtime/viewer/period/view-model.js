@@ -734,7 +734,7 @@
         const folded = foldMap[eid];
         if (folded && (!derivedIdSet.has(folded) || derivedIds.has(folded))) matchedTopics.add(folded);
       }
-      for (const exId of excludedCollabMap[e.videoId] || []) {
+      for (const exId of [...(excludedCollabMap[e.videoId] || []), ...(e.excludedActivityIds || [])]) {
         matchedTopics.delete(exId);
       }
       if (matchedTopics.size) e.topicActivityIds = [...matchedTopics];
@@ -985,7 +985,8 @@
   const taxSet = (model, key) => new Set(activePack(model).taxonomy?.[key] || []);
   const taxObj = (model, key) => activePack(model).taxonomy?.[key] || {};
   const curObj = (model, key) => activePack(model).curation?.[key] || {};
-  const isCanonicalCollabEvent = (id, model = null) => taxSet(model, "canonicalCollabIds").has(id);
+  const isCanonicalCollabEvent = (id, model = null) =>
+    taxSet(model, "canonicalCollabIds").has(id) || model?.eventMap?.get?.(id)?.activityType === "collab";
   const compileSafeRe = (pat, flags = "i") => {
     if (!pat || typeof pat !== "string") return null;
     try { return new RegExp(pat, flags); } catch { return null; }
@@ -1138,7 +1139,7 @@
       const exMap = Object.keys(curObj(model, "excludedEditCollabTopics")).length
         ? curObj(model, "excludedEditCollabTopics")
         : ((typeof window !== "undefined" ? window : globalThis)?.DaylineCategoryAliases?.EXCLUDED_EDIT_COLLAB_TOPICS || {});
-      const exList = exMap[e.videoId] || [];
+      const exList = [...(exMap[e.videoId] || []), ...(e.excludedActivityIds || [])];
       if (exList.includes(state.event)) return false;
       const hasExplicitTopic = (e.topicActivityIds || []).includes(state.event);
       const isWeeklyHighlight = /하이라이트|핫클립/.test(e.title || "");
@@ -3405,14 +3406,14 @@
     const storyRules = taxObj(model, "storyActivityRules");
     const primary = Object.entries(storyRules).find(([, r]) => r?.isPrimaryStory)?.[0] || "";
     if (primary) return event?.id === primary;
-    return storyIds.has(event?.id || "");
+    return storyIds.has(event?.id || "") || Boolean(event?.isStory) || event?.activityType === "story";
   }
   function classifyTopicGroup(ev, model = null) {
     if (!ev) return "server_tournament";
     const storyIds = taxSet(model, "timelineStoryEventIds");
     const canonCollabs = taxSet(model, "canonicalCollabIds");
     const derivedCollabs = taxSet(model, "derivedCollabIds");
-    if (storyIds.has(ev.id) || ev.activityType === "story") return "story";
+    if (storyIds.has(ev.id) || ev.activityType === "story" || ev.isStory) return "story";
     if (ev.activityType === "collab" || canonCollabs.has(ev.id) || derivedCollabs.has(ev.id)) return "collab";
     return "server_tournament";
   }

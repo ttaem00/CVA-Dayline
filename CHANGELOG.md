@@ -1,6 +1,12 @@
 # CVA-Dayline 변경 이력 (Changelog)
 
-이 저장소의 공식 배포 버전은 **v1.0.0** 입니다.
+이 저장소의 공식 배포 버전은 **v1.1.0** 입니다.
+
+## v1.1.0
+
+- **매일 12:00 4대 AI 자동화 스케줄러 템플릿(`automation-config`)**: Codex (`automation.toml` RRULE + OS 스케줄러), Claude Code (`register-task.ps1` / `launchd` / `systemd` / `crontab`), Antigravity (`sidecar.json` Scheduled Automation), Gemini CLI용 매일 12:00 자동화 설정을 원터치 생성합니다.
+- **무응답 대기 없는 증분 AI 큐레이션(`auto-curate`)**: 동기화 직후 미정리 신규 방송·유튜브 편집본만 추출해(신규 항목이 없으면 0 LLM 토큰으로 즉시 종료), 깔끔한 시청자용 제목(`displayTitle`)·역할(`roleLabel`)·요약·1부/2부/3부 챕터(`gameChapters`), 편집본 1줄 훅(`topicHint`)·카테고리(`explicitCategories`), 서버·합방·대회·스토리·같이보기 활동 그룹을 자동 반영하고 관리자 잠금(`managerLocked`) 항목은 보존합니다.
+- **동적 스토리·편집본 메타데이터 통합**: SQLite와 `channel-pack`에 저장된 편집본 1줄 훅(`topicHint`), 카테고리·활동 오버라이드, 동적 `story` 활동(`isStory`)이 별도 정적 코드 수정 없이 기간 탐색과 타임라인에 즉시 렌더링됩니다.
 
 ## v1.0.0
 

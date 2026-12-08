@@ -1,4 +1,4 @@
-# Antigravity — CVA-Dayline 1.0.0 설치 및 실행 가이드
+# Antigravity — CVA-Dayline 1.1.0 설치 및 실행 가이드
 
 ## 1. 사전 준비
 
@@ -27,6 +27,22 @@ discover-channels 실행 후 youtube_api vs keyless 선택을 먼저 물어보�
 6단계 온보딩과 로컬 127.0.0.1:18791 데몬(또는 GitHub Pages --schedule)까지 완료해줘.
 ```
 
-## 4. 브라우저 검증 권장
+## 4. 매일 12:00 Antigravity 자동화 (`sidecar.json`)
+
+Antigravity Scheduled Automation으로 **매일 12:00** 신규 방송·편집본 제목 다듬기·분류·그루핑을 자동 실행하려면 아래 명령으로 `sidecar.json`을 생성하세요.
+
+```bash
+node runtime/bin/cva-dayline.mjs automation-config \
+  --workspace ./my-channel \
+  --llm antigravity \
+  --time 12:00 \
+  --timezone Asia/Seoul \
+  --write
+```
+
+1. 생성된 `./my-channel/automation/antigravity/sidecar.json`을 `~/.gemini/config/sidecars/cva-dayline-<slug>/sidecar.json`으로 복사합니다.
+2. Antigravity **Automations Dashboard**에서 해당 자동화를 활성화합니다(권한 범위를 확인한 뒤 직접 켜 주세요).
+
+## 5. 브라우저 검증 권장
 
 로컬 서버(`node runtime/bin/cva-dayline.mjs serve --workspace ./my-channel --port 18791`)를 띄운 뒤 Antigravity 내장 브라우저로 `/`, `/period/`, `/timeline/` 화면과 콘솔 에러 0건, `#cva-dayline-attribution` 출처 표시를 한 번에 확인할 수 있습니다.

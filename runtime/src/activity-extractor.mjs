@@ -272,6 +272,12 @@ export async function syncTaxonomyAndPackFiles(workspaceDir, {
     inferredPrecatalogReplayTargets: mergeRecordShallow(curation.inferredPrecatalogReplayTargets, cPatch.inferredPrecatalogReplayTargets),
     explicitEditCollabTopics: mergeRecordShallow(curation.explicitEditCollabTopics, cPatch.explicitEditCollabTopics),
     excludedEditCollabTopics: mergeRecordShallow(curation.excludedEditCollabTopics, cPatch.excludedEditCollabTopics),
+    displayCopy: {
+      ...(curation.displayCopy || {}),
+      ...(cPatch.displayCopy || {}),
+      broadcasts: mergeRecordShallow(curation.displayCopy?.broadcasts, cPatch.displayCopy?.broadcasts),
+      edits: mergeRecordShallow(curation.displayCopy?.edits, cPatch.displayCopy?.edits),
+    },
   };
 
   const engine = await loadSharedEngine(rootDir);
