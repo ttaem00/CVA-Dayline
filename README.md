@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.1.2 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·기간 탐색·타임라인 도구" />
+  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.1.3 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·기간 탐색·타임라인 도구" />
 </p>
 
-<h1 align="center">CVA-Dayline 1.1.2</h1>
+<h1 align="center">CVA-Dayline 1.1.3</h1>
 <p align="center"><strong>치지직·유튜브 12개월 방송 이력을 달력·검색·기간 탐색·타임라인으로 엮고, 매일 12:00 4대 AI 자동화 및 무과금 데몬으로 자동 유지하는 멀티 AI 플러그인·독립 실행 도구</strong></p>
 
 <p align="center">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="plugin.json"><img alt="버전 1.1.2" src="https://img.shields.io/badge/버전-1.1.2-EF9638?style=flat-square" /></a>
+  <a href="plugin.json"><img alt="버전 1.1.3" src="https://img.shields.io/badge/버전-1.1.3-EF9638?style=flat-square" /></a>
   <a href="#requirements"><img alt="Node.js 22.13+" src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" /></a>
   <a href="#quickstart"><img alt="npm 설치 불필요" src="https://img.shields.io/badge/npm%20설치-불필요(내장%20SQLite)-2563EB?style=flat-square" /></a>
   <a href="#cli-plugins"><img alt="4대 AI CLI 지원" src="https://img.shields.io/badge/AI%20CLI-Codex%20·%20Claude%20·%20Antigravity%20·%20Gemini-8B5CF6?style=flat-square" /></a>
@@ -83,7 +83,7 @@ node -v        # v22.13.0 이상인지 확인
 python verify_release.py
 ```
 
-`"status": "PASS"`가 출력되면 배포 파일의 SHA-256 해시, 버전 일치(`1.1.2`), 보안/누출 검사까지 이상이 없는 정품 번들입니다.
+`"status": "PASS"`가 출력되면 배포 파일의 SHA-256 해시, 버전 일치(`1.1.3`), 보안/누출 검사까지 이상이 없는 정품 번들입니다.
 
 ### 2) 채널 연결 & 초기화 (예: `./my-channel`)
 
@@ -237,7 +237,7 @@ node runtime/bin/cva-dayline.mjs auto-curate --workspace ./my-channel --llm auto
 
 <a id="verification"></a>
 
-- **번들 무결성 확인**: 언제든 `python verify_release.py` 를 실행해 모든 파일의 SHA-256 일치, 버전(`1.1.2`), 출처 푸터, 비밀키 부재를 검증할 수 있습니다.
+- **번들 무결성 확인**: 언제든 `python verify_release.py` 를 실행해 모든 파일의 SHA-256 일치, 버전(`1.1.3`), 출처 푸터, 비밀키 부재를 검증할 수 있습니다.
 - **웹 루트 격리**: `.env.local`(YouTube API 키), `.tools/`(`yt-dlp`), `state/dayline.sqlite`는 모두 웹 루트(`web/`) 밖에 저장되며 `.gitignore`로 Git 커밋이 차단됩니다.
 - **루프백 전용 바인딩**: 로컬 HTTP 서버는 `127.0.0.1`에만 바인딩되고 외부 Host 헤더 요청을 차단(`403`)합니다.
 - **세부 정책 문서**: [SECURITY.md](SECURITY.md) · [PRIVACY.md](PRIVACY.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [CHANGELOG.md](CHANGELOG.md)

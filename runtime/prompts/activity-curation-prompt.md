@@ -68,8 +68,9 @@ Use this prompt after `cva-dayline setup` (or `cva-dayline sync`) to refine raw 
    }
    ```
    - When an item in `youtubeEdits` has `needsBroadcastMatch: true`:
-     - If `candidateBroadcasts` + `transcriptExcerpt` clearly identify the original stream(s) (or compilation segments across multiple broadcasts), set `matchedBroadcastKeys: [...]`, `matchConfidence: "high"`, and a concise `matchReason`.
-     - If the edit is a standalone IRL/vlog/compilation with no matching candidate broadcast, set `matchedBroadcastKeys: []`, `matchConfidence: "none"`, `matchReason: "단독 콘텐츠"` (`agentStandaloneLocked = 1` prevents future re-prompting).
+     - **Single-episode edits**: if `candidateBroadcasts` + `transcriptExcerpt` clearly identify the original stream, set `matchedBroadcastKeys: ["chzzk:..."]`, `matchConfidence: "high"`, and a concise `matchReason`.
+     - **Weekly / monthly highlight compilations (`compilationWindow` present or `주간/월간 하이라이트/핫클립 모음`)**: `candidateBroadcasts` is already narrowed to that calendar window and `transcriptExcerpt` includes `@MM:SS` multi-scene samples across the full video. Compare those `@MM:SS` scenes, games, and titles against `candidateBroadcasts`, link ALL corroborated source broadcasts (`2~12` keys) in `matchedBroadcastKeys` with `matchConfidence: "high"`, and do NOT discard compilations as `"none"` merely because multiple broadcasts appear.
+     - Only if the edit is genuinely off-stream/sponsored IRL or an isolated vlog with NO matching candidate broadcast, set `matchedBroadcastKeys: []`, `matchConfidence: "none"`, `matchReason: "단독 콘텐츠"` (`agentStandaloneLocked = true` prevents future re-prompting).
      - Omit match fields if uncertain so VTT/STT can retry later.
 3. Apply back to SQLite + `channel-pack/` (automatically validates regexes and updates `web/channel-pack/`). For incremental batches use `--keep-auto` so prior `auto` / `llm_blind` entries are preserved:
    ```bash

@@ -1,6 +1,11 @@
 # CVA-Dayline 변경 이력 (Changelog)
 
-이 저장소의 공식 배포 버전은 **v1.1.2** 입니다.
+이 저장소의 공식 배포 버전은 **v1.1.3** 입니다.
+
+## v1.1.3
+
+- **주간·월간 하이라이트 모음집 다중 장면 VTT 샘플링 & 재매칭 동기화**: `curate-export`가 달력 구간(`compilationWindow`)이 확인된 모음집 편집본(`주간/월간 하이라이트`)에 대해 VTT 자막을 16개 구간 `@MM:SS` 다중 장면(최대 2,400자)으로 추출하고, 이미 `topicHint`/`curationSource: "llm"`이 먼저 저장되었더라도 아직 `unmatched` 상태인 모음집을 `needsBroadcastMatch` 대상에 다시 포함시켜 해당 주차/월간의 여러 원방송을 일괄 연결하며 기존 오잠금(`agentStandaloneLocked`)을 자동 해제합니다.
+- **오프스트림·단독 다시보기 제목 날짜 정규식 & 큐레이션 메타 조인 수정**: `period-api.mjs`와 `chzzk-sync.mjs`의 날짜 정규식 문자 클래스(`[./-월]`)에서 이스케이프되지 않은 `-`가 숫자 범위를 삼키던 버그를 `[.\-/월]`로 수정하고(`2026.09.12` 오인식 방지), `record:youtube_replay:<id>` 단독 다시보기 노드에도 `dayline_curations`의 `displayTitle`·`role`·`whatHappened`·`whyWatch`·`gameChapters`·`scoreSnapshot`을 온전하게 결합합니다.
 
 ## v1.1.2
 
