@@ -1,8 +1,8 @@
 /* Unified data-source adapter shared across CHZZ Live (d1-api), CVA-Dayline loopback (local-api), and Static Export (static-json). */
 (function (root, factory) {
   const api = factory();
+  root.DaylineDataSource = api;
   if (typeof module === "object" && module.exports) module.exports = api;
-  else root.DaylineDataSource = api;
 })(typeof window !== "undefined" ? window : globalThis, function () {
   "use strict";
 

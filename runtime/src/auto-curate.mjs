@@ -1,12 +1,14 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
 import { exportStaticSite } from './export-static.mjs';
-import { resolveWorkspacePaths } from './store.mjs';
+import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
+import { computeAndSaveQuantitativeCurations } from './vodmatch-lite.mjs';
+import { runVodMatchVtt } from './vodmatch-vtt.mjs';
 
 export const AUTO_CURATE_PROVIDERS = ['auto', 'codex', 'claude', 'gemini'];
 
@@ -50,12 +52,13 @@ export function buildAutoCurationPrompt(corpus) {
     '3. Group multi-day arcs under `activities` (`server` | `tournament` | `collab` | `story` | `watchparty` | `event`); reuse existing `currentActivities` IDs when continuing an active arc.',
     '4. For `broadcastCurations`, rewrite noisy raw titles into concise `displayTitle`, assign crisp `roleLabel` (e.g. 서버 3일차, 합방, 대회 본선, 스토리, 토크, 일반 방송), factual 1-sentence `whatHappened` and `whyWatch`, and multi-part `gameChapters` when supported by `changes` or `lokiSummary`.',
     '5. For `editCurations`, write a concise 1-sentence viewer hook (`topicHint`), canonical `explicitCategories`, and matching `explicitActivityIds` when clear.',
+    '6. For `youtubeEdits` with `needsBroadcastMatch: true`, compare title, publishedOn, `transcriptExcerpt`, and `candidateBroadcasts` (where broadcast `date <= publishedOn`): ONLY set `matchConfidence: "high"` with `matchedBroadcastKeys` and `matchReason` when evidence clearly proves the source broadcast; set `matchConfidence: "none"` and `matchedBroadcastKeys: []` for ad/off-stream/deleted-VOD edits so they remain standalone.',
     '',
     'Schema:',
     '{',
     '  "activities": [{"id":"slug","title":"...","type":"server|tournament|collab|story|watchparty|event","summary":"...","aliases":["..."],"members":[{"broadcastKey":"...","date":"YYYY-MM-DD","role":"actual_participation|practice|spectating|prep|recap|mention"}]}],',
     '  "broadcastCurations": [{"broadcastKey":"...","displayTitle":"...","roleLabel":"...","whatHappened":"...","whyWatch":"...","gameChapters":[{"category":"...","title":"...","startSeconds":0,"endSeconds":3600}]}],',
-    '  "editCurations": [{"videoId":"11chars","topicHint":"...","explicitCategories":["..."],"explicitActivityIds":["..."]}],',
+    '  "editCurations": [{"videoId":"11chars","topicHint":"...","explicitCategories":["..."],"explicitActivityIds":["..."],"matchConfidence":"high|none","matchedBroadcastKeys":["..."],"matchReason":"..."}],',
     '  "channelPackPatch": {}',
     '}',
     '',
@@ -180,17 +183,22 @@ async function invokeHeadlessLlm(resolved, prompt, workspaceDir, { timeoutMs = 2
 export async function runAutoCurate(workspaceDir, {
   llm = 'auto',
   skipSync = false,
+  skipVodmatch = false,
+  runVodmatch = false,
   full = false,
   lokiReportsDir = '',
   vodmatchMode = '',
+  youtubeApiKeyFile = '',
   maxBroadcasts = 25,
   maxEdits = 30,
+  maxBatches = 30,
   exportOut = '',
   basePath = '',
   timeoutMs = 240_000,
   rootDir = undefined,
   nowMs = Date.now(),
   llmRunner = null,
+  vodmatchFn = null,
 } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
   let syncResult = null;
@@ -198,13 +206,166 @@ export async function runAutoCurate(workspaceDir, {
     syncResult = await runSyncOnce(paths.root, {
       ...(lokiReportsDir ? { lokiReportsDir } : {}),
       ...(vodmatchMode ? { vodmatchMode } : {}),
+      ...(youtubeApiKeyFile ? { youtubeApiKeyFile } : {}),
       rootDir,
       nowMs,
     });
   }
 
+  let vodmatchResult = null;
+  if (!skipVodmatch && (!skipSync || runVodmatch || typeof vodmatchFn === 'function')) {
+    const vmRunner = typeof vodmatchFn === 'function' ? vodmatchFn : runVodMatchVtt;
+    try {
+      vodmatchResult = await vmRunner(paths.root, {
+        incremental: true,
+        softFail: true,
+        maxEdits: full ? 60 : 15,
+        maxReplays: full ? 60 : 15,
+        rootDir,
+        nowMs,
+      });
+    } catch {
+      vodmatchResult = { ok: false, softFailed: true };
+    }
+  }
+
+  if (full) {
+    const checkpointPath = join(paths.stateDir, 'auto-curate-checkpoint.json');
+    let checkpoint = { packOverviewDone: false, completedBroadcastKeys: [], completedEditIds: [], batchesCompleted: 0 };
+    if (existsSync(checkpointPath)) {
+      try {
+        const parsed = JSON.parse(await readFile(checkpointPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          checkpoint = {
+            packOverviewDone: Boolean(parsed.packOverviewDone),
+            completedBroadcastKeys: Array.isArray(parsed.completedBroadcastKeys) ? parsed.completedBroadcastKeys : [],
+            completedEditIds: Array.isArray(parsed.completedEditIds) ? parsed.completedEditIds : [],
+            batchesCompleted: Number(parsed.batchesCompleted || 0),
+          };
+        }
+      } catch { /* start fresh checkpoint */ }
+    }
+    const writeCheckpoint = async () => {
+      await mkdir(paths.stateDir, { recursive: true });
+      await writeFile(checkpointPath, JSON.stringify({ ...checkpoint, updatedAt: new Date(nowMs).toISOString() }, null, 2) + '\n', 'utf8');
+    };
+
+    const seenBroadcastKeys = new Set(checkpoint.completedBroadcastKeys);
+    const seenEditIds = new Set(checkpoint.completedEditIds);
+    let resolved = null;
+    const ensureLlm = async () => {
+      if (!resolved) {
+        resolved = typeof llmRunner === 'function' ? { provider: String(llm || 'custom'), cmd: '' } : await resolveInstalledLlm(llm);
+      }
+      return resolved;
+    };
+    const invokePass = async (corpus) => {
+      const r = await ensureLlm();
+      const prompt = buildAutoCurationPrompt(corpus);
+      const rawResponse = typeof llmRunner === 'function'
+        ? await llmRunner({ prompt, corpus, provider: r.provider, workspace: paths.root })
+        : await invokeHeadlessLlm(r, prompt, paths.root, { timeoutMs });
+      return extractJsonFromLlmText(rawResponse);
+    };
+
+    let llmCalls = 0;
+    const batchApplies = [];
+    if (!checkpoint.packOverviewDone) {
+      const overviewRes = await exportCurationCorpus(paths.root, {
+        packOverviewOnly: true,
+        maxBroadcasts: Math.max(maxBroadcasts, 40),
+        maxEdits: 0,
+        rootDir,
+        nowMs,
+      });
+      if (overviewRes.hasWork) {
+        const overviewPlan = await invokePass(overviewRes.corpus);
+        llmCalls += 1;
+        batchApplies.push(await applyCuratedActivities(paths.root, {
+          payload: Array.isArray(overviewPlan?.activities) ? overviewPlan : { activities: [], ...overviewPlan },
+          replaceAuto: true,
+          rootDir,
+          nowMs,
+        }));
+      }
+      checkpoint.packOverviewDone = true;
+      await writeCheckpoint();
+    }
+
+    const batchLimit = Math.max(1, Number(maxBatches || 30));
+    for (let passIdx = 0; passIdx < batchLimit; passIdx += 1) {
+      const batchRes = await exportCurationCorpus(paths.root, {
+        incrementalOnly: true,
+        maxBroadcasts,
+        maxEdits,
+        excludeBroadcastKeys: seenBroadcastKeys,
+        excludeEditIds: seenEditIds,
+        rootDir,
+        nowMs,
+      });
+      if (!batchRes.hasWork) break;
+      const batchPlan = await invokePass(batchRes.corpus);
+      llmCalls += 1;
+      batchApplies.push(await applyCuratedActivities(paths.root, {
+        payload: Array.isArray(batchPlan?.activities) ? batchPlan : { activities: [], ...batchPlan },
+        replaceAuto: false,
+        rootDir,
+        nowMs,
+      }));
+      for (const b of batchRes.corpus.broadcasts || []) seenBroadcastKeys.add(b.broadcastKey);
+      for (const e of batchRes.corpus.youtubeEdits || []) seenEditIds.add(e.videoId);
+      checkpoint.completedBroadcastKeys = [...seenBroadcastKeys];
+      checkpoint.completedEditIds = [...seenEditIds];
+      checkpoint.batchesCompleted += 1;
+      await writeCheckpoint();
+    }
+
+    let quantRes = null;
+    if (llmCalls > 0) {
+      const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
+      const store = await openDaylineStore(paths.root, { rootDir });
+      try {
+        quantRes = await computeAndSaveQuantitativeCurations(store, {
+          channelId: wsCfg?.streamer?.channelId || 'streamer',
+          nowMs,
+          workspaceDir: paths.root,
+          rootDir,
+        });
+      } finally {
+        store.close();
+      }
+    }
+
+    let exportSiteRes = null;
+    if (exportOut) {
+      await mkdir(resolve(exportOut), { recursive: true });
+      exportSiteRes = await exportStaticSite({
+        workspace: paths.root,
+        outDir: resolve(exportOut),
+        basePath: String(basePath || ''),
+        rootDir,
+      });
+    }
+
+    return {
+      ok: true,
+      skipped: llmCalls === 0,
+      ...(llmCalls === 0 ? { reason: 'no_uncurated_items' } : {}),
+      full: true,
+      provider: resolved?.provider || String(llm || 'auto'),
+      llmCalls,
+      batchesCompleted: checkpoint.batchesCompleted,
+      workspace: paths.root,
+      sync: syncResult,
+      ...(vodmatchResult ? { vodmatchVtt: vodmatchResult } : {}),
+      appliedBatches: batchApplies,
+      ...(quantRes ? { quantitativeCuration: quantRes } : {}),
+      ...(exportSiteRes ? { exported: exportSiteRes } : {}),
+    };
+  }
+
   const exportRes = await exportCurationCorpus(paths.root, {
-    incrementalOnly: !full,
+    incrementalOnly: true,
     maxBroadcasts,
     maxEdits,
     rootDir,
@@ -219,6 +380,7 @@ export async function runAutoCurate(workspaceDir, {
       llmCalls: 0,
       workspace: paths.root,
       sync: syncResult,
+      ...(vodmatchResult ? { vodmatchVtt: vodmatchResult } : {}),
       corpusCounts: exportRes.counts,
     };
   }
@@ -232,8 +394,8 @@ export async function runAutoCurate(workspaceDir, {
 
   const plan = extractJsonFromLlmText(rawResponse);
   const applyRes = await applyCuratedActivities(paths.root, {
-    payload: plan,
-    replaceAuto: Boolean(full),
+    payload: Array.isArray(plan?.activities) ? plan : { activities: [], ...plan },
+    replaceAuto: false,
     rootDir,
     nowMs,
   });
@@ -256,6 +418,7 @@ export async function runAutoCurate(workspaceDir, {
     llmCalls: 1,
     workspace: paths.root,
     sync: syncResult,
+    ...(vodmatchResult ? { vodmatchVtt: vodmatchResult } : {}),
     corpusCounts: exportRes.counts,
     applied: applyRes,
     ...(exportSiteRes ? { exported: exportSiteRes } : {}),

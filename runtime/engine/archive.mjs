@@ -293,6 +293,10 @@ export function normalizeArchiveBatch(input, now = Date.now()) {
       if (typeof raw.managerLocked !== 'boolean') invalid('MANAGER_LOCKED');
       video.managerLocked = raw.managerLocked;
     }
+    if (raw.agentStandaloneLocked !== undefined) {
+      if (typeof raw.agentStandaloneLocked !== 'boolean') invalid('STANDALONE_LOCKED');
+      video.agentStandaloneLocked = raw.agentStandaloneLocked;
+    }
     video.relations = checkedRelations;
     video.observedAt = observedAt;
     if (approxOnly) video.isApproximate = true;
@@ -579,7 +583,7 @@ async function lookupVerifiedIntervalIds(db, videos) {
   for (const field of ['thumbnailUrl', 'durationSeconds', 'publishedAt', 'publishedOn', 'broadcastStartAt']) {
     if (after[field] === null && after.withdrawn !== true) after[field] = before[field];
   }
-  const editCurationFields = ['topicHint', 'explicitCategories', 'excludedCategories', 'explicitActivityIds', 'excludedActivityIds', 'curationSource', 'managerLocked'];
+  const editCurationFields = ['topicHint', 'explicitCategories', 'excludedCategories', 'explicitActivityIds', 'excludedActivityIds', 'curationSource', 'managerLocked', 'agentStandaloneLocked'];
   const keepLockedEdit = before?.managerLocked === true && after.curationSource !== 'manager' && after.withdrawn !== true;
   if (keepLockedEdit) {
     for (const field of editCurationFields) {

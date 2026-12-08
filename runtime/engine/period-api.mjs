@@ -484,19 +484,37 @@ function sanitizeGameChapters(rawChapters, defaultVodId, publicSources) {
 function sanitizeMetrics(rawSnapshot, publicSources, broadcastId) {
   const out = {};
   const rawMetrics = rawSnapshot?.metrics && typeof rawSnapshot.metrics === 'object' ? rawSnapshot.metrics : {};
+  const defaultViewerSourceMeta = {
+    'chhez-pool': { title: 'chhez.org', url: 'https://chzzk.naver.com' },
+    'cva-live-session': { title: 'CVA CHZZK Live Monitor', url: 'https://chzzk.naver.com' },
+    'chzzk:live-detail': { title: 'CHZZK Live Detail', url: 'https://chzzk.naver.com' },
+    'chzzk-live-stats': { title: 'CHZZK Live', url: 'https://chzzk.naver.com' },
+    imported_live_stats: { title: 'CHZZK Live Stats', url: 'https://chzzk.naver.com' },
+  };
   for (const [rawKey, m] of Object.entries(rawMetrics)) {
     if (!m || typeof m !== 'object' || !Number.isFinite(m.value) || m.value < 0) continue;
     const key = rawKey === 'chzzkVodViews' && !rawMetrics.vodViews ? 'vodViews' : rawKey;
     const sourceId = m.sourceId || m.sourceIds?.[0];
-    if (sourceId && !publicSources.has(sourceId) && isPublicOriginUrl(m.sourceUrl)) {
-      publicSources.set(sourceId, { id: sourceId, title: m.provider || key, url: m.sourceUrl });
+    if (sourceId && !publicSources.has(sourceId)) {
+      if (isPublicOriginUrl(m.sourceUrl)) {
+        publicSources.set(sourceId, { id: sourceId, title: m.provider || key, url: m.sourceUrl });
+      } else if (Object.hasOwn(defaultViewerSourceMeta, sourceId)) {
+        publicSources.set(sourceId, { id: sourceId, ...defaultViewerSourceMeta[sourceId] });
+      }
     }
+    // Keep candidate-contract:peakViewers cohort comparisonSignature uniform across
+    // CHZZK recorded-session viewer sources while preserving per-broadcast sourceId provenance.
+    const isUnifiedPeakContract = key === 'peakViewers'
+      && m.platform === 'CHZZK'
+      && m.comparisonGroup === 'candidate-contract:peakViewers'
+      && m.unit === 'viewers'
+      && m.coverage?.scope === 'provider_recorded_session';
     const clean = {
       value: m.value,
       ...(m.zeroConfirmed === true ? { zeroConfirmed: true } : {}),
       ...(m.observedAt ? { observedAt: m.observedAt } : {}),
       ...(m.platform ? { platform: m.platform } : {}),
-      ...(m.provider ? { provider: m.provider } : {}),
+      ...(isUnifiedPeakContract ? { provider: 'CHZZK Live' } : (m.provider ? { provider: m.provider } : {})),
       ...(m.metricType ? { metricType: m.metricType } : {}),
       ...(m.unit ? { unit: m.unit } : {}),
       ...(m.comparisonGroup ? { comparisonGroup: m.comparisonGroup } : {}),
@@ -1944,6 +1962,14 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     const scenes = [...baseScenes, ...sanitizeScenes(vodmatchSceneRaws, defaultVodId, publicSources, fallbackThumb, { withdrawnKeys, withdrawnUrls, publicSummaryVodNos })];
     const gameChapters = sanitizeGameChapters(curation?.gameChapters, defaultVodId, publicSources);
     const metrics = sanitizeMetrics(curation?.scoreSnapshot, publicSources, id);
+    if (record?.metrics && typeof record.metrics === 'object') {
+      const recMetrics = sanitizeMetrics({ metrics: record.metrics }, publicSources, id);
+      for (const mk of ['peakViewers', 'averageViewers']) {
+        if (!metrics[mk] && recMetrics[mk]) {
+          metrics[mk] = recMetrics[mk];
+        }
+      }
+    }
     if (defaultVodId && ownsDefaultVod) {
       const chzzkObs = latestObsByVideo.get(`chzzk:${defaultVodId}`);
       if (chzzkObs && chzzkObs.view_count != null && Number.isFinite(Number(chzzkObs.view_count))) {
@@ -2658,6 +2684,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       ...(Array.isArray(v._excludedActivityIds) && v._excludedActivityIds.length ? { excludedActivityIds: [...v._excludedActivityIds] } : {}),
       ...(v.curationSource ? { curationSource: v.curationSource } : {}),
       ...(v.managerLocked ? { managerLocked: true } : {}),
+      ...(v.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
       url: v.url,
       thumbnailUrl: v.thumbnailUrl,
       durationSeconds: v.durationSeconds,
@@ -2705,6 +2732,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       if (ec.excludedActivityIds?.length) ed.excludedActivityIds = [...ec.excludedActivityIds];
       if (ec.curationSource) ed.curationSource = ec.curationSource;
       if (ec.managerLocked) ed.managerLocked = true;
+      if (ec.agentStandaloneLocked) ed.agentStandaloneLocked = true;
     }
   }
 
@@ -2825,6 +2853,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       ...(Array.isArray(v._excludedActivityIds) && v._excludedActivityIds.length ? { excludedActivityIds: [...v._excludedActivityIds] } : {}),
       ...(v.curationSource ? { curationSource: v.curationSource } : {}),
       ...(v.managerLocked ? { managerLocked: true } : {}),
+      ...(v.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
       url: v.url,
       thumbnailUrl: v.thumbnailUrl,
       durationSeconds: v.durationSeconds,

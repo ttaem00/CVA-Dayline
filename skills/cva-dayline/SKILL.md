@@ -1,9 +1,9 @@
 ---
 name: cva-dayline
-description: One-touch streamer setup for CVA-Dayline 1.1.0 broadcast calendar, archive search, adaptive period explorer, interactive timeline (`127.0.0.1:18791`), 0-LLM sleep-resilient sync daemon, daily 12:00 4-LLM incremental auto-curation, adaptive VODMatch, CVA-Loki report bridge, and scheduled GitHub/Cloudflare Pages export (`Source-Available 1.1`).
+description: One-touch streamer setup for CVA-Dayline 1.1.1 broadcast calendar, archive search, adaptive period explorer, interactive timeline (`127.0.0.1:18791`), 0-LLM sleep-resilient sync daemon, daily 12:00 4-LLM incremental auto-curation, adaptive VODMatch, CVA-Loki report bridge, and scheduled GitHub/Cloudflare Pages export (`Source-Available 1.1`).
 ---
 
-# CVA-Dayline 1.1.0 Streamer Onboarding & Operation
+# CVA-Dayline 1.1.1 Streamer Onboarding & Operation
 
 Follow this exact **6-step workflow** (works identically across Codex, Claude Code, Antigravity, and Gemini CLI; non-interactive tests/automation may pass explicit flags):
 
@@ -46,4 +46,5 @@ Follow this exact **6-step workflow** (works identically across Codex, Claude Co
 
 - **Local PC Daemon (0-LLM):** Run `node runtime/bin/cva-dayline.mjs daemon --workspace "<ws>" --port 18791` (automatically chains `sync` -> incremental `vodmatch-vtt --incremental` when replay channel is configured -> deterministic scoring updates with 0 LLM tokens). Generate OS startup helpers with `node runtime/bin/cva-dayline.mjs service-config --workspace "<ws>" --platform windows|macos|linux --write`.
 - **Daily 12:00 Incremental LLM Auto-Curation (4 Supported LLMs):** Run `node runtime/bin/cva-dayline.mjs automation-config --workspace "<ws>" --llm all --time 12:00 --timezone Asia/Seoul --write` to generate daily 12:00 scheduled automation files under `<ws>/automation/` for **Codex** (`automation.toml` + OS scheduler), **Claude Code** (OS task calling `auto-curate --llm claude`), **Antigravity** (`sidecar.json` `"builtin": "schedule"` `0 12 * * *`), and **Gemini CLI** (OS task calling `auto-curate --llm gemini`). The runner `auto-curate` skips with 0 LLM tokens whenever `curate-export --incremental` finds no uncurated items.
-- **Serverless GitHub Pages (PC-Off):** Run `node runtime/bin/cva-dayline.mjs publish-pages --workspace "<ws>" --target github --schedule --workflow-out ./.github/workflows/dayline-auto-pages.yml --out "<ws>/dist-pages" --base-path /<repo>` to generate `.github/workflows/dayline-auto-pages.yml` (`schedule` cron + `YOUTUBE_API_KEY` GitHub Secret + `actions/cache` SQLite & `.tools` persistence, zero secrets or `.sqlite` in `dist-pages`).
+- **Serverless GitHub Pages (PC-Off):** Run `node runtime/bin/cva-dayline.mjs publish-pages --workspace "<ws>" --target github --schedule --out "<ws>/dist-pages" --base-path /<repo>` to generate `.github/workflows/dayline-auto-pages.yml` at repo root (`seed-hydrate --if-empty` + `public-seed.json.gz`, optional `YOUTUBE_API_KEY` secret with non-stop `rss_public` fallback, `vodmatch-vtt --soft-fail`, `actions/cache` SQLite & `.tools` persistence, zero secrets or `.sqlite` in `dist-pages`).
+- **Hybrid Key File & One-Touch Full Auto-Curate:** Pass `--youtube-api-key-file <path>` on `init`/`setup`/`sync`/`daemon`/`auto-curate`; use `auto-curate --full` to curate all historical broadcasts & edits across checkpointed batches (`25`+`30`).

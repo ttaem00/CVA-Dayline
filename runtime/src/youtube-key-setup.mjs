@@ -1,7 +1,7 @@
 import { execFile as nodeExecFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { chmod, lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { openDaylineStore, readEnvLocalFile, resolveWorkspacePaths } from './store.mjs';
 
@@ -41,6 +41,32 @@ export function redactSecrets(text = '', extraSecrets = []) {
     }
   }
   return out;
+}
+
+export async function readYoutubeApiKeyFile(filePath = '') {
+  const rawPath = String(filePath || '').trim();
+  if (!rawPath) return '';
+  const absPath = resolve(rawPath);
+  let handle = null;
+  try {
+    const before = await lstat(absPath);
+    if (!before.isFile() || before.isSymbolicLink() || before.size < 16 || before.size > 256 || await realpath(absPath) !== absPath) {
+      return '';
+    }
+    handle = await open(absPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) {
+      return '';
+    }
+    const buf = Buffer.alloc(257);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    if (bytesRead !== before.size || bytesRead > 256) return '';
+    return buf.subarray(0, bytesRead).toString('utf8').replace(/^\uFEFF/, '').trim();
+  } catch {
+    return '';
+  } finally {
+    if (handle) await handle.close();
+  }
 }
 
 export async function ensureWorkspaceGitignore(workspaceDir) {

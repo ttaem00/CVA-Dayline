@@ -1,6 +1,13 @@
 # CVA-Dayline 변경 이력 (Changelog)
 
-이 저장소의 공식 배포 버전은 **v1.1.0** 입니다.
+이 저장소의 공식 배포 버전은 **v1.1.1** 입니다.
+
+## v1.1.1
+
+- **하이브리드 API 키/키리스 무중단 수집 & `--youtube-api-key-file`**: `init`/`setup`/`sync`/`daemon`/`auto-curate`에서 `--youtube-api-key-file`을 공식 지원하며, CI/로컬에서 `YOUTUBE_API_KEY`가 없거나 쿼터 초과·HTTP 403 오류가 발생해도 전체 동기화를 중단하지 않고 `rss_public` 폴백으로 CHZZK·Atom RSS·시청자·VODMatch 파이프라인을 무중단 유지합니다.
+- **GitHub Pages 이력 유실 방지(`seed-hydrate` · 축소 가드 · 루트 워크플로우)**: `publish-pages --schedule`이 `dist-pages/`가 아닌 Git 저장소 루트 `.github/workflows/dayline-auto-pages.yml`에 워크플로우를 생성하고, 무비밀키 `seed/public-seed.json.gz`를 함께 저장해 CI 캐시 만료·누락 시에도 1년치 이력을 자동 복원하며 50% 이상 급감 덮어쓰기를 차단합니다(`PUBLISH_REGRESSION_GUARD_BLOCKED`).
+- **CI Runner 6시간 VTT 서킷 브레이커(`--soft-fail`)**: `vodmatch-vtt --soft-fail`이 봇 차단/429 응답 연속 2회 시 `.vtt-attempts.json`에 6시간 쿨다운을 기록하고 전체 배포 실패 없이 안전하게 건너뜁니다.
+- **원터치 일괄 큐레이션(`auto-curate --full`) · 잔여 편집본 자동 연결 · 동접 통계 추적**: `--full` 모드에서 Pass 1(채널 팩 규칙) + Pass 2..N 체크포인트 배치(`25`+`30`)를 끝까지 순회하며, 일일 12:00 `auto-curate`가 증분 `vodmatch-vtt` 뒤 남은 `unmatched` 편집본을 한 번의 LLM 호출로 연결·단독 확정(`agentStandaloneLocked`)하고, `daemon`의 3~5분 `OPEN` 생방 동접 샘플링 및 `llm_blind`/`manager` 행의 `score_snapshot_json` 최신화를 지원합니다.
 
 ## v1.1.0
 

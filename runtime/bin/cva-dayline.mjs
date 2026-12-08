@@ -7,7 +7,7 @@ import { exportStaticSite } from '../src/export-static.mjs';
 import { discoverStreamerChannels, initWorkspace } from '../src/init.mjs';
 import { importLiveStats } from '../src/live-stats-import.mjs';
 import { syncExternalLiveStats } from '../src/live-stats-sync.mjs';
-import { publishPages } from '../src/publish-pages.mjs';
+import { publishPages, seedHydrateWorkspace } from '../src/publish-pages.mjs';
 import { applyScoringProfile, exportScoringDiagnostics } from '../src/score-profile.mjs';
 import { startDaylineServer } from '../src/server.mjs';
 import { generateServiceConfig } from '../src/service-templates.mjs';
@@ -48,27 +48,28 @@ function usage() {
   cva-dayline discover-channels --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>]
   cva-dayline setup-youtube-key --workspace <dir> [--project <gcp-project>] [--display-name <label>] [--skip-verify]
   cva-dayline set-api-key --workspace <dir> [--open-browser] [--skip-verify]
-  cva-dayline setup --workspace <dir> --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--no-serve] [--out <dist-dir>] [--base-path /repo]
-  cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--ytdlp-slow-enrich]
-  cva-dayline sync --workspace <dir> [--loki-dir <dir>] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--full-backfill] [--skip-live-stats]
+  cva-dayline setup --workspace <dir> --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--youtube-api-key-file <path>] [--no-serve] [--out <dist-dir>] [--base-path /repo]
+  cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--youtube-api-key-file <path>] [--ytdlp-slow-enrich]
+  cva-dayline sync --workspace <dir> [--loki-dir <dir>] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--youtube-api-key-file <path>] [--full-backfill] [--skip-live-stats]
   cva-dayline sync-live-stats --workspace <dir>
+  cva-dayline seed-hydrate --workspace <dir> [--seed <public-seed.json.gz>] [--if-empty]
   cva-dayline serve --workspace <dir> [--port 18791]
-  cva-dayline daemon --workspace <dir> [--interval-ms 3600000] [--port 18791]
+  cva-dayline daemon --workspace <dir> [--interval-ms 3600000] [--live-poll-ms 240000] [--port 18791] [--youtube-api-key-file <path>]
   cva-dayline service-config --workspace <dir> [--platform windows|macos|linux] [--interval-ms 3600000] [--port 18791] [--write] [--out <dir>]
   cva-dayline automation-config --workspace <dir> [--llm all|codex|claude|antigravity|gemini] [--time 12:00] [--timezone Asia/Seoul] [--platform windows|macos|linux] [--export-out <dir>] [--write] [--out <dir>]
-  cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--full] [--max-broadcasts 25] [--max-edits 30] [--export-out <dir>] [--base-path /repo]
-  cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo]
+  cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--skip-vodmatch] [--full] [--max-broadcasts 25] [--max-edits 30] [--youtube-api-key-file <path>] [--export-out <dir>] [--base-path /repo]
+  cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink]
   cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
   cva-dayline curate-export --workspace <dir> [--incremental] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
   cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
   cva-dayline score-export --workspace <dir> [--months 12] [--out <diagnostics.json>]
   cva-dayline score-apply --workspace <dir> --input <scoring-profile.json> [--no-recompute]
-  cva-dayline vodmatch-vtt --workspace <dir> [--months 12] [--max-edits 80] [--max-replays 120] [--incremental]
+  cva-dayline vodmatch-vtt --workspace <dir> [--months 12] [--max-edits 80] [--max-replays 120] [--incremental] [--soft-fail]
   cva-dayline vodmatch-export --workspace <dir> [--months 12] [--fetch-subtitles] [--out <candidates.json>]
   cva-dayline vodmatch-apply --workspace <dir> --input <matches.json>
   cva-dayline vodmatch-stt-plan --workspace <dir> [--months 3] [--max-broadcasts 0]
   cva-dayline vodmatch-stt --workspace <dir> --confirm-heavy-stt [--months 3] [--max-broadcasts 10]
-  cva-dayline publish-pages --workspace <dir> --target github|cloudflare [--out <dir>] [--base-path /repo] [--schedule] [--cron "0 */6 * * *"] [--workflow-out <path>] [--workspace-rel <dir>] [--project-name <cf-name>] [--deploy]`);
+  cva-dayline publish-pages --workspace <dir> --target github|cloudflare [--out <dir>] [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink] [--schedule] [--cron "0 */6 * * *"] [--workflow-out <path>] [--workspace-rel <dir>] [--project-name <cf-name>] [--deploy]`);
 }
 
 async function main() {
@@ -127,6 +128,7 @@ async function main() {
       provider: flags.provider || 'auto',
       vodmatchMode: flags['vodmatch-mode'] || 'auto',
       youtubeApiKey: flags['api-key'],
+      youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
       ytdlpSlowEnrich: Boolean(flags['ytdlp-slow-enrich']),
       lokiReportsDir: flags['loki-dir'] || '',
       serve: !flags['no-serve'],
@@ -161,6 +163,7 @@ async function main() {
       provider: flags.provider || 'auto',
       vodmatchMode: flags['vodmatch-mode'] || 'auto',
       youtubeApiKey: flags['api-key'],
+      youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
       ytdlpSlowEnrich: Boolean(flags['ytdlp-slow-enrich']),
       lokiReportsDir: flags['loki-dir'] || '',
     });
@@ -172,6 +175,7 @@ async function main() {
     const res = await runSyncOnce(workspace, {
       lokiReportsDir: flags['loki-dir'],
       vodmatchMode: flags['vodmatch-mode'],
+      youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
       fullBackfill: Boolean(flags['full-backfill']),
       skipLiveStatsSync: Boolean(flags['skip-live-stats']),
     });
@@ -181,6 +185,15 @@ async function main() {
 
   if (command === 'sync-live-stats') {
     const res = await syncExternalLiveStats({ workspaceDir: workspace });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'seed-hydrate') {
+    const res = await seedHydrateWorkspace(workspace, {
+      seedPath: String(flags.seed || flags.input || ''),
+      ifEmpty: Boolean(flags['if-empty']),
+    });
     console.log(JSON.stringify(res, null, 2));
     return;
   }
@@ -199,9 +212,15 @@ async function main() {
 
   if (command === 'daemon') {
     const intervalMs = Number(flags['interval-ms'] || 3_600_000);
+    const livePollIntervalMs = flags['live-poll-ms'] ? Number(flags['live-poll-ms']) : 240_000;
     const port = flags.port !== undefined ? Number(flags.port) : 18791;
     const srv = port > 0 ? await startDaylineServer({ workspace, port }) : null;
-    const daemon = createSyncDaemon({ workspace, intervalMs });
+    const daemon = createSyncDaemon({
+      workspace,
+      intervalMs,
+      livePollIntervalMs,
+      youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
+    });
     const stop = daemon.start({ runImmediately: true });
     console.log(JSON.stringify({ ok: true, intervalMs, origin: srv?.origin || null }));
     const shutdown = () => {
@@ -233,6 +252,8 @@ async function main() {
       workspace,
       outDir,
       basePath: String(flags['base-path'] || ''),
+      baselineManifest: String(flags['baseline-manifest'] || ''),
+      allowShrink: Boolean(flags['allow-shrink']),
     });
     console.log(JSON.stringify(res, null, 2));
     return;
@@ -277,9 +298,11 @@ async function main() {
     const res = await runAutoCurate(workspace, {
       llm: String(flags.llm || 'auto'),
       skipSync: Boolean(flags['skip-sync']),
+      skipVodmatch: Boolean(flags['skip-vodmatch']),
       full: Boolean(flags.full),
       lokiReportsDir: flags['loki-dir'] || '',
       vodmatchMode: flags['vodmatch-mode'] || '',
+      youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
       ...(flags['max-broadcasts'] !== undefined ? { maxBroadcasts: Number(flags['max-broadcasts']) } : {}),
       ...(flags['max-edits'] !== undefined ? { maxEdits: Number(flags['max-edits']) } : {}),
       exportOut: flags['export-out'] || flags.out || '',
@@ -327,6 +350,7 @@ async function main() {
       maxEdits: flags['max-edits'] !== undefined ? Number(flags['max-edits']) : Infinity,
       maxReplays: flags['max-replays'] !== undefined ? Number(flags['max-replays']) : Infinity,
       incremental: Boolean(flags.incremental),
+      softFail: Boolean(flags['soft-fail']),
     });
     console.log(JSON.stringify(res, null, 2));
     return;
@@ -376,6 +400,8 @@ async function main() {
       target: flags.target || 'github',
       outDir: flags.out || flags.outDir,
       basePath: flags['base-path'],
+      baselineManifest: String(flags['baseline-manifest'] || ''),
+      allowShrink: Boolean(flags['allow-shrink']),
       schedule: Boolean(flags.schedule),
       cron: flags.cron,
       workflowOut: flags['workflow-out'],

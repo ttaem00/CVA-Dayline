@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { loadSharedEngine } from './deps.mjs';
 import { setOrInsertMetaTag } from './init.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
@@ -211,12 +212,36 @@ async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
   await walk(srcWebDir);
 }
 
+async function resolveBaselineCounts(baselineManifest, targetOutDir) {
+  let manifestObj = null;
+  if (baselineManifest && typeof baselineManifest === 'object') {
+    manifestObj = baselineManifest;
+  } else {
+    const rawStr = String(baselineManifest || '').trim();
+    if (rawStr) {
+      if (rawStr.startsWith('{')) {
+        try { manifestObj = JSON.parse(rawStr); } catch { manifestObj = null; }
+      } else if (existsSync(resolve(rawStr))) {
+        try { manifestObj = JSON.parse(await readFile(resolve(rawStr), 'utf8')); } catch { manifestObj = null; }
+      }
+    } else {
+      const existingPath = join(targetOutDir, 'data', 'manifest.json');
+      if (existsSync(existingPath)) {
+        try { manifestObj = JSON.parse(await readFile(existingPath, 'utf8')); } catch { manifestObj = null; }
+      }
+    }
+  }
+  return manifestObj?.counts && typeof manifestObj.counts === 'object' ? manifestObj.counts : null;
+}
+
 export async function exportStaticSite({
   workspace,
   outDir,
   basePath = '',
   nowMs = Date.now(),
   rootDir = undefined,
+  baselineManifest = '',
+  allowShrink = false,
 } = {}) {
   const paths = resolveWorkspacePaths(workspace);
   const engine = await loadSharedEngine(rootDir);
@@ -301,7 +326,7 @@ export async function exportStaticSite({
     const years = [...yearsSet].sort();
 
     // 2. Write recent index (12m default window) + year-sharded archives in compact wire format.
-    const recentPayload = engine.periodApi.compactPeriodPayload(filterPayloadTombstones(
+    const recent12mRaw = filterPayloadTombstones(
       await engine.periodApi.publicPeriod(
         store.DB,
         new URLSearchParams({ months: '12' }),
@@ -310,7 +335,15 @@ export async function exportStaticSite({
         channelPack ? { channelPack } : {},
       ),
       withdrawnKeys,
-    ));
+    );
+    const counts = {
+      broadcasts: (recent12mRaw.broadcasts || []).length,
+      edits: (recent12mRaw.editCandidates || []).length,
+      shorts: (recent12mRaw.shortCandidates || []).length,
+      replays: (recent12mRaw.replayCandidates || []).length,
+      activities: (recent12mRaw.events || []).length,
+    };
+    const recentPayload = engine.periodApi.compactPeriodPayload(recent12mRaw);
     await writeJsonArtifact('data/period-index.json', {
       ...recentPayload,
       archiveYears: years,
@@ -476,7 +509,116 @@ export async function exportStaticSite({
     ].join('\n');
     await writeFile(join(stagingDir, '_headers'), headersContent, 'utf8');
 
-    // 7. Write atomic manifest.json LAST matching DaylineDataSource shards contract.
+    // 7. Write sanitized gzipped public-seed.json.gz (0-secret, non-withdrawn SQLite snapshot for CI hydration).
+    const [
+      { results: seedRecords },
+      { results: seedVideos },
+      { results: seedRelations },
+      { results: seedObservations },
+      { results: seedIntervals },
+      { results: seedActivities },
+      { results: seedMemberships },
+      { results: seedCurations },
+    ] = await Promise.all([
+      store.DB.prepare(
+        `SELECT source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, visual_json, details_json
+         FROM broadcast_records ORDER BY ended_ms ASC`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status
+         FROM dayline_archive_videos
+         WHERE COALESCE(playback_status, '') <> 'withdrawn'
+           AND COALESCE(match_status, '') <> 'held'
+           AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT r.platform, r.video_id, r.local_date, r.relation, r.source_url, r.evidence
+         FROM dayline_archive_relations r
+         JOIN dayline_archive_videos v ON v.platform = r.platform AND v.video_id = r.video_id
+         WHERE COALESCE(v.playback_status, '') <> 'withdrawn'
+           AND COALESCE(v.match_status, '') <> 'held'
+           AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT o.platform, o.video_id, o.observed_at, o.source_id, o.view_count, o.like_count, o.comment_count, o.most_replayed_json, o.raw_sha256
+         FROM dayline_video_observations o
+         JOIN dayline_archive_videos v ON v.platform = o.platform AND v.video_id = o.video_id
+         WHERE COALESCE(v.playback_status, '') <> 'withdrawn'
+           AND COALESCE(v.match_status, '') <> 'held'
+           AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT iv.interval_id, iv.edit_platform, iv.edit_video_id, iv.source_platform, iv.source_video_id, iv.broadcast_id, iv.source_id,
+                iv.reference_asset_id, iv.edit_start_sec, iv.edit_end_sec, iv.source_start_sec, iv.source_end_sec,
+                iv.attribution_tier, iv.assembly_job_id, iv.assembly_revision, iv.media_signature, iv.status, iv.updated_at
+         FROM dayline_vodmatch_intervals iv
+         LEFT JOIN dayline_archive_videos ev ON ev.platform = iv.edit_platform AND ev.video_id = iv.edit_video_id
+         LEFT JOIN dayline_archive_videos sv ON sv.platform = iv.source_platform AND sv.video_id = iv.source_video_id
+         WHERE iv.status = 'verified'
+           AND COALESCE(iv.attribution_tier, '') <> 'held_media_mismatch'
+           AND COALESCE(ev.playback_status, '') <> 'withdrawn'
+           AND COALESCE(ev.match_status, '') <> 'held'
+           AND COALESCE(json_extract(ev.metadata_json, '$.withdrawn'), 0) <> 1
+           AND COALESCE(sv.playback_status, '') <> 'withdrawn'
+           AND COALESCE(sv.match_status, '') <> 'held'
+           AND COALESCE(json_extract(sv.metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT activity_id, channel_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn, updated_at
+         FROM dayline_activities WHERE withdrawn = 0`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT m.activity_id, m.broadcast_key, m.local_date, m.participation_role, m.is_actual_participation, m.evidence, m.source_ids_json, m.updated_at
+         FROM dayline_activity_memberships m
+         JOIN dayline_activities a ON a.activity_id = m.activity_id
+         WHERE a.withdrawn = 0`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch,
+                scenes_json, game_chapters_json, score_snapshot_json, llm_proposal_json, manager_locked, withdrawn, updated_at
+         FROM dayline_curations WHERE withdrawn = 0`,
+      ).all(),
+    ]);
+    const publicSeed = {
+      schema: 'cva-dayline.public-seed.v1',
+      generatedAt: new Date(nowMs).toISOString(),
+      counts,
+      tables: {
+        broadcastRecords: (seedRecords || []).filter((r) => !withdrawnKeys.has(r.record_id) && !withdrawnKeys.has(`${r.source}:${r.record_id}`)),
+        archiveVideos: (seedVideos || []).filter((v) => !withdrawnKeys.has(v.video_id) && !withdrawnKeys.has(`${v.platform}:${v.video_id}`)),
+        archiveRelations: (seedRelations || []).filter((r) => !withdrawnKeys.has(r.video_id) && !withdrawnKeys.has(`${r.platform}:${r.video_id}`)),
+        videoObservations: (seedObservations || []).filter((o) => !withdrawnKeys.has(o.video_id) && !withdrawnKeys.has(`${o.platform}:${o.video_id}`)),
+        vodmatchIntervals: (seedIntervals || []).filter((iv) => (
+          !withdrawnKeys.has(iv.edit_video_id)
+          && !withdrawnKeys.has(`${iv.edit_platform}:${iv.edit_video_id}`)
+          && !withdrawnKeys.has(iv.source_video_id)
+          && !withdrawnKeys.has(`${iv.source_platform}:${iv.source_video_id}`)
+        )),
+        activities: seedActivities || [],
+        activityMemberships: seedMemberships || [],
+        curations: seedCurations || [],
+      },
+    };
+    const seedGz = gzipSync(Buffer.from(JSON.stringify(publicSeed), 'utf8'));
+    await writeFile(join(dataDir, 'public-seed.json.gz'), seedGz);
+    writtenFiles['data/public-seed.json.gz'] = sha256Hex(seedGz);
+
+    // 8. Check fail-closed shrink regression guard against baseline before overwriting targetOutDir.
+    const baselineCounts = await resolveBaselineCounts(baselineManifest, targetOutDir);
+    if (!allowShrink && baselineCounts) {
+      const baseBroadcasts = Number(baselineCounts.broadcasts || 0);
+      const baseEdits = Number(baselineCounts.edits || 0);
+      if (
+        (baseBroadcasts >= 10 && counts.broadcasts < Math.floor(baseBroadcasts * 0.5))
+        || (baseEdits >= 10 && counts.edits < Math.floor(baseEdits * 0.5))
+      ) {
+        throw new Error(
+          `PUBLISH_REGRESSION_GUARD_BLOCKED:broadcasts=${counts.broadcasts}<${baseBroadcasts},edits=${counts.edits}<${baseEdits}`,
+        );
+      }
+    }
+
+    // 9. Write atomic manifest.json LAST matching DaylineDataSource shards contract.
     const corpusRevision = await engine.discoveryStore.computeCorpusRevision(store.DB);
     const numericYears = years.map((yr) => Number(yr)).filter((n) => Number.isFinite(n));
     const manifest = {
@@ -491,6 +633,7 @@ export async function exportStaticSite({
       corpusRevision,
       archiveYears: years,
       recordMonths: exportedMonths,
+      counts,
       withdrawnFilteredCount: withdrawnKeys.size,
       exportedAt: new Date(nowMs).toISOString(),
       files: writtenFiles,

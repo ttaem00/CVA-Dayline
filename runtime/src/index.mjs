@@ -21,7 +21,7 @@ export {
   parseYoutubePlayerResponseHtml,
   scanYoutubeChannelTabsKeyless,
 } from './ytdlp-bootstrap.mjs';
-export { kstClockFromChzzkSpace, parseExplicitOfficialReplayDate, parseExplicitOfficialReplayDates, recoverDeletedChzzkBroadcastsFromOfficialReplays, sanitizeChzzkThumbnailUrl, syncChzzkChannel } from './chzzk-sync.mjs';
+export { kstClockFromChzzkSpace, parseExplicitOfficialReplayDate, parseExplicitOfficialReplayDates, pollChzzkLiveStatus, recoverDeletedChzzkBroadcastsFromOfficialReplays, sanitizeChzzkThumbnailUrl, syncChzzkChannel } from './chzzk-sync.mjs';
 export {
   computeAndSaveQuantitativeCurations,
   expireStaleYoutubeObservations,
@@ -39,7 +39,7 @@ export { importLiveStats, normalizeLiveStatsRecords } from './live-stats-import.
 export { syncExternalLiveStats } from './live-stats-sync.mjs';
 export { runSetup } from './setup.mjs';
 export { SERVICE_PLATFORMS, generateServiceConfig } from './service-templates.mjs';
-export { buildScheduledGithubPagesWorkflow, ensurePublishGitignore, GITHUB_PAGES_WORKFLOW_YAML, publishPages } from './publish-pages.mjs';
+export { buildScheduledGithubPagesWorkflow, ensurePublishGitignore, GITHUB_PAGES_WORKFLOW_YAML, publishPages, seedHydrateWorkspace } from './publish-pages.mjs';
 export { extractAndSaveActivities, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
 export { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
 export { AUTO_CURATE_PROVIDERS, buildAutoCurationPrompt, extractJsonFromLlmText, runAutoCurate } from './auto-curate.mjs';
@@ -51,6 +51,7 @@ export {
   fetchVideoVttText,
   indexSourceCaptionGrams,
   isCompilationEditTitle,
+  isRunnerBlockedVttError,
   isScheduleOrFragmentBroadcast,
   normalizeCaptionText,
   pairReplayToBroadcast,
@@ -69,6 +70,7 @@ export {
   openBrowserUrl,
   persistYoutubeApiKeyToWorkspace,
   readMaskedApiKeyFromStdin,
+  readYoutubeApiKeyFile,
   redactSecrets,
   runSetApiKey,
   runSetupYoutubeKey,

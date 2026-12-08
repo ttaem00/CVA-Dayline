@@ -1,6 +1,6 @@
-import './dayline-data-source.js';
+import * as mod from './dayline-data-source.js';
 
-const api = globalThis.DaylineDataSource;
+const api = globalThis.DaylineDataSource || mod.default || mod;
 export const resolveDataSourceConfig = api.resolveDataSourceConfig;
 export const buildPeriodQueryParams = api.buildPeriodQueryParams;
 export const hydratePeriodPayload = api.hydratePeriodPayload;

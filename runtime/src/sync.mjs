@@ -6,6 +6,7 @@ import { loadSharedEngine } from './deps.mjs';
 import { syncExternalLiveStats } from './live-stats-sync.mjs';
 import { importLokiReports } from './loki-bridge.mjs';
 import { openDaylineStore, readEnvLocalFile, resolveWorkspacePaths } from './store.mjs';
+import { readYoutubeApiKeyFile, redactSecrets } from './youtube-key-setup.mjs';
 import {
   assertKeylessMode,
   enrichYoutubeVideoPublicMetadata,
@@ -289,6 +290,42 @@ export async function fetchYoutubeApiVideos({
   return out;
 }
 
+async function collectRssPublicFallback({
+  ytChannels = [],
+  vodChannelId = '',
+  existingYtMap = new Map(),
+  fetchFn = fetch,
+  collectorProvider,
+}) {
+  const out = [];
+  let skippedWithdrawn = 0;
+  for (const chId of ytChannels) {
+    try {
+      const feedUrl = collectorProvider.buildRssFeedUrl(chId);
+      const res = await fetchFn(feedUrl, {
+        headers: { 'Accept-Language': 'ko-KR,ko;q=0.9', 'User-Agent': 'CVA-Dayline/1.0' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res?.ok) continue;
+      const xml = await res.text();
+      for (const item of parseYoutubeAtomFeed(xml, chId)) {
+        if (vodChannelId && chId === vodChannelId) item.videoKind = 'youtube_full_replay';
+        const exRow = existingYtMap.get(item.videoId);
+        let exMeta = {};
+        try { exMeta = JSON.parse(exRow?.metadata_json || '{}'); } catch { exMeta = {}; }
+        if (exRow?.playback_status === 'withdrawn' || exMeta.withdrawn === true) {
+          skippedWithdrawn += 1;
+          continue;
+        }
+        out.push(item);
+      }
+    } catch {
+      /* tolerate transient Atom RSS error during non-stop fallback */
+    }
+  }
+  return { items: out, skippedWithdrawn };
+}
+
 export async function runSyncOnce(workspaceDir, options = {}) {
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   const cutoffMs = nowMs - 366 * DAY_MS;
@@ -303,14 +340,25 @@ export async function runSyncOnce(workspaceDir, options = {}) {
   const streamer = wsCfg.streamer || {};
   const collectorCfg = wsCfg.collector || {};
 
-  const youtubeApiKey = String(options.youtubeApiKey ?? envVars.YOUTUBE_API_KEY ?? process.env.YOUTUBE_API_KEY ?? '').trim();
+  const youtubeApiKeyFile = String(options.youtubeApiKeyFile ?? envVars.YOUTUBE_API_KEY_FILE ?? process.env.YOUTUBE_API_KEY_FILE ?? '').trim();
+  const keyFromFile = youtubeApiKeyFile ? await readYoutubeApiKeyFile(youtubeApiKeyFile) : '';
+  const youtubeApiKey = String(options.youtubeApiKey ?? (keyFromFile || envVars.YOUTUBE_API_KEY || process.env.YOUTUBE_API_KEY || '')).trim();
   const rawProvider = String(options.provider || collectorCfg.provider || envVars.DAYLINE_PROVIDER || '').trim();
-  const provider = rawProvider === 'youtube_api'
+  let fallbackUsed = false;
+  let fallbackReason = '';
+  let useLightRssOnly = false;
+  let provider = rawProvider === 'youtube_api'
     ? 'youtube_api'
     : ((!rawProvider || rawProvider === 'auto')
       ? (youtubeApiKey ? 'youtube_api' : 'rss_public')
       : rawProvider);
-  const ytdlpSlowEnrich = provider === 'youtube_api'
+  if (provider === 'youtube_api' && !youtubeApiKey && options.requireApiKey !== true) {
+    provider = 'rss_public';
+    fallbackUsed = true;
+    fallbackReason = 'youtube_api_key_missing';
+    useLightRssOnly = true;
+  }
+  const ytdlpSlowEnrich = (provider === 'youtube_api' || useLightRssOnly)
     ? false
     : Boolean(options.ytdlpSlowEnrich ?? collectorCfg.ytdlpSlowEnrich ?? envVars.DAYLINE_YTDLP_SLOW_ENRICH === '1');
   const validation = collectorProvider.validateCollectorProviderConfig({
@@ -325,13 +373,26 @@ export async function runSyncOnce(workspaceDir, options = {}) {
   try {
     const state = await store.getDaemonState();
     const intervalMs = Number(options.intervalMs || state?.interval_ms || collectorCfg.syncIntervalMs || 3_600_000);
+    let activeQuotaBackoffUntilMs = 0;
+    let quotaHoldMeta = null;
     if (validatedMode === 'youtube_api' && state?.quota_backoff_until_ms && nowMs < state.quota_backoff_until_ms) {
-      return {
-        ok: true,
-        skipped: true,
+      if (options.requireApiKey === true) {
+        return {
+          ok: true,
+          skipped: true,
+          reason: 'quota_backoff',
+          quotaBackoffUntilMs: state.quota_backoff_until_ms,
+          provider: validatedMode,
+        };
+      }
+      activeQuotaBackoffUntilMs = state.quota_backoff_until_ms;
+      useLightRssOnly = true;
+      fallbackUsed = true;
+      fallbackReason = 'quota_backoff';
+      quotaHoldMeta = {
+        queuedForReset: true,
         reason: 'quota_backoff',
         quotaBackoffUntilMs: state.quota_backoff_until_ms,
-        provider: validatedMode,
       };
     }
 
@@ -354,12 +415,17 @@ export async function runSyncOnce(workspaceDir, options = {}) {
     const ytChannels = [streamer.youtubeChannelId, streamer.youtubeVodChannelId].filter(Boolean);
     const fetchedVideos = [];
     let skippedWithdrawn = 0;
-    let ytBackfillSucceeded = ytChannels.length === 0 || validatedMode === 'youtube_api';
+    let ytBackfillSucceeded = ytChannels.length === 0 || (validatedMode === 'youtube_api' && !useLightRssOnly);
     let ytdlpBootstrapResult = null;
-    let youtubeSyncDetail = { mode: validatedMode, fullBackfill: doYtFull, enrichedCount: 0, rssFallbackUsed: false };
+    let youtubeSyncDetail = {
+      mode: (validatedMode === 'youtube_api' && !useLightRssOnly) ? 'youtube_api' : 'rss_public',
+      fullBackfill: doYtFull,
+      enrichedCount: 0,
+      rssFallbackUsed: fallbackUsed,
+    };
 
     try {
-      if (validatedMode === 'youtube_api') {
+      if (validatedMode === 'youtube_api' && !useLightRssOnly) {
         let ytRows = [];
         let obsMap = new Map();
         if (!doYtFull && ytChannels.length) {
@@ -410,7 +476,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
         const existingYtMap = new Map((existingYt || []).map((r) => [String(r.video_id), r]));
 
         let binaryPath = null;
-        if (doYtFull && options.ytdlpBackfill !== false) {
+        if (doYtFull && !useLightRssOnly && options.ytdlpBackfill !== false) {
           ytdlpBootstrapResult = await ensureYtDlpBinary(workspaceDir, {
             provider: validatedMode,
             fetch: fetchFn,
@@ -661,32 +727,74 @@ export async function runSyncOnce(workspaceDir, options = {}) {
       }
     } catch (error) {
       const cls = error?.classification;
-      if (cls?.state === 'quota_hold' || cls?.backoffAction === 'hold_until_reset') {
-        const nextAllowedMs = Number(cls.retryAfterMs || (nowMs + 86_400_000));
+      const isQuotaHold = cls?.state === 'quota_hold' || cls?.backoffAction === 'hold_until_reset';
+      const isConfigError = cls?.state === 'config_error' || cls?.backoffAction === 'halt_config_required';
+      if (isQuotaHold || isConfigError) {
+        if (isQuotaHold) {
+          activeQuotaBackoffUntilMs = Number(cls.retryAfterMs || (nowMs + 86_400_000));
+          quotaHoldMeta = {
+            queuedForReset: true,
+            reason: cls.reason,
+            quotaBackoffUntilMs: activeQuotaBackoffUntilMs,
+          };
+        }
+        fallbackUsed = true;
+        fallbackReason = cls.reason || cls.state;
+        if (options.requireApiKey === true) {
+          await store.saveDaemonState({
+            provider: validatedMode,
+            ytdlp_slow_enrich: validatedYtdlp,
+            interval_ms: intervalMs,
+            quota_backoff_until_ms: activeQuotaBackoffUntilMs,
+            next_due_ms: activeQuotaBackoffUntilMs || (nowMs + intervalMs),
+            last_status: isQuotaHold ? 'quota_backoff' : 'config_error',
+            last_error: cls.reason,
+          });
+          if (isQuotaHold) {
+            return {
+              ok: false,
+              queuedForReset: true,
+              reason: cls.reason,
+              quotaBackoffUntilMs: activeQuotaBackoffUntilMs,
+            };
+          }
+          throw error;
+        }
+        if (ytChannels.length > 0) {
+          const { results: existingYt } = await store.DB.prepare(
+            `SELECT video_id, metadata_json, playback_status FROM dayline_archive_videos WHERE platform = 'youtube'`,
+          ).all();
+          const existingYtMap = new Map((existingYt || []).map((r) => [String(r.video_id), r]));
+          const rssFb = await collectRssPublicFallback({
+            ytChannels,
+            vodChannelId: streamer.youtubeVodChannelId || '',
+            existingYtMap,
+            fetchFn,
+            collectorProvider,
+          });
+          skippedWithdrawn += rssFb.skippedWithdrawn;
+          fetchedVideos.push(...rssFb.items);
+          youtubeSyncDetail = {
+            ...youtubeSyncDetail,
+            mode: 'rss_public',
+            rssFallbackUsed: true,
+          };
+        }
+        ytBackfillSucceeded = false;
+      } else {
+        const safeErrMsg = redactSecrets(error?.message || String(error), youtubeApiKey ? [youtubeApiKey] : []);
         await store.saveDaemonState({
           provider: validatedMode,
           ytdlp_slow_enrich: validatedYtdlp,
           interval_ms: intervalMs,
-          quota_backoff_until_ms: nextAllowedMs,
-          next_due_ms: nextAllowedMs,
-          last_status: 'quota_backoff',
-          last_error: cls.reason,
+          last_status: 'error',
+          last_error: safeErrMsg,
         });
-        return {
-          ok: false,
-          queuedForReset: true,
-          reason: cls.reason,
-          quotaBackoffUntilMs: nextAllowedMs,
-        };
+        if (error instanceof Error && youtubeApiKey && error.message.includes(youtubeApiKey)) {
+          error.message = safeErrMsg;
+        }
+        throw error;
       }
-      await store.saveDaemonState({
-        provider: validatedMode,
-        ytdlp_slow_enrich: validatedYtdlp,
-        interval_ms: intervalMs,
-        last_status: 'error',
-        last_error: error?.message || String(error),
-      });
-      throw error;
     }
 
     for (const extraVideo of (options.extraVideos || [])) {
@@ -777,9 +885,9 @@ export async function runSyncOnce(workspaceDir, options = {}) {
       interval_ms: intervalMs,
       last_sync_ms: nowMs,
       next_due_ms: nowMs + intervalMs,
-      quota_backoff_until_ms: 0,
-      last_status: 'ok',
-      last_error: '',
+      quota_backoff_until_ms: activeQuotaBackoffUntilMs,
+      last_status: fallbackUsed ? `ok_fallback:${fallbackReason}` : 'ok',
+      last_error: fallbackUsed ? fallbackReason : '',
       chzzk_backfill_completed: chzzkResult.skipped ? (state?.chzzk_backfill_completed ? 1 : 0) : 1,
       youtube_backfill_completed: doYtFull
         ? (ytBackfillSucceeded ? 1 : (state?.youtube_backfill_completed ? 1 : 0))
@@ -788,7 +896,9 @@ export async function runSyncOnce(workspaceDir, options = {}) {
 
     return {
       ok: true,
-      provider: validatedMode,
+      provider: youtubeSyncDetail.mode || validatedMode,
+      ...(fallbackUsed ? { fallbackUsed: true, fallbackReason } : {}),
+      ...(quotaHoldMeta || {}),
       ytdlpSlowEnrich: validatedYtdlp,
       ytdlpBootstrap: ytdlpBootstrapResult ? {
         source: ytdlpBootstrapResult.source,

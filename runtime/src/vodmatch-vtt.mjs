@@ -756,12 +756,20 @@ export function pairReplayToBroadcast(replayVideo, broadcastRecords) {
   return candidates[0] || null;
 }
 
+const RUNNER_BLOCK_BACKOFF_MS = 6 * 3_600_000;
+
+export function isRunnerBlockedVttError(err) {
+  const msg = `${err?.stderr || ''}\n${err?.message || ''}`;
+  return /Sign in to confirm|HTTP Error 429|HTTP Error 403|429 Too Many Requests|confirm you'?re not a bot/i.test(msg);
+}
+
 export async function fetchVideoVttText(videoId, {
   workspaceDir,
   vttCacheDir,
   ytDlpBin = '',
   execFileFn = defaultExecFile,
   vttByVideoId = null,
+  throwOnBlock = false,
 } = {}) {
   if (vttByVideoId && vttByVideoId[videoId] !== undefined) {
     return String(vttByVideoId[videoId] || '');
@@ -776,7 +784,10 @@ export async function fetchVideoVttText(videoId, {
   const url = `https://www.youtube.com/watch?v=${videoId}`;
   try {
     await execFileFn(ytDlpBin, [...SAFE_YTDLP_SUB_ARGS, '-o', template, url], { timeout: 60_000 });
-  } catch {
+  } catch (err) {
+    if (throwOnBlock && isRunnerBlockedVttError(err)) {
+      throw err;
+    }
     return '';
   }
   const after = (await readdir(vttCacheDir)).filter((f) => f.startsWith(`${videoId}.`) && f.endsWith('.vtt'));
@@ -828,6 +839,7 @@ export async function runVodMatchVtt(workspaceDir, {
   skipEditDownload = skipDownload,
   incremental = false,
   reverify = false,
+  softFail = false,
 } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
   const vttCacheDir = join(paths.stateDir, 'vtt-cache');
@@ -835,13 +847,48 @@ export async function runVodMatchVtt(workspaceDir, {
   const lookbackMonths = Math.max(1, Number(months) || 12);
   const lookbackDays = lookbackMonths === 12 ? EXTENDED_STAGE_LOOKBACK_DAYS : Math.round(lookbackMonths * 30.5);
   const minDate = new Date(nowMs + 9 * 3_600_000 - lookbackDays * DAY_MS).toISOString().slice(0, 10);
-  const attemptLedger = incremental ? await readVttAttemptLedger(vttCacheDir) : {};
+  const attemptLedger = (incremental || !vttByVideoId) ? await readVttAttemptLedger(vttCacheDir) : {};
   let ledgerDirty = false;
+  let runnerBlocked = Boolean(
+    Number.isFinite(Number(attemptLedger?._meta?.runnerBlockedUntilMs))
+    && Number(attemptLedger._meta.runnerBlockedUntilMs) > nowMs,
+  );
+  let consecutiveBlockErrors = 0;
   const fetchWithCooldown = async (videoId, publishedOn, ytDlpBinToUse) => {
-    const useBin = (incremental && shouldSkipIncrementalVttDownload(attemptLedger, videoId, publishedOn, nowMs))
+    const useBin = (
+      runnerBlocked
+      || (incremental && shouldSkipIncrementalVttDownload(attemptLedger, videoId, publishedOn, nowMs))
+    )
       ? ''
       : ytDlpBinToUse;
-    const text = await fetchVideoVttText(videoId, { workspaceDir, vttCacheDir, ytDlpBin: useBin, execFileFn, vttByVideoId });
+    let text = '';
+    try {
+      text = await fetchVideoVttText(videoId, {
+        workspaceDir,
+        vttCacheDir,
+        ytDlpBin: useBin,
+        execFileFn,
+        vttByVideoId,
+        throwOnBlock: true,
+      });
+      if (useBin) consecutiveBlockErrors = 0;
+    } catch (err) {
+      if (isRunnerBlockedVttError(err)) {
+        consecutiveBlockErrors += 1;
+        if (consecutiveBlockErrors >= 2) {
+          runnerBlocked = true;
+          attemptLedger._meta = {
+            ...(attemptLedger._meta && typeof attemptLedger._meta === 'object' ? attemptLedger._meta : {}),
+            runnerBlockedUntilMs: nowMs + RUNNER_BLOCK_BACKOFF_MS,
+            blockedAtIso: nowIso,
+            blockedReason: String(err?.message || 'runner_ip_blocked').slice(0, 180),
+          };
+          ledgerDirty = true;
+        }
+        return '';
+      }
+      text = '';
+    }
     if (incremental && useBin && !vttByVideoId?.[videoId]) {
       const hasVtt = Boolean(String(text || '').trim());
       attemptLedger[videoId] = { attemptedAtMs: nowMs, hasVtt };
@@ -1249,6 +1296,11 @@ export async function runVodMatchVtt(workspaceDir, {
     return {
       ok: true,
       incremental: Boolean(incremental),
+      ...(softFail && runnerBlocked ? { softFailed: true } : {}),
+      ...(runnerBlocked ? {
+        runnerBlocked: true,
+        runnerBlockedUntilMs: Number(attemptLedger?._meta?.runnerBlockedUntilMs || 0) || null,
+      } : {}),
       replaysScanned: replays.length,
       replaysWithVtt,
       chzzkCuesLoaded,

@@ -1,4 +1,4 @@
-# CVA-Dayline 1.1.0 Agent Instructions
+# CVA-Dayline 1.1.1 Agent Instructions
 
 Use `skills/cva-dayline/SKILL.md` (and `.agents/skills/cva-dayline/SKILL.md`) and strictly follow the **6-step onboarding order** plus daily `automation-config` / `auto-curate` templates:
 
