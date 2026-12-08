@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock } from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow } from './vodmatch-vtt.mjs';
 
 const VALID_INPUT_TYPES = new Set(['tournament', 'server', 'collab', 'story', 'event', 'watchparty']);
 const VALID_ROLES = new Set(['actual_participation', 'practice', 'spectating', 'prep', 'recap', 'mention']);
@@ -246,19 +247,28 @@ export async function exportCurationCorpus(workspaceDir, {
     const youtubeEdits = await Promise.all(selectedRawEdits.map(async (ed) => {
       if (!ed.needsBroadcastMatch) return ed;
       const pubOn = String(ed.publishedOn || '').trim();
+      const compWin = parseCompilationCalendarWindow(ed.title, pubOn);
+      const useCompWin = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
       const pubMs = pubOn ? Date.parse(`${pubOn}T23:59:59+09:00`) : NaN;
       const candidateBroadcasts = allBroadcasts
         .filter((b) => {
-          if (b.withdrawn) return false;
+          if (b.withdrawn || isScheduleOrFragmentBroadcast(b)) return false;
           if (pubOn && b.date > pubOn) return false;
+          if (useCompWin) {
+            return b.date >= compWin.startDate && b.date <= compWin.endDate;
+          }
           if (Number.isFinite(pubMs)) {
             const bMs = Date.parse(`${b.date}T00:00:00+09:00`);
             if (Number.isFinite(bMs) && (pubMs - bMs) > 90 * 86_400_000) return false;
           }
           return true;
         })
-        .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-        .slice(0, 10)
+        .sort((a, b) => {
+          const aSameDay = Array.isArray(ed.broadcastDates) && ed.broadcastDates.includes(a.date) ? 0 : 1;
+          const bSameDay = Array.isArray(ed.broadcastDates) && ed.broadcastDates.includes(b.date) ? 0 : 1;
+          return (aSameDay - bSameDay) || String(b.date).localeCompare(String(a.date));
+        })
+        .slice(0, useCompWin ? 25 : 10)
         .map((b) => ({
           broadcastKey: b.broadcastKey,
           date: b.date,
@@ -297,13 +307,15 @@ export async function exportCurationCorpus(workspaceDir, {
       };
     });
 
+    const signalBroadcasts = packOverviewOnly ? allBroadcasts.filter((b) => !b.withdrawn) : broadcasts;
+    const signalEdits = packOverviewOnly ? allYoutubeEdits.filter((v) => !excludedEditSet.has(v.videoId)) : youtubeEdits;
     const bracketClusters = new Map();
     const worldcupMentions = [];
     const cupMentions = [];
     const watchpartyMentions = [];
     const serverMentions = [];
     const collabMentions = [];
-    for (const b of broadcasts) {
+    for (const b of signalBroadcasts) {
       for (const m of String(b.title || '').matchAll(/[\[【]([^\]】]{2,36})[\]】]/g)) {
         const tag = String(m[1] || '').trim();
         if (!tag || /^\d{2,4}[.\-/]\d{1,2}[.\-/]\d{1,2}$/.test(tag)) continue;
@@ -380,7 +392,7 @@ export async function exportCurationCorpus(workspaceDir, {
           aliasEngine = null;
         }
         const uncategorizedEdits = [];
-        for (const v of youtubeEdits) {
+        for (const v of signalEdits) {
           if (v.videoKind !== 'youtube_edit') continue;
           const cats = aliasEngine?.detectTextCategories ? aliasEngine.detectTextCategories(v.title) : [];
           if (!cats.some((c) => c && c !== 'talk')) {
@@ -390,7 +402,7 @@ export async function exportCurationCorpus(workspaceDir, {
         const crypticOrMultiPartBroadcasts = [];
         const rawCatCounts = new Map();
         const prefixCounts = new Map();
-        for (const b of broadcasts) {
+        for (const b of signalBroadcasts) {
           if (b.category) rawCatCounts.set(b.category, (rawCatCounts.get(b.category) || 0) + 1);
           for (const ch of b.changes || []) {
             if (ch?.category) rawCatCounts.set(ch.category, (rawCatCounts.get(ch.category) || 0) + 1);
@@ -712,8 +724,11 @@ export async function applyCuratedActivities(workspaceDir, {
       const isKeyFlag = bc?.isKey === true ? 1 : (bc?.isKey === false ? 0 : null);
       const roleLabel = bc?.roleLabel != null ? String(bc.roleLabel).trim() : '';
       const displayTitle = bc?.displayTitle != null ? String(bc.displayTitle).trim() : '';
-      const whatHappened = bc?.whatHappened != null ? String(bc.whatHappened).trim() : '';
+      let whatHappened = bc?.whatHappened != null ? String(bc.whatHappened).trim() : '';
       const whyWatch = bc?.whyWatch != null ? String(bc.whyWatch).trim() : '';
+      if (displayTitle && !whatHappened && !whyWatch) {
+        whatHappened = displayTitle;
+      }
       const gameChaptersJson = Array.isArray(bc?.gameChapters) ? JSON.stringify(bc.gameChapters) : null;
       const scenesJson = Array.isArray(bc?.scenes) ? JSON.stringify(bc.scenes) : null;
       statements.push(store.DB.prepare(`
@@ -753,15 +768,22 @@ export async function applyCuratedActivities(workspaceDir, {
     const explicitEditCollabPatch = {};
     const excludedEditCollabPatch = {};
     if (editCurations.length) {
-      const { results: videoMetaRows } = await store.DB.prepare(
-        `SELECT video_id, published_on, match_status, metadata_json, playback_status FROM dayline_archive_videos WHERE platform = 'youtube'`
-      ).all();
+      const [{ results: videoMetaRows }, { results: verifiedIntervalRows }] = await Promise.all([
+        store.DB.prepare(
+          `SELECT video_id, title, published_on, match_status, metadata_json, playback_status FROM dayline_archive_videos WHERE platform = 'youtube'`
+        ).all(),
+        store.DB.prepare(
+          `SELECT DISTINCT edit_video_id FROM dayline_vodmatch_intervals WHERE edit_platform = 'youtube' AND status = 'verified'`
+        ).all().catch(() => ({ results: [] })),
+      ]);
+      const verifiedIntervalSet = new Set((verifiedIntervalRows || []).map((r) => String(r?.edit_video_id || '').trim()).filter(Boolean));
       const metaByVideoId = new Map();
       for (const vr of videoMetaRows || []) {
         let meta = {};
         try { meta = JSON.parse(vr.metadata_json || '{}'); } catch { meta = {}; }
         metaByVideoId.set(vr.video_id, {
           meta,
+          title: vr.title || '',
           publishedOn: vr.published_on || meta.publishedOn || '',
           matchStatus: vr.match_status || meta.matchStatus || 'unmatched',
           playbackStatus: vr.playback_status,
@@ -789,8 +811,13 @@ export async function applyCuratedActivities(workspaceDir, {
         const rawMatchedKeys = Array.isArray(ec?.matchedBroadcastKeys)
           ? ec.matchedBroadcastKeys
           : (ec?.matchedBroadcastKey ? [ec.matchedBroadcastKey] : []);
+        const isImmutableMatch = Boolean(
+          verifiedIntervalSet.has(videoId)
+          || found.meta?.intervalVerified === true
+          || ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(found.matchStatus)
+        );
         const validMatched = [];
-        if (matchConfidence === 'high' && !found.meta?.intervalVerified) {
+        if (matchConfidence === 'high' && !isImmutableMatch) {
           const seenKeys = new Set();
           for (const rawKey of rawMatchedKeys) {
             const bKey = String(rawKey || '').trim();
@@ -802,25 +829,32 @@ export async function applyCuratedActivities(workspaceDir, {
             validMatched.push(rec);
           }
         }
-        const setStandaloneLock = matchConfidence === 'none' && !found.meta?.intervalVerified;
+        const setStandaloneLock = matchConfidence === 'none' && !isImmutableMatch;
         if (!topicHint && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock) {
           continue;
         }
         let nextMatchStatus = found.matchStatus;
         let nextBroadcastDates = Array.isArray(found.meta?.broadcastDates) ? found.meta.broadcastDates : [];
+        const compilationEdit = isCompilationEditTitle(found.title);
         if (validMatched.length > 0) {
           nextBroadcastDates = [...new Set(validMatched.map((m) => m.date))].sort();
-          nextMatchStatus = nextBroadcastDates.length > 1 ? 'multi_broadcast' : 'verified_broadcast';
+          nextMatchStatus = (compilationEdit || validMatched.length > 1 || nextBroadcastDates.length > 1) ? 'multi_broadcast' : 'verified_broadcast';
           statements.push(store.DB.prepare(
             `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
           ).bind(videoId));
           const cleanReason = (matchReason || 'llm').replace(/[^\w\uAC00-\uD7A3:_-]+/g, '_');
+          const keysByDate = new Map();
           for (const m of validMatched) {
+            if (!keysByDate.has(m.date)) keysByDate.set(m.date, []);
+            keysByDate.get(m.date).push(m.broadcastKey);
+          }
+          for (const [dt, bKeys] of keysByDate.entries()) {
+            const targetTags = bKeys.map((k) => `target:${k}`).join(' ');
             statements.push(store.DB.prepare(
               `INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
                VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
                ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence`,
-            ).bind(videoId, m.date, `https://www.youtube.com/watch?v=${videoId}`, `target:${m.broadcastKey} llm_curation_match:${cleanReason}`));
+            ).bind(videoId, dt, `https://www.youtube.com/watch?v=${videoId}`, `${targetTags} llm_curation_match:${cleanReason}`));
           }
         } else if (setStandaloneLock) {
           nextBroadcastDates = [];

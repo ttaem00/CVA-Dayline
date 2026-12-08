@@ -136,6 +136,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
+      - uses: actions/configure-pages@v5
+        id: pages
       - uses: actions/cache/restore@v4
         id: restore-state
         with:
@@ -147,10 +149,12 @@ jobs:
             dayline-state-
       - name: Fetch live Pages baseline & fallback seed
         shell: bash
+        env:
+          PAGES_BASE_URL: \${{ steps.pages.outputs.base_url }}
         run: |
-          BASE_URL="https://\${{ github.repository_owner }}.github.io/\${{ github.event.repository.name }}${safeBasePath === '/' ? '' : ''}"
-          if [ -n "${safeBasePath}" ] && [ "${safeBasePath}" != "/\${{ github.event.repository.name }}" ]; then
-            BASE_URL="https://\${{ github.repository_owner }}.github.io${safeBasePath}"
+          BASE_URL="\${PAGES_BASE_URL%/}"
+          if [ -z "$BASE_URL" ]; then
+            BASE_URL="https://\${{ github.repository_owner }}.github.io${safeBasePath && safeBasePath !== '/' ? `/${safeBasePath.replace(/^\/+|\/+$/g, '')}` : (safeBasePath === '/' ? '' : '/${GITHUB_REPOSITORY#*/}')}"
           fi
           curl -fsSL "$BASE_URL/data/manifest.json" -o /tmp/dayline-baseline-manifest.json || rm -f /tmp/dayline-baseline-manifest.json
           curl -fsSL "$BASE_URL/data/public-seed.json.gz" -o /tmp/dayline-fallback-seed.json.gz || rm -f /tmp/dayline-fallback-seed.json.gz
@@ -171,7 +175,6 @@ jobs:
             ${safeWorkspace}/state
             ${safeWorkspace}/.tools
           key: dayline-state-\${{ github.run_id }}
-      - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: "./dist-pages"

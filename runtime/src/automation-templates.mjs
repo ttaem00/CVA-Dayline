@@ -156,15 +156,16 @@ function buildCodexAutomationToml({ slug, streamerName, wsRoot, cliBin, hour, mi
 function buildAntigravitySidecarJson({ slug, streamerName, wsRoot, cliBin, hour, minute, timezone, exportOut = '' }) {
   const wsUri = pathToFileURL(wsRoot).href;
   const exportStep = exportOut
-    ? ` and export static output to ${exportOut}`
+    ? `, then export static output to ${exportOut}`
     : '';
   const promptText = [
     `Daily ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} CVA-Dayline auto-curation for ${streamerName} in ${wsRoot}.`,
     `1. Run: node "${cliBin}" sync --workspace "${wsRoot}"`,
-    `2. Run: node "${cliBin}" curate-export --workspace "${wsRoot}" --incremental --out "${join(wsRoot, 'state', 'incremental-corpus.json')}"`,
-    '3. Read incremental-corpus.json. If hasWork is false, stop immediately with 0 edits.',
-    '4. Otherwise follow prompts/activity-curation-prompt.md to produce clean displayTitle, roleLabel, whatHappened, whyWatch, gameChapters, edit topicHint/explicitCategories, and server/tournament/collab/story/watchparty activities without inventing IDs or dates.',
-    `5. Apply via: node "${cliBin}" curate-apply --workspace "${wsRoot}" --input "${join(wsRoot, 'state', 'incremental-curated.json')}" --keep-auto${exportStep}.`,
+    `2. Run: node "${cliBin}" vodmatch-vtt --workspace "${wsRoot}" --incremental --months 12 --soft-fail`,
+    `3. Run: node "${cliBin}" curate-export --workspace "${wsRoot}" --incremental --out "${join(wsRoot, 'state', 'incremental-corpus.json')}"`,
+    '4. Read incremental-corpus.json. If hasWork is false (no uncurated broadcasts and no uncurated/needsBroadcastMatch edits), exit cleanly without creating empty edits.',
+    '5. Otherwise follow prompts/activity-curation-prompt.md to produce clean displayTitle, roleLabel, whatHappened, whyWatch, gameChapters, edit topicHint/explicitCategories, residual needsBroadcastMatch matching (matchedBroadcastKeys + matchConfidence + matchReason or "none"), and server/tournament/collab/story/watchparty activities without inventing IDs or dates.',
+    `6. Apply via: node "${cliBin}" curate-apply --workspace "${wsRoot}" --input "${join(wsRoot, 'state', 'incremental-curated.json')}" --keep-auto${exportStep ? ` && node "${cliBin}" export-static --workspace "${wsRoot}" --out "${exportOut}"` : ''}.`,
   ].join(' ');
   return JSON.stringify({
     builtin: 'schedule',

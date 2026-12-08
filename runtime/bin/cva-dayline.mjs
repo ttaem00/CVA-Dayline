@@ -60,7 +60,7 @@ function usage() {
   cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--skip-vodmatch] [--full] [--max-broadcasts 25] [--max-edits 30] [--youtube-api-key-file <path>] [--export-out <dir>] [--base-path /repo]
   cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink]
   cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
-  cva-dayline curate-export --workspace <dir> [--incremental] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
+  cva-dayline curate-export --workspace <dir> [--incremental | --pack-overview-only] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
   cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
   cva-dayline score-export --workspace <dir> [--months 12] [--out <diagnostics.json>]
   cva-dayline score-apply --workspace <dir> --input <scoring-profile.json> [--no-recompute]
@@ -272,6 +272,7 @@ async function main() {
     const res = await exportCurationCorpus(workspace, {
       outPath,
       incrementalOnly: Boolean(flags.incremental),
+      packOverviewOnly: Boolean(flags['pack-overview-only']),
       ...(flags['max-broadcasts'] !== undefined ? { maxBroadcasts: Number(flags['max-broadcasts']) } : {}),
       ...(flags['max-edits'] !== undefined ? { maxEdits: Number(flags['max-edits']) } : {}),
     });
