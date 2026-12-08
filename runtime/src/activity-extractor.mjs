@@ -351,7 +351,8 @@ export async function extractAndSaveActivities(store, {
       if (row.withdrawn === 1) withdrawnIds.push(row.activity_id);
       const isProtected = row.withdrawn === 1
         || sources.includes('agent_curated')
-        || sources.includes('manager');
+        || sources.includes('manager')
+        || sources.includes('loki_content_card');
       if (isProtected) {
         protectedIds.add(row.activity_id);
         const nt = normActLabel(row.title);
@@ -785,11 +786,14 @@ export async function extractAndSaveActivities(store, {
       rootDir,
     });
 
+    const cardsExport = await exportDaylineContentCards(store, workspaceDir, { nowMs });
+
     return {
       extractedCount: activeClusters.length,
       deletedAutoCount: deleteIds.length,
       preservedProtectedCount: protectedIds.size,
       taxonomyUpdated: Boolean(taxSync.updated),
+      exportedContentCards: cardsExport.count,
       byType: {
         tournament: tournamentIds.length,
         server: serverIds.length,
@@ -799,4 +803,50 @@ export async function extractAndSaveActivities(store, {
       },
     };
   });
+}
+
+export async function exportDaylineContentCards(store, workspaceDir, { nowMs = Date.now() } = {}) {
+  const dir = String(workspaceDir || '').trim();
+  if (!dir) return { exported: false, path: '', count: 0 };
+  const { writeFile, rename } = await import('node:fs/promises');
+  const { results } = await store.DB.prepare(
+    `SELECT activity_id, title, activity_type, official_ranges_json, aliases_json, summary, updated_at
+     FROM dayline_activities WHERE withdrawn = 0 AND activity_type IN ('server', 'tournament', 'collab')
+     ORDER BY updated_at DESC`,
+  ).all().catch(() => ({ results: [] }));
+  const cards = [];
+  for (const row of results || []) {
+    let ranges = [];
+    let aliases = [];
+    try { ranges = JSON.parse(row.official_ranges_json || '[]'); } catch { ranges = []; }
+    try { aliases = JSON.parse(row.aliases_json || '[]'); } catch { aliases = []; }
+    const dates = ranges
+      .flatMap((r) => [r?.startDate, r?.endDate])
+      .filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    cards.push({
+      card_id: String(row.activity_id),
+      status: 'approved',
+      updated_at: String(row.updated_at || new Date(nowMs).toISOString()),
+      canonical_name: String(row.title || ''),
+      display_name: String(row.title || ''),
+      activity_kind: String(row.activity_type || ''),
+      activity_id: String(row.activity_id),
+      content_type: row.activity_type === 'server' ? '스트리머 서버' : (row.activity_type === 'tournament' ? '대회' : '합방'),
+      description: String(row.summary || '').slice(0, 500),
+      aliases: [...new Set((aliases || []).map((a) => String(a || '').trim()).filter((a) => a && a !== row.title))],
+      active_from: dates[0] || '',
+      active_until: dates.at(-1) || '',
+    });
+  }
+  const outPath = join(dir, 'content_cards.export.json');
+  const tmpPath = join(dir, `.content_cards.export.${process.pid}.tmp`);
+  const payload = {
+    schema_version: 'cva.content_cards.v1',
+    generated_at: new Date(nowMs).toISOString(),
+    cards,
+  };
+  await writeFile(tmpPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+  await rename(tmpPath, outPath);
+  return { exported: true, path: outPath, count: cards.length };
 }

@@ -2463,6 +2463,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       title: stripServerOp(row.title) || row.title,
       kind: row.activity_type === 'tournament' ? '대회' : row.activity_type === 'server' ? '서버' : row.activity_type === 'collab' ? '합방' : '이벤트',
       activityType: row.activity_type,
+      sourceIds: Array.isArray(actSourceIds) ? actSourceIds : [],
       ...(isWatchpartyActivity ? { isWatchparty: true } : {}),
       ...(isStoryActivity ? { isStory: true } : {}),
       summary: stripServerOp(row.summary || ''),
@@ -2642,10 +2643,11 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         mergeLinkedActivityIds(b.eventIds || [], b, bEdit.verifiedIntervals || []);
       }
     }
+    const eventMetaById = new Map(events.map(ev => [ev.id, ev]));
     const nonVarietyServerSet = new Set(channelPack.taxonomy?.nonVarietyServerIds || []);
     for (const [storyId, storyRule] of Object.entries(storyRulesObj)) {
       if (!storyRule?.isPrimaryStory || !ecTopicActivityIds.has(storyId)) continue;
-      if (![...ecTopicActivityIds].some(id => nonVarietyServerSet.has(id))) continue;
+      if (![...ecTopicActivityIds].some(id => nonVarietyServerSet.has(id) || eventMetaById.get(id)?.activityType === 'server')) continue;
       let inclRe = null;
       try { inclRe = storyRule.titleIncludePattern ? new RegExp(storyRule.titleIncludePattern) : null; } catch { inclRe = null; }
       if ((!inclRe || !inclRe.test(v.title || '')) && !/하이라이트|핫클립/.test(v.title || '')) {
