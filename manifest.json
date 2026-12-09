@@ -40,8 +40,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "c1ede40641ef09eeb2b6b4ebe0b422222b8c35bb30a6a4514cd53ad3ddb263e5",
-      "bytes": 9433
+      "sha256": "6b8583583e0970f64c1e131f24eea982311d3487e8584a0daa956ec799b1d899",
+      "bytes": 10694
     },
     {
       "path": "docs/assets/chzzk-logo-ko.png",
@@ -425,8 +425,8 @@
     },
     {
       "path": "runtime/viewer/app.js",
-      "sha256": "de26203efdfd86ccbca3f4a285296715ae9d8ceaf0364b0904453b0933569c15",
-      "bytes": 23147
+      "sha256": "0ff6bf4418f0c656b8722ec1dd895a9ba971b88273b2db5e1dc73beee5037284",
+      "bytes": 23284
     },
     {
       "path": "runtime/viewer/archive-client.js",
@@ -1110,8 +1110,8 @@
     },
     {
       "path": "runtime/viewer/calendar.bundle.min.js",
-      "sha256": "4d808da3633ef48d29a6872f02bd12ff694975ca933f0c6e9cda0485d5629567",
-      "bytes": 196679
+      "sha256": "d48e21d132e02f085c698016052221844afad153c006337dc27bd29f98103635",
+      "bytes": 196770
     },
     {
       "path": "runtime/viewer/card-contrast.js",
@@ -1210,8 +1210,8 @@
     },
     {
       "path": "runtime/viewer/index.html",
-      "sha256": "49b2365461227d86e8042d9e95fd9962eb0cc9522cfea1844e30f6c2e2ec31a1",
-      "bytes": 13512
+      "sha256": "fe849ba878eb91ad49a43c7bc22e949af63ca4eced7c3e665727703952cf3326",
+      "bytes": 13509
     },
     {
       "path": "runtime/viewer/links.js",
@@ -1355,23 +1355,23 @@
     },
     {
       "path": "runtime/viewer/timeline/index.html",
-      "sha256": "b4847323b5d9df7103d779af81cefa8a982c2df8831916de829606ae1306c1fe",
+      "sha256": "b82e6ed469c968590811b0250d51c10b060149fd8cb91ae21a121c0582af0271",
       "bytes": 21373
     },
     {
       "path": "runtime/viewer/timeline/timeline.bundle.min.js",
-      "sha256": "725d479a4259423ce7ce69ec584549977a269ad50ad2ad79cf71f13191aed20b",
-      "bytes": 319935
+      "sha256": "8b6cdd9c3da600d5744c6c9addfbc2374c3949ac63a6e207a4b0f38c070b5cd2",
+      "bytes": 319995
     },
     {
       "path": "runtime/viewer/timeline/timeline.css",
-      "sha256": "569fe1c8be431255333b42872d5cb9bf4884670964c0467c324d63a38bca9596",
-      "bytes": 74679
+      "sha256": "672aed39db3cbed155e1ed61a25f6f6ba7b14fff3f613e2091bfb776fd57a125",
+      "bytes": 74812
     },
     {
       "path": "runtime/viewer/timeline/timeline.js",
-      "sha256": "620fac40abfae890740012dd18ae80352eaf8131f814eb6294c175c14d9759c9",
-      "bytes": 187088
+      "sha256": "a5d0772965cb4decf3e48a87db144669df27140e3421827945e10a0cf59ea238",
+      "bytes": 187185
     },
     {
       "path": "runtime/viewer/visual-props.css",

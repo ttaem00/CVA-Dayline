@@ -38,8 +38,11 @@ document.querySelector('#test-notification').addEventListener('click',async(even
     if(!pushReady()||Notification.permission!=='granted')throw new Error('먼저 이 브라우저에서 웹 알림을 허용해 주세요.');
     const reg=await registration();
     await navigator.serviceWorker.ready;
-    await reg.showNotification(((pack.shortName || pack.name || 'Creator') + ' 일정 · 알림 테스트'),{body:'이 알림이 Windows 화면에 표시되는지 확인해 주세요.',
-      icon:BASE+'/assets/cva-logo.svg',tag:((pack.slug || 'creator') + '-notification-test'),data:{url:BASE+'/'}});
+    const notifyTitle=`${pack.name||pack.shortName||'Creator'} 일정 · 알림 테스트`;
+    const notifyIcon=BASE+'/'+String(pack.heroSticker||'./assets/cva-logo.svg').replace(/^\.?\//,'');
+    const notifyTag=`${pack.slug||'creator'}-notification-test`;
+    await reg.showNotification(notifyTitle,{body:'이 알림이 Windows 화면에 표시되는지 확인해 주세요.',
+      icon:notifyIcon,tag:notifyTag,data:{url:BASE+'/'}});
     notificationStatus.textContent='브라우저에 테스트 알림 표시를 요청했습니다. 배너가 없으면 Windows 알림 설정을 확인해 주세요.';
   }catch(error){notificationStatus.textContent=error.message;}finally{button.disabled=false;}
 });
