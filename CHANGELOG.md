@@ -1,6 +1,13 @@
 # CVA-Dayline 변경 이력 (Changelog)
 
-이 저장소의 공식 배포 버전은 **v1.1.6** 입니다.
+이 저장소의 공식 배포 버전은 **v1.2.0** 입니다.
+
+## v1.2.0
+
+- **일반화된 일정·기록·큐레이션 CLI & 선택형 카페 공지 연동**: `plan-*`, `schedule-meta`, `record-*`, `link-*`, `curation-edit`, `activity-upsert`, `lock`, `withdraw`, `artwork-set` 명령과 선택형 네이버 카페 공지 리더(`cafe-scan` / `cafe-apply`, 쿠키/스토리지 비접근·관리자 확인 후 반영)를 추가했습니다. 수동 일정·잠금(`managerLocked`)·삭제/제외(`withdrawn` SHA-256 톰스톤)는 `public-seed.json.gz` 시드 복원 및 증분 동기화 이후에도 안전하게 보존됩니다.
+- **로컬 전용 `Dayline Studio` 직접 편집 UI (`/studio/`) 및 정적 배포 완전 분리**: 내 PC 루프백 서버(`127.0.0.1:18791`)에서만 4-레이어(소켓·Host·Origin·세션 CSRF 토큰) 보호 아래 예정 일정, 방송기록 1·2·3부 구간, AI 큐레이션·실시간 카드 미리보기·활동 그룹 묶기/합치기·유튜브 편집본 연결, 게임 대표 아트워크, 합방 빈 시간 탐색 UI를 제공하며, `export-static` 정적 배포본에는 편집 화면과 쓰기 경로가 0건으로 완전히 제외됩니다.
+- **무서버 합방 빈 시간 탐색(`collab-find`) & 표준 `.ics` 달력 구독**: 로컬 서버·정적 빌드(`export-static`) 모두에서 `public-schedule.json`(`cva.public-schedule.v1`)과 RFC 5545 `schedule.ics`를 자동 발행하고, 달력/기간 탐색 뷰어에 원클릭 `달력 구독` 모달을 추가했으며, 상대 스트리머 공개 URL·`.ics`와 대조해 전원 비는 시간대와 디스코드·카카오톡 제안 문구를 생성하는 `collab-find`를 지원합니다.
+- **Windows 바탕화면 달력 위젯 (`cva-dayline widget`)**: 기존 뷰어의 `?widget=1` 반투명 다크 글래스 모드를 내장 Edge WebView2 바탕화면 창(`DaylineWidget.exe`)으로 감싸 작업표시줄 숨김(`WS_EX_TOOLWINDOW`), 바탕화면 레이어 고정, 투명도·마우스 클릭 통과 잠금(`Ctrl+Alt+D`), 트레이 메뉴, Windows 시작 시 자동 실행, 날짜 클릭 후 `Studio` 빠른 편집 연동을 제공합니다.
 
 ## v1.1.6
 

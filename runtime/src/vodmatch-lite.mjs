@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadSharedEngine } from './deps.mjs';
-import { resolveWorkspacePaths } from './store.mjs';
+import { isKeyWithdrawnByHash, resolveWorkspacePaths } from './store.mjs';
 import { isOffStreamReplayTitle, pairReplayToBroadcast } from './vodmatch-vtt.mjs';
 
 const DAY_MS = 86_400_000;
@@ -210,13 +210,18 @@ export async function upsertVideoSafely(store, videoInput, nowArg = Date.now()) 
   const videoRow = await store.DB.prepare(
     'SELECT title, published_on, playback_status, metadata_json, match_status, search_text FROM dayline_archive_videos WHERE platform = ? AND video_id = ?'
   ).bind(platform, videoId).first();
-  const isAlreadyWithdrawn = availRow?.availability_status === 'withdrawn' || videoRow?.playback_status === 'withdrawn';
+  const isAlreadyWithdrawn = availRow?.availability_status === 'withdrawn'
+    || videoRow?.playback_status === 'withdrawn'
+    || await isKeyWithdrawnByHash(store.DB, [videoKey, videoId]);
   if (isAlreadyWithdrawn && !videoInput.explicitRestore) {
     return { videoKey, skipped: true, reason: 'withdrawn_preserved' };
   }
 
   let existingMeta = {};
   try { existingMeta = JSON.parse(videoRow?.metadata_json || '{}'); } catch { existingMeta = {}; }
+  if (existingMeta.managerLocked === true && !videoInput.explicitManagerOverride) {
+    return { videoKey, skipped: true, reason: 'manager_locked_preserved' };
+  }
 
   const isApproxOnly = Boolean(videoInput.isApproximate === true || videoInput.publishedAtApproximate === true);
   const existingPubAt = String(existingMeta.publishedAt || '').trim();
@@ -452,6 +457,10 @@ export async function runVodMatchLite(store, options = {}) {
     const editRels = videoRels.filter((r) => r.relation === 'broadcast_edit');
     const replayRels = videoRels.filter((r) => r.relation === 'broadcast_replay');
     const hasInterval = verifiedIntervalVideoIds.has(v.videoId);
+
+    if ((meta.managerLocked === true || meta.withdrawn === true) && !options.reverify && !evidenceByVideoKey[videoKey]) {
+      continue;
+    }
 
     // Heal videos that already carry verified/llm broadcast_edit relations while match_status stayed unmatched/date_only.
     if (v.matchStatus !== 'held' && ['unmatched', 'date_only', ''].includes(v.matchStatus) && editRels.length > 0 && !options.reverify && !evidenceByVideoKey[videoKey]) {
@@ -737,7 +746,9 @@ export async function computeAndSaveQuantitativeCurations(store, {
   const { results: records } = await store.DB.prepare(
     `SELECT source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
             details_json AS detailsJson, title, category
-     FROM broadcast_records WHERE ended_ms <= ? ORDER BY start_at ASC`
+     FROM broadcast_records
+     WHERE ended_ms <= ? AND COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1
+     ORDER BY start_at ASC`
   ).bind(nowMs).all();
 
   if (!records?.length) return { evaluated: 0, keyCount: 0, preservedLocked: 0 };
@@ -872,7 +883,7 @@ export async function computeAndSaveQuantitativeCurations(store, {
   }
 
   const { results: existingCurations } = await store.DB.prepare(
-    `SELECT broadcast_key, curation_source, manager_locked, scenes_json, game_chapters_json,
+    `SELECT broadcast_key, curation_source, manager_locked, withdrawn, scenes_json, game_chapters_json,
             score_snapshot_json, display_title, what_happened, why_watch, role_label, is_key
      FROM dayline_curations`
   ).all();
@@ -894,6 +905,8 @@ export async function computeAndSaveQuantitativeCurations(store, {
     try { details = JSON.parse(r.detailsJson || '{}'); } catch { details = {}; }
     const vodId = String(details.originalVodId || (/^[1-9]\d{0,19}$/.test(String(r.id)) ? r.id : '') || '');
     const key = vodId ? `chzzk:${vodId}` : `record:${r.source}:${r.id}`;
+    const existing = curMap.get(key) || curMap.get(`record:${r.source}:${r.id}`);
+    if (details?.withdrawn === true || existing?.withdrawn === 1) continue;
     const startMs = Date.parse(r.startAt);
     const endMs = Date.parse(r.endAt);
     const durationSec = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
@@ -924,7 +937,6 @@ export async function computeAndSaveQuantitativeCurations(store, {
       attribution: multiDate ? 'same-day-unattributed' : 'single-broadcast-verified',
       attributionTier: multiDate ? 'same_day_shared' : 'single_broadcast_primary',
     }));
-    const existing = curMap.get(key);
     let scenes = [];
     try { scenes = JSON.parse(existing?.scenes_json || '[]'); } catch { scenes = []; }
     const hasApprovedLokiScenes = Array.isArray(scenes) && scenes.some((s) => s?.approvalStatus === 'approved');
@@ -991,6 +1003,7 @@ export async function computeAndSaveQuantitativeCurations(store, {
       curationSource: existing?.curation_source || '',
       role: existing?.role_label || '',
       isKey: existing?.is_key === 1,
+      recordManagerLocked: details?.managerLocked === true,
       eligible,
       existing,
       metrics: {
@@ -1232,8 +1245,8 @@ export async function computeAndSaveQuantitativeCurations(store, {
       ...(livePeakMetric ? { peakViewers: livePeakMetric } : {}),
     };
 
-    if (ex && (ex.manager_locked === 1 || ex.curation_source === 'manager' || ex.curation_source === 'llm_blind')) {
-      const preserveScore = (ex.manager_locked === 1 || ex.curation_source === 'manager') && prevSnapshot.value != null;
+    if ((ex && (ex.manager_locked === 1 || ex.curation_source === 'manager' || ex.curation_source === 'llm_blind')) || it.recordManagerLocked) {
+      const preserveScore = (ex?.manager_locked === 1 || ex?.curation_source === 'manager' || it.recordManagerLocked) && prevSnapshot.value != null;
       const mergedLockedSnapshot = {
         ...prevSnapshot,
         value: preserveScore ? prevSnapshot.value : (Number.isFinite(it.score) ? it.score : prevSnapshot.value),
@@ -1243,11 +1256,18 @@ export async function computeAndSaveQuantitativeCurations(store, {
         metrics: freshMetrics,
         components: it.components,
       };
-      await store.DB.prepare(
-        `UPDATE dayline_curations SET score_snapshot_json = ?, updated_at = ? WHERE broadcast_key = ?`,
-      ).bind(JSON.stringify(mergedLockedSnapshot), nowIso, it.key).run();
+      if (ex) {
+        await store.DB.prepare(
+          `UPDATE dayline_curations SET score_snapshot_json = ?, manager_locked = CASE WHEN ? = 1 THEN 1 ELSE manager_locked END, updated_at = ? WHERE broadcast_key = ?`,
+        ).bind(JSON.stringify(mergedLockedSnapshot), it.recordManagerLocked ? 1 : 0, nowIso, it.key).run();
+      } else {
+        await store.DB.prepare(
+          `INSERT OR IGNORE INTO dayline_curations (broadcast_key, channel_id, is_key, curation_source, display_title, score_snapshot_json, manager_locked, withdrawn, updated_at)
+           VALUES (?, ?, 0, 'manager', ?, ?, 1, 0, ?)`,
+        ).bind(it.key, channelId, it.title || '', JSON.stringify(mergedLockedSnapshot), nowIso).run();
+      }
       preservedLocked += 1;
-      if (ex.is_key === 1) keyCount += 1;
+      if (ex?.is_key === 1) keyCount += 1;
       continue;
     }
     const isKey = it.hasApprovedLokiScenes || (!it.isWatchpartyDamped && topKeySet.has(it.key));
@@ -1277,6 +1297,7 @@ export async function computeAndSaveQuantitativeCurations(store, {
         display_title = COALESCE(NULLIF(dayline_curations.display_title, ''), excluded.display_title),
         score_snapshot_json = excluded.score_snapshot_json,
         updated_at = excluded.updated_at
+      WHERE dayline_curations.withdrawn = 0
     `).bind(
       it.key,
       channelId,

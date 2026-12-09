@@ -1,8 +1,8 @@
 {
   "name": "cva-dayline",
   "displayName": "CVA-Dayline",
-  "version": "1.1.6",
-  "description": "CHZZK·YouTube 방송 달력, 아카이브 검색, 기간 탐색 및 타임라인을 모든 스트리머용 로컬 서버(127.0.0.1:18791) 및 GitHub/Cloudflare Pages 정적 사이트로 생성·유지하는 Source-Available 플러그인입니다.",
+  "version": "1.2.0",
+  "description": "CHZZK·YouTube 방송 달력, 아카이브 검색, 기간 탐색, 타임라인, 로컬 Dayline Studio 편집, 무서버 합방 빈 시간 탐색(.ics/JSON), Windows 바탕화면 달력 위젯을 제공하는 Source-Available 플러그인입니다.",
   "logo": "runtime/viewer/assets/cva-logo.svg",
   "author": {
     "name": "TTaem CVA contributors",

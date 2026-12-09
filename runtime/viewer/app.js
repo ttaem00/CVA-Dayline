@@ -13,6 +13,73 @@ const BASE = !rawPackBase ? "" : (rawPackBase === "/" ? "" : "/" + rawPackBase.r
 const dataSource = globalThis.DaylineDataSource?.createDataSource
   ? globalThis.DaylineDataSource.createDataSource()
   : null;
+const isLoopbackHost = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+const isStaticMode = dataSource?.mode === 'static-json' || (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'static-json';
+const isWidgetMode = document?.documentElement?.dataset?.widget === '1';
+
+if (isLoopbackHost && !isStaticMode && !isWidgetMode) {
+  const tools = document.querySelector('.preview-header-tools');
+  if (tools && !document.querySelector('#preview-studio-link')) {
+    const studioLink = document.createElement('a');
+    studioLink.id = 'preview-studio-link';
+    studioLink.className = 'home-link';
+    studioLink.href = './studio/';
+    studioLink.textContent = 'Studio 편집';
+    tools.prepend(studioLink);
+  }
+}
+
+const widgetTopbar = document.querySelector('#widget-topbar');
+const widgetStudioLink = document.querySelector('#widget-edit-studio');
+if (isWidgetMode && widgetTopbar) {
+  widgetTopbar.hidden = false;
+  if (widgetStudioLink && isLoopbackHost && !isStaticMode) {
+    widgetStudioLink.hidden = false;
+  }
+}
+
+const subscribeOpenBtn = document.querySelector('#calendar-subscribe-open');
+const subscribeDialog = document.querySelector('#calendar-subscribe-dialog');
+if (subscribeOpenBtn && subscribeDialog) {
+  const pageBaseUrl = new URL('./', location.href.split('#')[0].split('?')[0]).href;
+  const icsUrl = new URL('schedule.ics', pageBaseUrl).href;
+  const feedUrl = new URL(isStaticMode ? 'public-schedule.json' : 'api/public-schedule', pageBaseUrl).href;
+  const webcalLink = document.querySelector('#subscribe-webcal-link');
+  const dlIcsLink = document.querySelector('#subscribe-download-ics');
+  const feedUrlInput = document.querySelector('#subscribe-feed-url');
+  const subStatus = document.querySelector('#calendar-subscribe-status');
+  const loopbackNote = document.querySelector('#subscribe-loopback-note');
+
+  if (dlIcsLink) dlIcsLink.href = icsUrl;
+  if (feedUrlInput) feedUrlInput.value = feedUrl;
+  if (webcalLink) {
+    webcalLink.href = isLoopbackHost ? icsUrl : icsUrl.replace(/^https?:\/\//i, 'webcal://');
+    if (isLoopbackHost) webcalLink.setAttribute('download', 'schedule.ics');
+  }
+  if (loopbackNote) loopbackNote.hidden = !isLoopbackHost;
+
+  subscribeOpenBtn.addEventListener('click', () => {
+    if (subStatus) subStatus.textContent = '';
+    subscribeDialog.showModal();
+  });
+  document.querySelector('#calendar-subscribe-close')?.addEventListener('click', () => subscribeDialog.close());
+  document.querySelector('#subscribe-copy-ics')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard?.writeText?.(icsUrl);
+      if (subStatus) subStatus.textContent = 'Google 캘린더 구독용 .ics 주소를 복사했습니다.';
+    } catch {
+      if (subStatus) subStatus.textContent = icsUrl;
+    }
+  });
+  document.querySelector('#subscribe-copy-feed')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard?.writeText?.(feedUrl);
+      if (subStatus) subStatus.textContent = '합방 조율용 공개 일정 URL을 복사했습니다.';
+    } catch {
+      if (subStatus) subStatus.textContent = feedUrl;
+    }
+  });
+}
 const monthInput = document.querySelector("#month");
 const calendar = document.querySelector("#calendar");
 const summary = document.querySelector("#schedule-summary");
@@ -240,6 +307,10 @@ async function loadSchedule() {
       loadPublishedGameArtwork({base:BASE})
     ]);
     currentSchedule = result.schedule;
+    const widgetNameNode = document.querySelector('#widget-streamer-name');
+    if (widgetNameNode) {
+      widgetNameNode.textContent = currentSchedule?.streamer || pack.name || 'DAYLINE';
+    }
     if (currentSchedule) {
       const upcoming = partitionPlans(currentSchedule.events).upcoming.filter(event=>eventKind(event)!=='off');
       const confirmed = upcoming.filter((event) => event.status === "confirmed").length;
@@ -431,3 +502,19 @@ updateSubscriptionState();
 function refreshDay(){if(currentSchedule && kstDate()!==renderedKstDate)render();}
 setInterval(()=>{if(!document.hidden){refreshDay();updateNextBroadcast();}},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshDay();updateNextBroadcast();}});
+if (isWidgetMode || (isLoopbackHost && !isStaticMode)) {
+  const triggerLiveReload = () => {
+    monthRecordsCache.clear();
+    monthObservationsCache.clear();
+    void loadSchedule();
+  };
+  if (typeof BroadcastChannel === 'function') {
+    const ch = new BroadcastChannel('cva-dayline-studio');
+    ch.addEventListener('message', (e) => {
+      if (e?.data?.type === 'mutated') triggerLiveReload();
+    });
+  }
+  if (isWidgetMode) {
+    setInterval(triggerLiveReload, 300_000);
+  }
+}

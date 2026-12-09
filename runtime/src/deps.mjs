@@ -39,6 +39,12 @@ export function resolveRuntimeLayout(rootDir = CVA_DAYLINE_ROOT) {
     modelPath: resolveFirstExisting([
       join(rootDir, 'engine/model.mjs'),
     ], 'model.mjs'),
+    studioApiPath: resolveFirstExisting([
+      join(rootDir, 'engine/studio-api.mjs'),
+    ], 'studio-api.mjs'),
+    publicScheduleFeedPath: resolveFirstExisting([
+      join(rootDir, 'engine/public-schedule-feed.mjs'),
+    ], 'public-schedule-feed.mjs'),
     channelPackIndexPath: resolveFirstExisting([
       join(rootDir, 'viewer/channel-pack/index.js'),
     ], 'channel-pack/index.js'),
@@ -48,6 +54,8 @@ export function resolveRuntimeLayout(rootDir = CVA_DAYLINE_ROOT) {
     cvaLogoPath: resolveFirstExisting([
       join(rootDir, 'viewer/assets/cva-logo.svg'),
     ], 'assets/cva-logo.svg'),
+    studioDir: existsSync(join(rootDir, 'studio')) ? join(rootDir, 'studio') : null,
+    desktopWidgetDir: existsSync(join(rootDir, 'desktop-widget')) ? join(rootDir, 'desktop-widget') : null,
   };
 }
 
@@ -57,13 +65,15 @@ export async function loadSharedEngine(rootDir = CVA_DAYLINE_ROOT) {
   if (rootDir === CVA_DAYLINE_ROOT && cachedPromise) return cachedPromise;
   const loader = async () => {
     const layout = resolveRuntimeLayout(rootDir);
-    const [periodApi, adaptiveScoring, archiveApi, collectorProvider, discoveryStore, model, channelPackLib, categoryAliases] = await Promise.all([
+    const [periodApi, adaptiveScoring, archiveApi, collectorProvider, discoveryStore, model, studioApi, publicScheduleFeed, channelPackLib, categoryAliases] = await Promise.all([
       import(pathToFileURL(layout.periodApiPath).href),
       import(pathToFileURL(layout.adaptiveScoringPath).href),
       import(pathToFileURL(layout.archiveApiPath).href),
       import(pathToFileURL(layout.collectorProviderPath).href),
       import(pathToFileURL(layout.discoveryStorePath).href),
       import(pathToFileURL(layout.modelPath).href),
+      import(pathToFileURL(layout.studioApiPath).href),
+      import(pathToFileURL(layout.publicScheduleFeedPath).href),
       import(pathToFileURL(layout.channelPackIndexPath).href),
       import(pathToFileURL(layout.categoryAliasesPath).href),
     ]);
@@ -75,6 +85,8 @@ export async function loadSharedEngine(rootDir = CVA_DAYLINE_ROOT) {
       collectorProvider,
       discoveryStore,
       model,
+      studioApi,
+      publicScheduleFeed,
       channelPackLib,
       categoryAliases,
     };

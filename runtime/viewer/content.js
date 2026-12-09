@@ -1,4 +1,4 @@
-const ASSETS = './assets/';
+const ASSETS = (typeof location!=='undefined'&&/\/(?:period|timeline|studio)\//.test(location.pathname)?'../assets/':'./assets/');
 export const CONTENT = {
   lol: {label:'리그 오브 레전드', tone:'blue', image:'lol.jpg'},
   lck: {label:'LCK', tone:'purple', image:'lck.webp'},
@@ -387,7 +387,7 @@ export function visualFor(item, privateImages = false) {
   const imageId=visual.imageId || (key==='game' ? (planArtwork?.imageId || registeredArtwork?.imageId) : '') || content.artwork?.imageId;
   return {key,label,...(key==='game' && item.endAt ? {category:category||''} : {}),
     ...(visual.displayName ? {displayName:visual.displayName} : {}),type:TYPES[type],tone:visual.accent === 'auto' ? content.tone : visual.accent,
-    image:imageId ? './' + (privateImages ? 'admin/api/images/' : 'images/') + imageId : ASSETS + content.image};
+    image:imageId ? (typeof location!=='undefined'&&/\/(?:period|timeline|studio)\//.test(location.pathname)?'../images/':'./images/') + imageId : ASSETS + content.image};
 }
 
 const CATEGORY_CONTENT = {

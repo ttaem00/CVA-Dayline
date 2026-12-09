@@ -718,7 +718,20 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const apiObsCutoffIso = fpInfo?.apiObsCutoffIso || new Date(now - 30 * DAY_MS).toISOString();
   const broadcastStmt = db.prepare(
     `SELECT source,record_id AS id,local_date AS date,start_at AS startAt,end_at AS endAt,title,category,
-      visual_json AS visualJson,details_json AS detailsJson FROM broadcast_records WHERE ended_ms<=? ORDER BY start_at,record_id`
+      visual_json AS visualJson,details_json AS detailsJson
+     FROM broadcast_records
+     WHERE ended_ms<=?
+       AND COALESCE(json_extract(details_json,'$.withdrawn'),0)<>1
+       AND NOT EXISTS (
+         SELECT 1 FROM dayline_curations dcw
+         WHERE dcw.withdrawn=1
+           AND dcw.broadcast_key IN (
+             'chzzk:'||broadcast_records.record_id,
+             'record:'||broadcast_records.source||':'||broadcast_records.record_id,
+             COALESCE(json_extract(broadcast_records.details_json,'$.broadcastId'),'')
+           )
+       )
+     ORDER BY start_at,record_id`
   ).bind(now);
   const dataStatements = [
     broadcastStmt,

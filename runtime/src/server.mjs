@@ -1,11 +1,15 @@
 import http from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
+import { applyApprovedCafeCandidates, scanCafeNotices } from './cafe-notice-reader.mjs';
 import { loadSharedEngine } from './deps.mjs';
+import { refreshWorkspaceSeedSnapshot } from './export-static.mjs';
+import { importWorkspaceImage, MAX_STUDIO_IMAGE_BYTES } from './image-store.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
 const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg', '.txt']);
@@ -41,6 +45,7 @@ const MIME_BY_EXT = Object.freeze({
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.woff2': 'font/woff2',
+  '.ics': 'text/calendar; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
 });
 
@@ -62,6 +67,48 @@ export function isAllowedLoopbackHost(hostHeader, boundPort = null) {
     return false;
   }
   return true;
+}
+
+export function isLoopbackSocketAddress(addr = '') {
+  const clean = String(addr || '').trim().toLowerCase();
+  return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1';
+}
+
+export function isValidLoopbackOrigin(originHeader, boundPort = null) {
+  const raw = String(originHeader || '').trim();
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:') return false;
+    return isAllowedLoopbackHost(u.host, boundPort);
+  } catch {
+    return false;
+  }
+}
+
+function tokensMatch(expected, actual) {
+  const a = Buffer.from(String(expected || ''), 'utf8');
+  const b = Buffer.from(String(actual || ''), 'utf8');
+  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function readRequestBuffer(req, maxBytes = 256_000) {
+  const cl = Number(req.headers?.['content-length'] || 0);
+  if (cl > maxBytes) throw Object.assign(new Error('BODY_TOO_LARGE'), { statusCode: 413 });
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) throw Object.assign(new Error('BODY_TOO_LARGE'), { statusCode: 413 });
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody(req, maxBytes = 256_000) {
+  const buf = await readRequestBuffer(req, maxBytes);
+  return JSON.parse(buf.toString('utf8'));
 }
 
 export function isUnsafeStaticPathname(pathname) {
@@ -133,15 +180,25 @@ function sendJson(res, status, payload, extraHeaders = {}, req = null) {
   return req?.method === 'HEAD' ? res.end() : res.end(rawBuf);
 }
 
-async function resolveStaticFile(webDirReal, channelPackDirReal, pathname) {
+async function resolveStaticFile(webDirReal, channelPackDirReal, pathname, { studioDirReal = null, viewerTemplateReal = null } = {}) {
   const cleanPath = pathname.endsWith('/') ? pathname + 'index.html' : pathname;
   const rel = cleanPath.replace(/^\/+/, '');
-  const roots = rel.startsWith('channel-pack/')
-    ? [
-        { baseReal: channelPackDirReal, rel: rel.slice('channel-pack/'.length) },
-        { baseReal: webDirReal, rel },
-      ]
-    : [{ baseReal: webDirReal, rel }];
+  let roots;
+  if (rel.startsWith('studio/')) {
+    roots = studioDirReal ? [{ baseReal: studioDirReal, rel: rel.slice('studio/'.length) }] : [];
+  } else if (rel === 'studio.css' || rel === 'studio-curation-ui.js') {
+    roots = [
+      ...(webDirReal ? [{ baseReal: webDirReal, rel }] : []),
+      ...(viewerTemplateReal ? [{ baseReal: viewerTemplateReal, rel }] : []),
+    ];
+  } else if (rel.startsWith('channel-pack/')) {
+    roots = [
+      { baseReal: channelPackDirReal, rel: rel.slice('channel-pack/'.length) },
+      { baseReal: webDirReal, rel },
+    ];
+  } else {
+    roots = [{ baseReal: webDirReal, rel }];
+  }
 
   for (const entry of roots) {
     if (!entry.baseReal) continue;
@@ -169,8 +226,13 @@ export async function startDaylineServer({
   const paths = resolveWorkspacePaths(workspace);
   const engine = await loadSharedEngine(rootDir);
   const store = await openDaylineStore(workspace, { rootDir });
+  const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
   const webDirReal = existsSync(paths.webDir) ? await realpath(paths.webDir) : null;
   const channelPackDirReal = existsSync(paths.channelPackDir) ? await realpath(paths.channelPackDir) : null;
+  const studioDirReal = engine.layout.studioDir && existsSync(engine.layout.studioDir) ? await realpath(engine.layout.studioDir) : null;
+  const viewerTemplateReal = existsSync(engine.layout.viewerTemplateDir) ? await realpath(engine.layout.viewerTemplateDir) : null;
+  const studioCsrfToken = randomBytes(32).toString('hex');
+  const studioLoopbackOnly = isAllowedLoopbackHost(host);
 
   async function loadChannelPack() {
     const packFiles = [
@@ -220,13 +282,188 @@ export async function startDaylineServer({
       if (!isAllowedLoopbackHost(req.headers.host, boundPort)) {
         return sendJson(res, 403, { error: 'FORBIDDEN_HOST' }, {}, req);
       }
-      if (!['GET', 'HEAD'].includes(req.method || '')) {
-        return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, HEAD' }, req);
-      }
 
       const url = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
       if (isUnsafeStaticPathname(url.pathname)) {
         return sendJson(res, 403, { error: 'FORBIDDEN_PATH' }, {}, req);
+      }
+
+      if (url.pathname.startsWith('/api/studio') || url.pathname === '/studio' || url.pathname.startsWith('/studio/')) {
+        if (!studioLoopbackOnly || !isLoopbackSocketAddress(req.socket?.remoteAddress)) {
+          return sendJson(res, 403, { error: 'STUDIO_LOOPBACK_ONLY' }, {}, req);
+        }
+        if (url.pathname === '/studio' && ['GET', 'HEAD'].includes(req.method || '')) {
+          res.writeHead(308, { ...LOCAL_SECURITY_HEADERS, Location: `/studio/${url.search}` });
+          return res.end();
+        }
+        if (url.pathname.startsWith('/api/studio')) {
+          if (url.pathname === '/api/studio/session' && req.method === 'GET') {
+            return sendJson(res, 200, {
+              ok: true,
+              mode: 'local-loopback',
+              csrfToken: studioCsrfToken,
+              streamerName: wsCfg?.streamer?.name || 'Creator',
+              slug: wsCfg?.streamer?.slug || 'creator',
+            }, {}, req);
+          }
+          if (url.pathname === '/api/studio/overview' && req.method === 'GET') {
+            const payload = await engine.studioApi.getStudioOverview(store.DB, url.searchParams, {
+              streamerName: wsCfg?.streamer?.name || 'Creator',
+            });
+            return sendJson(res, 200, payload, {}, req);
+          }
+          if (req.method !== 'POST') {
+            return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, POST' }, req);
+          }
+          const secFetch = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+          if (secFetch === 'cross-site' || secFetch === 'same-site') {
+            return sendJson(res, 403, { error: 'FORBIDDEN_FETCH_SITE' }, {}, req);
+          }
+          if (!isValidLoopbackOrigin(req.headers.origin, boundPort)) {
+            return sendJson(res, 403, { error: 'FORBIDDEN_ORIGIN' }, {}, req);
+          }
+          if (!tokensMatch(studioCsrfToken, req.headers['x-dayline-studio-token'])) {
+            return sendJson(res, 403, { error: 'INVALID_CSRF_TOKEN' }, {}, req);
+          }
+
+          const streamerName = wsCfg?.streamer?.name || 'Creator';
+          const channelId = wsCfg?.streamer?.channelId || '';
+          const invalidateAfterStudioWrite = async (refreshTax = false) => {
+            responseCache.clear();
+            staticCache.clear();
+            if (refreshTax) {
+              const { results: liveActs } = await store.DB.prepare(
+                `SELECT activity_id, activity_type, source_ids_json FROM dayline_activities WHERE withdrawn = 0`,
+              ).all().catch(() => ({ results: [] }));
+              const buckets = { storyIds: [], collabIds: [], serverIds: [], tournamentIds: [], watchpartyIds: [] };
+              for (const r of liveActs || []) {
+                let sIds = [];
+                try { sIds = JSON.parse(r.source_ids_json || '[]'); } catch {}
+                if (sIds.includes('watchparty')) buckets.watchpartyIds.push(r.activity_id);
+                else if (r.activity_type === 'event') buckets.storyIds.push(r.activity_id);
+                else if (r.activity_type === 'collab') buckets.collabIds.push(r.activity_id);
+                else if (r.activity_type === 'server') buckets.serverIds.push(r.activity_id);
+                else if (r.activity_type === 'tournament') buckets.tournamentIds.push(r.activity_id);
+              }
+              await syncTaxonomyAndPackFiles(paths.root, { ...buckets, exclusiveBuckets: true, rootDir }).catch(() => {});
+            }
+            await refreshWorkspaceSeedSnapshot(workspace, { rootDir }).catch(() => {});
+          };
+
+          if (url.pathname === '/api/studio/images') {
+            const rawBuf = await readRequestBuffer(req, MAX_STUDIO_IMAGE_BYTES);
+            const upRes = await importWorkspaceImage(workspace, store.DB, rawBuf, {
+              contentType: String(req.headers['content-type'] || ''),
+            });
+            return sendJson(res, 200, upRes, {}, req);
+          }
+          const body = await readJsonBody(req);
+          if (url.pathname === '/api/studio/plan/upsert') {
+            const out = await engine.studioApi.upsertSchedulePlanOp(store.DB, body, { streamerName, editorEmail: 'local-studio' });
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/plan/remove') {
+            const out = await engine.studioApi.removeSchedulePlanOp(store.DB, body, { streamerName, editorEmail: 'local-studio' });
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/schedule/meta') {
+            const out = await engine.studioApi.updateScheduleMetaOp(store.DB, body, { streamerName, editorEmail: 'local-studio' });
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/record/upsert') {
+            const out = await engine.studioApi.upsertRecordStudioOp(store.DB, body);
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/record/delete') {
+            const out = await engine.studioApi.deleteOrWithdrawRecordOp(store.DB, body);
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/curation/edit') {
+            const out = await engine.studioApi.editBroadcastCurationOp(store.DB, body, { channelId });
+            await invalidateAfterStudioWrite(Array.isArray(body?.activityIds));
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/activity/upsert') {
+            const out = await engine.studioApi.upsertActivityGroupOp(store.DB, body, { channelId });
+            await invalidateAfterStudioWrite(true);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/video/relink') {
+            const out = await engine.studioApi.relinkVideoStudioOp(store.DB, body);
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/lock') {
+            const out = await engine.studioApi.setLockOrWithdrawOp(store.DB, body);
+            await invalidateAfterStudioWrite(body?.targetType === 'activity');
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/artwork') {
+            const out = await engine.studioApi.setGameArtworkOp(store.DB, body);
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/cafe-scan') {
+            const out = await scanCafeNotices(workspace, {
+              enabled: true,
+              articleUrl: body?.articleUrl || '',
+              cdpPort: body?.cdpPort || undefined,
+              author: body?.author || undefined,
+            });
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/cafe-apply') {
+            const out = await applyApprovedCafeCandidates(workspace, {
+              confirmApproved: Boolean(body?.confirmApproved),
+              candidateIds: Array.isArray(body?.candidateIds) ? body.candidateIds : [],
+              publish: body?.publish !== false,
+              rootDir,
+            });
+            responseCache.clear();
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/collab-find') {
+            const localFeed = await engine.publicScheduleFeed.buildPublicScheduleFeed(store.DB, {
+              streamer: streamerName,
+              slug: wsCfg?.streamer?.slug || 'creator',
+              channelId,
+              publicUrl: `http://127.0.0.1:${boundPort}/`,
+            });
+            const peers = Array.isArray(body?.peers) ? body.peers.slice(0, 8) : [];
+            const peerFeeds = [];
+            const errors = [];
+            for (const p of peers) {
+              try {
+                peerFeeds.push(await engine.publicScheduleFeed.fetchRemoteScheduleFeed(p, { allowLoopback: true }));
+              } catch (err) {
+                errors.push({ source: p, error: err?.message || 'FETCH_FAILED' });
+              }
+            }
+            const slotsRes = engine.publicScheduleFeed.computeCollabFreeSlots([localFeed, ...peerFeeds], {
+              fromDate: body?.fromDate,
+              days: body?.days,
+              minMinutes: body?.minMinutes,
+              windowKst: body?.windowKst,
+              includeTentative: body?.includeTentative !== false,
+            });
+            return sendJson(res, 200, {
+              ok: true,
+              ...slotsRes,
+              errors,
+              ...engine.publicScheduleFeed.formatCollabProposalMessages(slotsRes),
+            }, {}, req);
+          }
+          return sendJson(res, 404, { error: 'UNKNOWN_STUDIO_ENDPOINT' }, {}, req);
+        }
+      }
+
+      if (!['GET', 'HEAD'].includes(req.method || '')) {
+        return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, HEAD' }, req);
       }
 
       if (url.pathname === '/api/health') {
@@ -295,6 +532,34 @@ export async function startDaylineServer({
         const payload = await engine.archiveApi.publicArchiveSummaries(store.DB, url.searchParams);
         return sendJson(res, 200, payload, {}, req);
       }
+      if (url.pathname === '/api/public-schedule' || url.pathname === '/public-schedule.json') {
+        const rev = await readRevision();
+        const feed = await engine.publicScheduleFeed.buildPublicScheduleFeed(store.DB, {
+          streamer: wsCfg?.streamer?.name || 'Creator',
+          slug: wsCfg?.streamer?.slug || 'creator',
+          channelId: wsCfg?.streamer?.channelId || '',
+          publicUrl: wsCfg?.streamer?.publicOrigin ? `${wsCfg.streamer.publicOrigin}${wsCfg.streamer.basePath || ''}/` : `http://127.0.0.1:${boundPort}/`,
+        });
+        return sendJson(res, 200, feed, { 'X-Corpus-Revision': rev }, req);
+      }
+      if (url.pathname === '/schedule.ics' || url.pathname === '/api/schedule.ics') {
+        const feed = await engine.publicScheduleFeed.buildPublicScheduleFeed(store.DB, {
+          streamer: wsCfg?.streamer?.name || 'Creator',
+          slug: wsCfg?.streamer?.slug || 'creator',
+          channelId: wsCfg?.streamer?.channelId || '',
+          publicUrl: wsCfg?.streamer?.publicOrigin ? `${wsCfg.streamer.publicOrigin}${wsCfg.streamer.basePath || ''}/` : `http://127.0.0.1:${boundPort}/`,
+        });
+        const icsText = engine.publicScheduleFeed.buildScheduleIcs(feed);
+        const icsBuf = Buffer.from(icsText, 'utf8');
+        res.writeHead(200, {
+          ...LOCAL_SECURITY_HEADERS,
+          'Content-Type': 'text/calendar; charset=utf-8',
+          'Content-Disposition': 'inline; filename="schedule.ics"',
+          'Cache-Control': 'no-cache',
+          'Content-Length': String(icsBuf.length),
+        });
+        return req.method === 'HEAD' ? res.end() : res.end(icsBuf);
+      }
       if (url.pathname === '/api/schedule') {
         const rev = await readRevision();
         const hit = responseCache.get(`${rev}:/api/schedule`);
@@ -338,7 +603,8 @@ export async function startDaylineServer({
                    (SELECT dc.display_title FROM dayline_curations dc WHERE dc.withdrawn = 0 AND dc.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY dc.manager_locked DESC, (CASE WHEN dc.curation_source IN ('manager','llm_blind','hybrid') THEN 1 ELSE 0 END) DESC, dc.updated_at DESC LIMIT 1) AS curatedTitle,
                    (SELECT av.title FROM dayline_archive_videos av WHERE av.platform = 'chzzk' AND av.video_id = broadcast_records.record_id AND COALESCE(av.playback_status, '') <> 'withdrawn' LIMIT 1) AS vodTitle,
                    (SELECT da.title FROM dayline_activity_memberships am JOIN dayline_activities da ON da.activity_id = am.activity_id WHERE da.withdrawn = 0 AND am.participation_role = 'actual_participation' AND da.activity_type IN ('server','tournament') AND am.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY CASE da.activity_type WHEN 'server' THEN 0 ELSE 1 END, am.is_actual_participation DESC, da.updated_at DESC LIMIT 1) AS activityTitle,
-                   (SELECT da.activity_type FROM dayline_activity_memberships am JOIN dayline_activities da ON da.activity_id = am.activity_id WHERE da.withdrawn = 0 AND am.participation_role = 'actual_participation' AND da.activity_type IN ('server','tournament') AND am.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY CASE da.activity_type WHEN 'server' THEN 0 ELSE 1 END, am.is_actual_participation DESC, da.updated_at DESC LIMIT 1) AS activityType
+                   (SELECT da.activity_type FROM dayline_activity_memberships am JOIN dayline_activities da ON da.activity_id = am.activity_id WHERE da.withdrawn = 0 AND am.participation_role = 'actual_participation' AND da.activity_type IN ('server','tournament') AND am.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY CASE da.activity_type WHEN 'server' THEN 0 ELSE 1 END, am.is_actual_participation DESC, da.updated_at DESC LIMIT 1) AS activityType,
+                   (SELECT dcw.withdrawn FROM dayline_curations dcw WHERE dcw.withdrawn = 1 AND dcw.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) LIMIT 1) AS curationWithdrawn
             FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ?
             ORDER BY start_at ASC LIMIT 2000
           `).bind(month + '-%', Date.now()).all());
@@ -350,7 +616,9 @@ export async function startDaylineServer({
             ORDER BY start_at ASC LIMIT 2000
           `).bind(month + '-%', Date.now()).all());
         }
-        const records = (results || []).map(({ visualJson, detailsJson, curatedTitle, vodTitle, activityTitle, activityType, ...r }) => {
+        const records = (results || []).flatMap(({ visualJson, detailsJson, curatedTitle, vodTitle, activityTitle, activityType, curationWithdrawn, ...r }) => {
+          const details = JSON.parse(detailsJson || '{}');
+          if (details?.withdrawn === true || curationWithdrawn === 1) return [];
           const cTitle = isRealTitle(curatedTitle) ? String(curatedTitle).trim() : '';
           const vTitle = isRealTitle(vodTitle) ? String(vodTitle).trim() : '';
           const aTitle = typeof activityTitle === 'string' && activityTitle.trim() ? activityTitle.trim() : '';
@@ -360,16 +628,16 @@ export async function startDaylineServer({
           if (cTitle && (cTitle !== rawTitle || isGreetingOrEmpty(rawTitle))) resolvedTitle = cTitle;
           else if (vTitle && isGreetingOrEmpty(rawTitle)) resolvedTitle = vTitle;
           else if (!isRealTitle(rawTitle) && (cTitle || vTitle)) resolvedTitle = cTitle || vTitle;
-          return {
+          return [{
             ...r,
-            ...JSON.parse(detailsJson || '{}'),
+            ...details,
             visual: JSON.parse(visualJson || '{}'),
             title: resolvedTitle,
             ...(resolvedTitle !== rawTitle ? { rawTitle } : {}),
             ...(cTitle ? { displayTitle: cTitle } : {}),
             ...(aTitle ? { activityTitle: aTitle } : {}),
             ...(aType ? { activityType: aType } : {}),
-          };
+          }];
         });
         return sendCachedJson(res, req, rev, recCacheKey, { month, records }, pubHeaders);
       }
@@ -409,7 +677,7 @@ export async function startDaylineServer({
         return res.end();
       }
 
-      const filePath = await resolveStaticFile(webDirReal, channelPackDirReal, url.pathname);
+      const filePath = await resolveStaticFile(webDirReal, channelPackDirReal, url.pathname, { studioDirReal, viewerTemplateReal });
       if (!filePath) {
         return sendJson(res, 404, { error: 'NOT_FOUND' });
       }
@@ -427,8 +695,9 @@ export async function startDaylineServer({
         }
         staticCache.set(filePath, entry);
       }
-      const cacheControl = ext === '.html'
-        ? 'no-cache'
+      const isStudioAsset = url.pathname.startsWith('/studio/') || url.pathname === '/studio.css' || url.pathname === '/studio-curation-ui.js';
+      const cacheControl = ext === '.html' || isStudioAsset
+        ? 'no-store'
         : (url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
       if (matchesIfNoneMatch(req, entry.etag)) {
         res.writeHead(304, {
@@ -452,7 +721,7 @@ export async function startDaylineServer({
       if (req.method === 'HEAD') return res.end();
       return res.end(bodyBuf);
     } catch (error) {
-      return sendJson(res, 500, { error: error?.message || 'INTERNAL_ERROR' });
+      return sendJson(res, error?.statusCode || 500, { error: error?.message || 'INTERNAL_ERROR' });
     }
   });
 
@@ -490,7 +759,10 @@ export async function startDaylineServer({
     origin: `http://${host}:${boundPort}`,
     server,
     async close() {
-      await new Promise((resClose) => server.close(() => resClose()));
+      await new Promise((resClose) => {
+        server.close(() => resClose());
+        server.closeAllConnections?.();
+      });
       store.close();
     },
   };

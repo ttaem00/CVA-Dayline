@@ -12,14 +12,25 @@ import { applyScoringProfile, exportScoringDiagnostics } from '../src/score-prof
 import { startDaylineServer } from '../src/server.mjs';
 import { generateServiceConfig } from '../src/service-templates.mjs';
 import { runSetup } from '../src/setup.mjs';
+import { runStudioCliCommand, STUDIO_CLI_COMMANDS } from '../src/studio-cli.mjs';
 import { runSyncOnce } from '../src/sync.mjs';
 import { applyVodMatchLinks, exportVodMatchCandidates, planLocalSttVodMatch, runLocalSttVodMatch } from '../src/vodmatch-assist.mjs';
 import { runVodMatchVtt } from '../src/vodmatch-vtt.mjs';
 import { redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
 
+const REPEATABLE_FLAGS = new Set(['peer']);
+
 function parseCliArgs(argv) {
   const positionals = [];
   const flags = {};
+  const assignFlag = (k, val) => {
+    if (REPEATABLE_FLAGS.has(k)) {
+      const prev = flags[k];
+      flags[k] = Array.isArray(prev) ? [...prev, val] : (prev !== undefined ? [prev, val] : [val]);
+    } else {
+      flags[k] = val;
+    }
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (!token.startsWith('--')) {
@@ -28,16 +39,16 @@ function parseCliArgs(argv) {
     }
     const eq = token.indexOf('=');
     if (eq > 0) {
-      flags[token.slice(2, eq)] = token.slice(eq + 1);
+      assignFlag(token.slice(2, eq), token.slice(eq + 1));
       continue;
     }
     const key = token.slice(2);
     const next = argv[i + 1];
     if (next !== undefined && !next.startsWith('--')) {
-      flags[key] = next;
+      assignFlag(key, next);
       i += 1;
     } else {
-      flags[key] = true;
+      assignFlag(key, true);
     }
   }
   return { command: positionals[0] || '', positionals: positionals.slice(1), flags };
@@ -69,7 +80,25 @@ function usage() {
   cva-dayline vodmatch-apply --workspace <dir> --input <matches.json>
   cva-dayline vodmatch-stt-plan --workspace <dir> [--months 3] [--max-broadcasts 0]
   cva-dayline vodmatch-stt --workspace <dir> --confirm-heavy-stt [--months 3] [--max-broadcasts 10]
-  cva-dayline publish-pages --workspace <dir> --target github|cloudflare [--out <dir>] [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink] [--schedule] [--cron "0 */6 * * *"] [--workflow-out <path>] [--workspace-rel <dir>] [--project-name <cf-name>] [--deploy]`);
+  cva-dayline publish-pages --workspace <dir> --target github|cloudflare [--out <dir>] [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink] [--schedule] [--cron "0 */6 * * *"] [--workflow-out <path>] [--workspace-rel <dir>] [--project-name <cf-name>] [--deploy]
+  cva-dayline plan-list --workspace <dir> [--month YYYY-MM]
+  cva-dayline plan-upsert --workspace <dir> --date YYYY-MM-DD --title <text> [--kind broadcast|off] [--status confirmed|tentative] [--time HH:MM] [--condition <text>] [--details <text>] [--game <name>] [--image-file <imgPath>] [--draft]
+  cva-dayline plan-remove --workspace <dir> --id <eventId> [--draft]
+  cva-dayline schedule-meta --workspace <dir> [--notice <text>] [--streamer <name>] [--deco-month YYYY-MM] [--deco-title <text>] [--deco-theme orange|...] [--deco-file <imgPath>] [--remove] [--draft]
+  cva-dayline record-list --workspace <dir> [--month YYYY-MM] [--q <text>] [--filter all|locked|withdrawn|uncurated]
+  cva-dayline record-upsert --workspace <dir> --start-at <ISO+09:00> --end-at <ISO+09:00> --title <text> [--source manual|chzzk_vod|...] [--id <recordId>] [--display-name <text>] [--category <name>] [--changes <json>] [--locked] [--withdrawn]
+  cva-dayline record-delete --workspace <dir> --id <recordId> [--source manual] [--hard]
+  cva-dayline link-upsert --workspace <dir> (--date YYYY-MM-DD --url <url> [--label <name>] | --video <videoId> [--broadcast <bKey,...> | --standalone] [--relation broadcast_edit|broadcast_replay])
+  cva-dayline link-remove --workspace <dir> (--date YYYY-MM-DD [--url <url>] | --video <videoId> [--standalone])
+  cva-dayline curation-edit --workspace <dir> --broadcast <bKey> [--display-title <text>] [--role-label <text>] [--what-happened <text>] [--why-watch <text>] [--key true|false] [--activities <actId,...>] [--locked true|false]
+  cva-dayline activity-upsert --workspace <dir> [--id <actId>] --title <text> --type server|collab|tournament|story|watchparty [--summary <text>] [--broadcasts <bKey,...>] [--aliases <a,b>] [--merge-from <oldActId>]
+  cva-dayline lock --workspace <dir> --type broadcast|video --key <id> [--off]
+  cva-dayline withdraw --workspace <dir> --type broadcast|video|activity --key <id> [--restore]
+  cva-dayline artwork-set --workspace <dir> --game <name> (--file <imgPath> | --image-id <id> | --remove)
+  cva-dayline cafe-scan --workspace <dir> --url <cafeUrl> [--cdp-port 9222] [--author <nick>] [--out <candidates.json>]
+  cva-dayline cafe-apply --workspace <dir> [--input <candidates.json>] [--ids <id1,id2>] --confirm [--draft]
+  cva-dayline collab-find [--workspace <dir>] [--peer <url-or-file> ...] [--from YYYY-MM-DD] [--days 14] [--min-minutes 120] [--window 18:00-24:00] [--no-tentative] [--out <slots.json>]
+  cva-dayline widget --workspace <dir> [--port 18791] [--opacity 0.85] [--build] [--self-test] [--package-zip <zipPath>] [--startup enable|disable] [--no-launch]`);
 }
 
 async function main() {
@@ -410,6 +439,26 @@ async function main() {
       projectName: flags['project-name'],
       deploy: Boolean(flags.deploy),
     });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (STUDIO_CLI_COMMANDS.has(command)) {
+    const res = await runStudioCliCommand(command, workspace, flags);
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'collab-find') {
+    const { runCollabFindCli } = await import('../src/free-slot-finder.mjs');
+    const res = await runCollabFindCli(workspace, flags);
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'widget') {
+    const { runDesktopWidgetCli } = await import('../src/desktop-widget.mjs');
+    const res = await runDesktopWidgetCli(workspace, flags);
     console.log(JSON.stringify(res, null, 2));
     return;
   }

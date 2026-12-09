@@ -1847,3 +1847,117 @@ body:not(.admin-body) .calendar-stage.is-searching > .hero { display:none; }
   content-visibility:auto;
   contain-intrinsic-size:auto 136px;
 }
+
+.subscribe-open-btn {
+  cursor:pointer;
+}
+.subscribe-actions-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));
+  gap:10px;
+  margin:14px 0;
+}
+.subscribe-link-btn {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  text-decoration:none;
+}
+.subscribe-url-field {
+  display:grid;
+  gap:6px;
+  font-size:12px;
+  font-weight:700;
+}
+.subscribe-copy-row {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+  margin-top:10px;
+}
+
+/* Windows Desktop Wallpaper Widget (?widget=1) translucent dark glass mode */
+html[data-widget="1"],
+html[data-widget="1"] body {
+  background:transparent!important;
+  color:#f2f4f8;
+  overflow-x:hidden;
+}
+html[data-widget="1"] .preview-topbar,
+html[data-widget="1"] .hero,
+html[data-widget="1"] .archive-discovery,
+html[data-widget="1"] #app-install-entry,
+html[data-widget="1"] .notification-panel,
+html[data-widget="1"] .calendar-hint,
+html[data-widget="1"] .skip-link {
+  display:none!important;
+}
+html[data-widget="1"] main {
+  padding:8px 10px 10px!important;
+  max-width:none!important;
+}
+html[data-widget="1"] .calendar-stage {
+  min-height:0!important;
+  gap:8px!important;
+}
+html[data-widget="1"] .widget-topbar {
+  display:flex!important;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:8px 12px;
+  border-radius:14px;
+  background:rgba(15, 22, 34, 0.78);
+  backdrop-filter:blur(16px);
+  -webkit-backdrop-filter:blur(16px);
+  border:1px solid rgba(255, 255, 255, 0.14);
+}
+html[data-widget="1"] .widget-brand {
+  display:flex;
+  align-items:baseline;
+  gap:8px;
+}
+html[data-widget="1"] .widget-actions {
+  display:flex;
+  align-items:center;
+  gap:6px;
+}
+html[data-widget="1"] .calendar-stage .sheet {
+  background:rgba(15, 22, 34, 0.76)!important;
+  backdrop-filter:blur(18px);
+  -webkit-backdrop-filter:blur(18px);
+  border:1px solid rgba(255, 255, 255, 0.14)!important;
+  border-radius:16px!important;
+  padding:10px!important;
+}
+html[data-widget="1"] .calendar {
+  min-width:0!important;
+  --overview-row-height:clamp(68px, 12vh, 108px)!important;
+}
+html[data-widget="1"] .calendar-day,
+html[data-widget="1"] .calendar-blank {
+  background:rgba(24, 32, 46, 0.56)!important;
+}
+html[data-widget="1"] .calendar-event[class*="tone-"] {
+  min-height:54px!important;
+}
+html[data-widget="1"] #cva-dayline-attribution {
+  padding:8px 12px 10px;
+  font-size:11px;
+  background:rgba(15, 22, 34, 0.64);
+  border-radius:12px;
+  border:1px solid rgba(255, 255, 255, 0.1);
+}
+.widget-day-edit-link {
+  display:inline-flex;
+  align-items:center;
+  margin-top:12px;
+  padding:8px 12px;
+  border-radius:10px;
+  background:var(--accent-soft);
+  color:var(--accent);
+  font-weight:800;
+  text-decoration:none;
+}
+

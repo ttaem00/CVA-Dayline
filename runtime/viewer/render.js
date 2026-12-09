@@ -73,7 +73,7 @@ function appendLinks(target, links = [], {dateDetail=false} = {}) {
       const name=link.label || ({youtube:'영상 보기',chzzk:'방송 다시보기',cafe:'일정 원문'})[link.kind];
       const anchor=el('a','related-link related-link-'+link.kind);
       const icon=el(link.kind==='cafe'?'span':'img','related-link-icon',link.kind==='cafe'?'N':'');
-      if(link.kind!=='cafe'){icon.src='./assets/'+link.kind+'-icon.png';icon.alt='';}
+      if(link.kind!=='cafe'){icon.src=(typeof location!=='undefined'&&/\/(?:period|timeline|studio)\//.test(location.pathname)?'../assets/':'./assets/')+link.kind+'-icon.png';icon.alt='';}
       icon.setAttribute('aria-hidden','true');
       const publication=link.publishedOn?' · 업로드 '+link.publishedOn:'';
       const copy=el('span','related-link-copy');copy.append(el('span','related-link-source',source+publication),el('strong','related-link-title',name));
@@ -309,6 +309,15 @@ export function openDay(date, events, records, links=[], origin=document.activeE
     const list=el('ul','day-detail-list');announcements.forEach(event=>list.append(outlookLabel(event) ? broadcastNotice(event,true) : eventCard(event,false,true)));archive.append(list);content.append(archive);
   }
   if(!events.length && !records.length && !links.length && !outcome)content.append(el('p','empty-state',date>=kstDate()?'아직 등록된 방송 일정이 없어요.':'확인된 방송기록이 없어요. 휴방으로 확정된 날짜는 아닙니다.'));
+  const isLoopback = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+  const dataMode = (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim();
+  if (document?.documentElement?.dataset?.widget === '1' && isLoopback && dataMode !== 'static-json') {
+    const studioJump = el('a', 'widget-day-edit-link', '이 날 일정 Studio에서 편집 ↗');
+    studioJump.href = `./studio/?date=${encodeURIComponent(date)}`;
+    studioJump.target = '_blank';
+    studioJump.rel = 'noopener noreferrer';
+    content.append(studioJump);
+  }
   if(fresh){
     const stage=document.querySelector('.calendar-stage');stage.append(dialog);stage.classList.add('day-panel-open');
     dialog.addEventListener('cancel',event=>{event.preventDefault();closeDayPanel(true);});

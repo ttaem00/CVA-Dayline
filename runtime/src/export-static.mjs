@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { loadSharedEngine } from './deps.mjs';
 import { setOrInsertMetaTag } from './init.mjs';
-import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+import { hashWithdrawnKey, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
 const HEAD_BOOT_CSP_HASH = "'sha256-r6BzimCOyixOkQ4lp6f+ypyBu8aPtr40K4S5074b08A='";
 const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://nng-phinf.pstatic.net https://video-phinf.pstatic.net data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none';`;
@@ -54,6 +54,25 @@ export async function collectWithdrawnKeys(store) {
   for (const row of sums.results || []) {
     keys.add(`summary:${row.video_no}`);
     keys.add(`chzzk:${row.video_no}`);
+  }
+  const recs = await store.DB.prepare(
+    `SELECT source, record_id, json_extract(details_json, '$.broadcastId') AS broadcast_id
+     FROM broadcast_records WHERE COALESCE(json_extract(details_json, '$.withdrawn'), 0) = 1`
+  ).all().catch(() => ({ results: [] }));
+  for (const row of recs.results || []) {
+    if (row.record_id) keys.add(String(row.record_id));
+    if (row.source && row.record_id) {
+      keys.add(`${row.source}:${row.record_id}`);
+      keys.add(`record:${row.source}:${row.record_id}`);
+      if (/^[1-9]\d{0,19}$/.test(String(row.record_id))) keys.add(`chzzk:${row.record_id}`);
+    }
+    if (row.broadcast_id) keys.add(String(row.broadcast_id));
+  }
+  const curs = await store.DB.prepare(
+    `SELECT broadcast_key FROM dayline_curations WHERE withdrawn = 1`
+  ).all().catch(() => ({ results: [] }));
+  for (const row of curs.results || []) {
+    if (row.broadcast_key) keys.add(String(row.broadcast_key));
   }
   return keys;
 }
@@ -176,8 +195,9 @@ function filterPayloadTombstones(payload, withdrawnKeys) {
         : {}),
     };
     if ('scenes' in cleanBroadcast) delete cleanBroadcast.scenes;
+    if (hasWithdrawnKeyOrUrl(b)) return null;
     return cleanBroadcast;
-  });
+  }).filter(Boolean);
   return {
     ...payload,
     broadcasts,
@@ -195,11 +215,12 @@ async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
       const fullSrc = join(curSrc, entry.name);
       const rel = relative(srcWebDir, fullSrc).replaceAll('\\', '/');
       if (entry.isDirectory()) {
-        if (rel === 'data') continue;
+        if (rel === 'data' || ['admin', 'collab', 'studio'].includes(entry.name.toLowerCase())) continue;
         await mkdir(join(stagingDir, rel), { recursive: true });
         await walk(fullSrc);
         continue;
       }
+      if (['studio.css', 'studio-curation-ui.js'].includes(entry.name)) continue;
       const target = join(stagingDir, rel);
       await mkdir(dirname(target), { recursive: true });
       if (entry.name.endsWith('.html')) {
@@ -407,6 +428,9 @@ export async function exportStaticSite({
             item.summary.scenes = item.summary.scenes.filter((s) => s?.approvalStatus === 'approved' && !s?.localReadback);
           }
         } else if (item.kind === 'record') {
+          if (item.withdrawn === true || withdrawnKeys.has(item.key) || withdrawnKeys.has(`${item.record?.source}:${item.record?.id}`) || (item.record?.id && withdrawnKeys.has(item.record.id))) {
+            continue;
+          }
           item.links = stripWithdrawnFromRecordLinks(item.links, withdrawnKeys);
         }
         archiveItems.push(item);
@@ -445,19 +469,22 @@ export async function exportStaticSite({
                  (SELECT av.title FROM dayline_archive_videos av WHERE av.platform = 'chzzk' AND av.video_id = broadcast_records.record_id AND COALESCE(av.playback_status, '') <> 'withdrawn' LIMIT 1) AS vodTitle,
                  (SELECT da.title FROM dayline_activity_memberships am JOIN dayline_activities da ON da.activity_id = am.activity_id WHERE da.withdrawn = 0 AND am.participation_role = 'actual_participation' AND da.activity_type IN ('server','tournament') AND am.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY CASE da.activity_type WHEN 'server' THEN 0 ELSE 1 END, am.is_actual_participation DESC, da.updated_at DESC LIMIT 1) AS activityTitle,
                  (SELECT da.activity_type FROM dayline_activity_memberships am JOIN dayline_activities da ON da.activity_id = am.activity_id WHERE da.withdrawn = 0 AND am.participation_role = 'actual_participation' AND da.activity_type IN ('server','tournament') AND am.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY CASE da.activity_type WHEN 'server' THEN 0 ELSE 1 END, am.is_actual_participation DESC, da.updated_at DESC LIMIT 1) AS activityType
-          FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ?
+          FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ? AND COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1
           ORDER BY start_at ASC LIMIT 2000
         `).bind(month + '-%', nowMs).all());
       } catch {
         ({ results: recRows } = await store.DB.prepare(`
           SELECT source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
                  title, category, visual_json AS visualJson, details_json AS detailsJson, updated_at AS updatedAt
-          FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ?
+          FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ? AND COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1
           ORDER BY start_at ASC LIMIT 2000
         `).bind(month + '-%', nowMs).all());
       }
       const records = (recRows || []).map(({ visualJson, detailsJson, curatedTitle, vodTitle, activityTitle, activityType, ...r }) => {
         const details = JSON.parse(detailsJson || '{}');
+        if (details.withdrawn === true || withdrawnKeys.has(r.id) || withdrawnKeys.has(`${r.source}:${r.id}`) || (details.broadcastId && withdrawnKeys.has(details.broadcastId))) {
+          return null;
+        }
         const cTitle = isRealTitle(curatedTitle) ? String(curatedTitle).trim() : '';
         const vTitle = isRealTitle(vodTitle) ? String(vodTitle).trim() : '';
         const aTitle = typeof activityTitle === 'string' && activityTitle.trim() ? activityTitle.trim() : '';
@@ -478,21 +505,55 @@ export async function exportStaticSite({
           ...(aTitle ? { activityTitle: aTitle } : {}),
           ...(aType ? { activityType: aType } : {}),
         };
-      });
+      }).filter(Boolean);
       await writeJsonArtifact(`data/records/${month}.json`, { month, records });
       exportedMonths.push(month);
     }
 
-    // 5. Schedule & Game artwork.
+    // 5. Schedule, public-schedule.json, schedule.ics & Game artwork.
+    const sanitizeScheduleLinks = (schedObj) => {
+      if (!schedObj || typeof schedObj !== 'object') return schedObj;
+      const out = { ...schedObj };
+      if (Array.isArray(out.events)) {
+        out.events = out.events.map((ev) => (
+          ev && Array.isArray(ev.links)
+            ? { ...ev, links: stripWithdrawnFromRecordLinks(ev.links, withdrawnKeys) }
+            : ev
+        ));
+      }
+      if (out.linksByDate && typeof out.linksByDate === 'object') {
+        const cleanedByDate = {};
+        for (const [dt, links] of Object.entries(out.linksByDate)) {
+          const kept = stripWithdrawnFromRecordLinks(links, withdrawnKeys);
+          if (kept.length) cleanedByDate[dt] = kept;
+        }
+        out.linksByDate = Object.keys(cleanedByDate).length ? cleanedByDate : undefined;
+      }
+      return out;
+    };
     const schedRow = await store.DB.prepare(
-      'SELECT published_version, published_json, published_at FROM schedule_state WHERE id = 1'
+      'SELECT draft_version, draft_json, published_version, published_json, published_at FROM schedule_state WHERE id = 1'
     ).first();
-    const publishedSchedule = schedRow?.published_json ? JSON.parse(schedRow.published_json) : null;
+    const publishedSchedule = schedRow?.published_json ? sanitizeScheduleLinks(JSON.parse(schedRow.published_json)) : null;
     await writeJsonArtifact('data/schedule.json', {
       schedule: publishedSchedule,
       version: schedRow?.published_version || 0,
       publishedAt: schedRow?.published_at || null,
     });
+    if (engine.publicScheduleFeed) {
+      const publicFeed = await engine.publicScheduleFeed.buildPublicScheduleFeed(store.DB, {
+        streamer: channelPack?.streamer?.name || 'Creator',
+        slug: channelPack?.streamer?.slug || 'creator',
+        channelId: channelPack?.streamer?.channelId || '',
+        publicUrl: channelPack?.streamer?.publicOrigin || '',
+        nowMs,
+      });
+      await writeJsonArtifact('data/public-schedule.json', publicFeed);
+      await writeJsonArtifact('public-schedule.json', publicFeed);
+      const icsText = engine.publicScheduleFeed.buildScheduleIcs(publicFeed, { nowMs });
+      await writeFile(join(stagingDir, 'schedule.ics'), icsText, 'utf8');
+      writtenFiles['schedule.ics'] = sha256Hex(icsText);
+    }
 
     const { results: artworkRows } = await store.DB.prepare(
       'SELECT game_name AS name, image_id AS imageId FROM schedule_game_artwork ORDER BY game_key'
@@ -532,6 +593,10 @@ export async function exportStaticSite({
       '/data/manifest.json',
       '  Cache-Control: public, max-age=60',
       '',
+      '/schedule.ics',
+      '  Content-Type: text/calendar; charset=utf-8',
+      '  Cache-Control: public, max-age=300',
+      '',
     ].join('\n');
     await writeFile(join(stagingDir, '_headers'), headersContent, 'utf8');
 
@@ -545,10 +610,12 @@ export async function exportStaticSite({
       { results: seedActivities },
       { results: seedMemberships },
       { results: seedCurations },
+      { results: seedWithdrawnHashes },
+      { results: seedImages },
     ] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, visual_json, details_json
-         FROM broadcast_records ORDER BY ended_ms ASC`,
+         FROM broadcast_records WHERE COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1 ORDER BY ended_ms ASC`,
       ).all(),
       store.DB.prepare(
         `SELECT platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status
@@ -604,13 +671,29 @@ export async function exportStaticSite({
                 scenes_json, game_chapters_json, score_snapshot_json, llm_proposal_json, manager_locked, withdrawn, updated_at
          FROM dayline_curations WHERE withdrawn = 0`,
       ).all(),
+      store.DB.prepare(
+        `SELECT key_hash FROM cva_dayline_withdrawn_hashes`,
+      ).all().catch(() => ({ results: [] })),
+      store.DB.prepare(
+        `SELECT id, mime, size, published, created_at FROM schedule_images WHERE published = 1`,
+      ).all().catch(() => ({ results: [] })),
     ]);
+    const cleanDraftSchedule = schedRow?.draft_json ? sanitizeScheduleLinks(JSON.parse(schedRow.draft_json)) : publishedSchedule;
+    const withdrawnHashSet = new Set((seedWithdrawnHashes || []).map((r) => String(r.key_hash || '').trim()).filter(Boolean));
+    for (const wk of withdrawnKeys) {
+      withdrawnHashSet.add(hashWithdrawnKey(wk));
+    }
     const publicSeed = {
       schema: 'cva-dayline.public-seed.v1',
       generatedAt: new Date(nowMs).toISOString(),
       counts,
       tables: {
-        broadcastRecords: (seedRecords || []).filter((r) => !withdrawnKeys.has(r.record_id) && !withdrawnKeys.has(`${r.source}:${r.record_id}`)),
+        broadcastRecords: (seedRecords || []).filter((r) => {
+          let details = {};
+          try { details = JSON.parse(r.details_json || '{}'); } catch {}
+          if (details.withdrawn === true) return false;
+          return !withdrawnKeys.has(r.record_id) && !withdrawnKeys.has(`${r.source}:${r.record_id}`) && !(details.broadcastId && withdrawnKeys.has(details.broadcastId));
+        }),
         archiveVideos: (seedVideos || []).filter((v) => !withdrawnKeys.has(v.video_id) && !withdrawnKeys.has(`${v.platform}:${v.video_id}`)),
         archiveRelations: (seedRelations || []).filter((r) => !withdrawnKeys.has(r.video_id) && !withdrawnKeys.has(`${r.platform}:${r.video_id}`)),
         videoObservations: (seedObservations || []).filter((o) => !withdrawnKeys.has(o.video_id) && !withdrawnKeys.has(`${o.platform}:${o.video_id}`)),
@@ -623,11 +706,24 @@ export async function exportStaticSite({
         activities: seedActivities || [],
         activityMemberships: seedMemberships || [],
         curations: seedCurations || [],
+        scheduleState: publishedSchedule || cleanDraftSchedule ? {
+          draft_version: schedRow?.draft_version || 0,
+          draft_json: JSON.stringify(cleanDraftSchedule || { streamer: channelPack?.streamer?.name || 'Creator', timezone: 'Asia/Seoul', notice: '', events: [] }),
+          published_version: schedRow?.published_version || 0,
+          published_json: publishedSchedule ? JSON.stringify(publishedSchedule) : null,
+          published_at: schedRow?.published_at || null,
+        } : null,
+        gameArtwork: artworkRows || [],
+        scheduleImages: seedImages || [],
+        withdrawnKeyHashes: [...withdrawnHashSet].sort(),
       },
     };
     const seedGz = gzipSync(Buffer.from(JSON.stringify(publicSeed), 'utf8'));
     await writeFile(join(dataDir, 'public-seed.json.gz'), seedGz);
     writtenFiles['data/public-seed.json.gz'] = sha256Hex(seedGz);
+    const wsSeedDir = join(paths.root, 'seed');
+    await mkdir(wsSeedDir, { recursive: true }).catch(() => {});
+    await writeFile(join(wsSeedDir, 'public-seed.json.gz'), seedGz).catch(() => {});
 
     // 8. Check fail-closed shrink regression guard against baseline before overwriting targetOutDir.
     const baselineCounts = await resolveBaselineCounts(baselineManifest, targetOutDir);
@@ -666,6 +762,13 @@ export async function exportStaticSite({
     };
     await writeFile(join(dataDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
+    // Verify 0 Studio/Admin/Collab files were emitted into static output.
+    for (const relPath of Object.keys(writtenFiles)) {
+      if (/(?:^|\/)(?:admin|collab|studio)(?:\/|$)/i.test(relPath)) {
+        throw new Error(`STATIC_EXPORT_FORBIDDEN_INTERNAL_ASSET:${relPath}`);
+      }
+    }
+
     await mkdir(dirname(targetOutDir), { recursive: true });
     await rm(targetOutDir, { recursive: true, force: true });
     await rename(stagingDir, targetOutDir);
@@ -679,6 +782,161 @@ export async function exportStaticSite({
   } catch (error) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     throw error;
+  } finally {
+    store.close();
+  }
+}
+
+export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.now(), rootDir = undefined } = {}) {
+  const paths = resolveWorkspacePaths(workspaceDir);
+  const store = await openDaylineStore(workspaceDir, { rootDir });
+  try {
+    const withdrawnKeys = await collectWithdrawnKeys(store);
+    const schedRow = await store.DB.prepare(
+      'SELECT draft_version, draft_json, published_version, published_json, published_at FROM schedule_state WHERE id = 1',
+    ).first().catch(() => null);
+    const [
+      { results: seedRecords },
+      { results: seedVideos },
+      { results: seedRelations },
+      { results: seedObservations },
+      { results: seedIntervals },
+      { results: seedActivities },
+      { results: seedMemberships },
+      { results: seedCurations },
+      { results: seedArtwork },
+      { results: seedImages },
+      { results: seedWithdrawnHashes },
+    ] = await Promise.all([
+      store.DB.prepare(
+        `SELECT source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, visual_json, details_json
+         FROM broadcast_records WHERE COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1 ORDER BY ended_ms ASC`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status
+         FROM dayline_archive_videos
+         WHERE COALESCE(playback_status, '') <> 'withdrawn'
+           AND COALESCE(match_status, '') <> 'held'
+           AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT r.platform, r.video_id, r.local_date, r.relation, r.source_url, r.evidence
+         FROM dayline_archive_relations r
+         JOIN dayline_archive_videos v ON v.platform = r.platform AND v.video_id = r.video_id
+         WHERE COALESCE(v.playback_status, '') <> 'withdrawn'
+           AND COALESCE(v.match_status, '') <> 'held'
+           AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT o.platform, o.video_id, o.observed_at, o.source_id, o.view_count, o.like_count, o.comment_count, o.most_replayed_json, o.raw_sha256
+         FROM dayline_video_observations o
+         JOIN dayline_archive_videos v ON v.platform = o.platform AND v.video_id = o.video_id
+         WHERE COALESCE(v.playback_status, '') <> 'withdrawn'
+           AND COALESCE(v.match_status, '') <> 'held'
+           AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT iv.interval_id, iv.edit_platform, iv.edit_video_id, iv.source_platform, iv.source_video_id, iv.broadcast_id, iv.source_id,
+                iv.reference_asset_id, iv.edit_start_sec, iv.edit_end_sec, iv.source_start_sec, iv.source_end_sec,
+                iv.attribution_tier, iv.assembly_job_id, iv.assembly_revision, iv.media_signature, iv.status, iv.updated_at
+         FROM dayline_vodmatch_intervals iv
+         LEFT JOIN dayline_archive_videos ev ON ev.platform = iv.edit_platform AND ev.video_id = iv.edit_video_id
+         LEFT JOIN dayline_archive_videos sv ON sv.platform = iv.source_platform AND sv.video_id = iv.source_video_id
+         WHERE iv.status = 'verified'
+           AND COALESCE(iv.attribution_tier, '') <> 'held_media_mismatch'
+           AND COALESCE(ev.playback_status, '') <> 'withdrawn'
+           AND COALESCE(ev.match_status, '') <> 'held'
+           AND COALESCE(json_extract(ev.metadata_json, '$.withdrawn'), 0) <> 1
+           AND COALESCE(sv.playback_status, '') <> 'withdrawn'
+           AND COALESCE(sv.match_status, '') <> 'held'
+           AND COALESCE(json_extract(sv.metadata_json, '$.withdrawn'), 0) <> 1`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT activity_id, channel_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn, updated_at
+         FROM dayline_activities WHERE withdrawn = 0`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT m.activity_id, m.broadcast_key, m.local_date, m.participation_role, m.is_actual_participation, m.evidence, m.source_ids_json, m.updated_at
+         FROM dayline_activity_memberships m
+         JOIN dayline_activities a ON a.activity_id = m.activity_id
+         WHERE a.withdrawn = 0`,
+      ).all(),
+      store.DB.prepare(
+        `SELECT broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch,
+                scenes_json, game_chapters_json, score_snapshot_json, llm_proposal_json, manager_locked, withdrawn, updated_at
+         FROM dayline_curations WHERE withdrawn = 0`,
+      ).all(),
+      store.DB.prepare(`SELECT game_key, game_name, image_id FROM schedule_game_artwork ORDER BY game_key`).all().catch(() => ({ results: [] })),
+      store.DB.prepare(`SELECT id, mime, size, published, created_at FROM schedule_images WHERE published = 1`).all().catch(() => ({ results: [] })),
+      store.DB.prepare(`SELECT key_hash FROM cva_dayline_withdrawn_hashes`).all().catch(() => ({ results: [] })),
+    ]);
+
+    const sanitizeSched = (rawJson) => {
+      if (!rawJson) return null;
+      const obj = JSON.parse(rawJson);
+      if (Array.isArray(obj.events)) {
+        obj.events = obj.events.map((ev) => (ev && Array.isArray(ev.links) ? { ...ev, links: stripWithdrawnFromRecordLinks(ev.links, withdrawnKeys) } : ev));
+      }
+      if (obj.linksByDate && typeof obj.linksByDate === 'object') {
+        const cleaned = {};
+        for (const [dt, links] of Object.entries(obj.linksByDate)) {
+          const kept = stripWithdrawnFromRecordLinks(links, withdrawnKeys);
+          if (kept.length) cleaned[dt] = kept;
+        }
+        obj.linksByDate = Object.keys(cleaned).length ? cleaned : undefined;
+      }
+      return obj;
+    };
+    const cleanPublished = schedRow?.published_json ? sanitizeSched(schedRow.published_json) : null;
+    const cleanDraft = schedRow?.draft_json ? sanitizeSched(schedRow.draft_json) : cleanPublished;
+    const hashSet = new Set((seedWithdrawnHashes || []).map((r) => String(r.key_hash || '').trim()).filter(Boolean));
+    for (const wk of withdrawnKeys) hashSet.add(hashWithdrawnKey(wk));
+
+    const filteredRecords = (seedRecords || []).filter((r) => {
+      let details = {};
+      try { details = JSON.parse(r.details_json || '{}'); } catch {}
+      if (details.withdrawn === true) return false;
+      return !withdrawnKeys.has(r.record_id) && !withdrawnKeys.has(`${r.source}:${r.record_id}`) && !(details.broadcastId && withdrawnKeys.has(details.broadcastId));
+    });
+    const publicSeed = {
+      schema: 'cva-dayline.public-seed.v1',
+      generatedAt: new Date(nowMs).toISOString(),
+      counts: {
+        broadcasts: filteredRecords.length,
+        edits: (seedVideos || []).filter((v) => v.video_kind === 'youtube_edit').length,
+        activities: (seedActivities || []).length,
+      },
+      tables: {
+        broadcastRecords: filteredRecords,
+        archiveVideos: (seedVideos || []).filter((v) => !withdrawnKeys.has(v.video_id) && !withdrawnKeys.has(`${v.platform}:${v.video_id}`)),
+        archiveRelations: (seedRelations || []).filter((r) => !withdrawnKeys.has(r.video_id) && !withdrawnKeys.has(`${r.platform}:${r.video_id}`)),
+        videoObservations: (seedObservations || []).filter((o) => !withdrawnKeys.has(o.video_id) && !withdrawnKeys.has(`${o.platform}:${o.video_id}`)),
+        vodmatchIntervals: (seedIntervals || []).filter((iv) => (
+          !withdrawnKeys.has(iv.edit_video_id)
+          && !withdrawnKeys.has(`${iv.edit_platform}:${iv.edit_video_id}`)
+          && !withdrawnKeys.has(iv.source_video_id)
+          && !withdrawnKeys.has(`${iv.source_platform}:${iv.source_video_id}`)
+        )),
+        activities: seedActivities || [],
+        activityMemberships: seedMemberships || [],
+        curations: seedCurations || [],
+        scheduleState: cleanPublished || cleanDraft ? {
+          draft_version: schedRow?.draft_version || 0,
+          draft_json: JSON.stringify(cleanDraft || { streamer: 'Creator', timezone: 'Asia/Seoul', notice: '', events: [] }),
+          published_version: schedRow?.published_version || 0,
+          published_json: cleanPublished ? JSON.stringify(cleanPublished) : null,
+          published_at: schedRow?.published_at || null,
+        } : null,
+        gameArtwork: seedArtwork || [],
+        scheduleImages: seedImages || [],
+        withdrawnKeyHashes: [...hashSet].sort(),
+      },
+    };
+    const seedDir = join(paths.root, 'seed');
+    await mkdir(seedDir, { recursive: true });
+    const seedPath = join(seedDir, 'public-seed.json.gz');
+    await writeFile(seedPath, gzipSync(Buffer.from(JSON.stringify(publicSeed), 'utf8')));
+    return { ok: true, seedPath, counts: publicSeed.counts };
   } finally {
     store.close();
   }

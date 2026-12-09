@@ -3314,6 +3314,15 @@
       }
       syncThemeAria(next);
     });
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() !== 'static-json') {
+      const mtActions = document.querySelector('.mt-header-actions');
+      if (mtActions && !document.getElementById('timeline-studio-link')) {
+        const a = el('a', 'mt-nav-tab', 'Studio 편집');
+        a.id = 'timeline-studio-link';
+        a.href = '../studio/';
+        mtActions.prepend(a);
+      }
+    }
 
     $("mt-prev").addEventListener("click", () => moveCamera({ ...camera, x: camera.x + Math.max(240, Math.round(viewport.clientWidth * 0.7)) }, true));
     $("mt-next").addEventListener("click", () => moveCamera({ ...camera, x: camera.x - Math.max(240, Math.round(viewport.clientWidth * 0.7)) }, true));

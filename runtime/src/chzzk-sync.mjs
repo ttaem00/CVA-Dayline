@@ -1,3 +1,5 @@
+import { isKeyWithdrawnByHash } from './store.mjs';
+
 const DAY_MS = 86_400_000;
 const CHZZK_THUMB_HOST_RE = /(?:^|\.)pstatic\.net$/;
 const CHZZK_THUMB_TYPE_RE = /^[A-Za-z0-9_]{1,80}$/;
@@ -268,8 +270,13 @@ export async function syncChzzkChannel(store, {
   const recentCutoffMs = nowMs - 7 * DAY_MS;
   const activeOpenDates = new Set();
   const baseNeedSet = new Set();
+  let skippedWithdrawn = 0;
   for (const vno of candidateNos) {
-    if (withdrawnSet.has(`chzzk:${vno}`)) continue;
+    if (withdrawnSet.has(`chzzk:${vno}`) || await isKeyWithdrawnByHash(store.DB, [`chzzk:${vno}`, vno, `record:chzzk_vod:${vno}`, `chzzk_vod:${vno}`])) {
+      skippedWithdrawn += 1;
+      withdrawnSet.add(`chzzk:${vno}`);
+      continue;
+    }
     const row = v1ByNo.get(vno);
     const pubKst = kstClockFromChzzkSpace(row?.publishDate);
     const pubMs = pubKst ? Date.parse(pubKst) : 0;
@@ -354,11 +361,10 @@ export async function syncChzzkChannel(store, {
   // Filter & normalize in-window VODs.
   const inWindowVods = [];
   let outOfWindowCount = 0;
-  let skippedWithdrawn = 0;
   let chzzkVideosUpserted = 0;
 
   for (const [vno, v1] of v1ByNo.entries()) {
-    if (withdrawnSet.has(`chzzk:${vno}`)) {
+    if (withdrawnSet.has(`chzzk:${vno}`) || await isKeyWithdrawnByHash(store.DB, [`chzzk:${vno}`, vno, `record:chzzk_vod:${vno}`, `chzzk_vod:${vno}`])) {
       skippedWithdrawn += 1;
       continue;
     }
@@ -418,31 +424,42 @@ export async function syncChzzkChannel(store, {
         searchFields: ['videoId', 'title'],
         observedAt: nowIso,
       };
-      await store.DB.prepare(`
-        INSERT INTO dayline_archive_videos
-          (platform, video_id, channel_id, title, published_on, metadata_json,
-           search_text, search_fields_json, video_kind, playback_status, match_status)
-        VALUES ('chzzk', ?, ?, ?, ?, ?, ?, ?, 'chzzk_vod', ?, 'unmatched')
-        ON CONFLICT(platform, video_id) DO UPDATE SET
-          channel_id = excluded.channel_id,
-          title = excluded.title,
-          published_on = excluded.published_on,
-          metadata_json = excluded.metadata_json,
-          search_text = excluded.search_text,
-          video_kind = excluded.video_kind,
-          playback_status = excluded.playback_status,
-          match_status = CASE WHEN dayline_archive_videos.match_status IN ('verified_broadcast', 'held') THEN dayline_archive_videos.match_status ELSE 'unmatched' END
-      `).bind(
-        vno,
-        channelId,
-        title,
-        pubOnMissing,
-        JSON.stringify(meta),
-        meta.searchText,
-        JSON.stringify(meta.searchFields),
-        playbackStatus,
-      ).run();
-      if (readCount != null && Number(readCount) > 0) {
+      const existingUnmatched = await store.DB.prepare(
+        `SELECT playback_status, metadata_json FROM dayline_archive_videos WHERE platform = 'chzzk' AND video_id = ?`,
+      ).bind(vno).first();
+      let exUnmatchedMeta = {};
+      try { exUnmatchedMeta = JSON.parse(existingUnmatched?.metadata_json || '{}'); } catch {}
+      const isExistingUnmatchedWithdrawn = existingUnmatched?.playback_status === 'withdrawn' || exUnmatchedMeta.withdrawn === true;
+      const isExistingUnmatchedLocked = exUnmatchedMeta.managerLocked === true;
+      if (!isExistingUnmatchedWithdrawn && !isExistingUnmatchedLocked) {
+        await store.DB.prepare(`
+          INSERT INTO dayline_archive_videos
+            (platform, video_id, channel_id, title, published_on, metadata_json,
+             search_text, search_fields_json, video_kind, playback_status, match_status)
+          VALUES ('chzzk', ?, ?, ?, ?, ?, ?, ?, 'chzzk_vod', ?, 'unmatched')
+          ON CONFLICT(platform, video_id) DO UPDATE SET
+            channel_id = excluded.channel_id,
+            title = excluded.title,
+            published_on = excluded.published_on,
+            metadata_json = excluded.metadata_json,
+            search_text = excluded.search_text,
+            video_kind = excluded.video_kind,
+            playback_status = excluded.playback_status,
+            match_status = CASE WHEN dayline_archive_videos.match_status IN ('verified_broadcast', 'held') THEN dayline_archive_videos.match_status ELSE 'unmatched' END
+          WHERE COALESCE(json_extract(dayline_archive_videos.metadata_json, '$.managerLocked'), 0) <> 1
+            AND COALESCE(dayline_archive_videos.playback_status, '') <> 'withdrawn'
+        `).bind(
+          vno,
+          channelId,
+          title,
+          pubOnMissing,
+          JSON.stringify(meta),
+          meta.searchText,
+          JSON.stringify(meta.searchFields),
+          playbackStatus,
+        ).run();
+      }
+      if (!isExistingUnmatchedWithdrawn && readCount != null && Number(readCount) > 0) {
         await store.DB.prepare(`
           INSERT INTO dayline_video_observations
             (platform, video_id, observed_at, source_id, view_count, like_count, comment_count)
@@ -542,10 +559,14 @@ export async function syncChzzkChannel(store, {
     isMultiDaySession = false,
   }) => {
     const prevRec = await store.DB.prepare(
-      `SELECT end_at, ended_ms, title, category, details_json FROM broadcast_records WHERE source = 'chzzk_vod' AND record_id = ?`,
+      `SELECT end_at, ended_ms, title, category, visual_json, details_json FROM broadcast_records WHERE source = 'chzzk_vod' AND record_id = ?`,
     ).bind(targetRecordId).first();
     let prevDetails = {};
     try { prevDetails = JSON.parse(prevRec?.details_json || '{}'); } catch { prevDetails = {}; }
+    if (prevDetails.withdrawn === true || await isKeyWithdrawnByHash(store.DB, [`chzzk:${targetRecordId}`, `chzzk_vod:${targetRecordId}`, targetRecordId])) {
+      return;
+    }
+    const isManagerLocked = prevDetails.managerLocked === true;
     const mergedLinksMap = new Map();
     for (const link of Array.isArray(prevDetails.links) ? prevDetails.links : []) {
       if (!link?.url) continue;
@@ -671,6 +692,21 @@ export async function syncChzzkChannel(store, {
       links: [...mergedLinksMap.values()],
     };
     const visual = { content: 'auto', type: 'auto', accent: 'auto' };
+
+    if (isManagerLocked && prevRec) {
+      const lockedDetails = {
+        ...prevDetails,
+        ...(mergedPeak ? { peakViewers: mergedPeak } : {}),
+        ...(mergedAvg ? { averageViewers: mergedAvg } : {}),
+        ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
+        managerLocked: true,
+      };
+      await store.DB.prepare(
+        `UPDATE broadcast_records SET details_json = ?, updated_at = ? WHERE source = 'chzzk_vod' AND record_id = ?`,
+      ).bind(JSON.stringify(lockedDetails), nowIso, targetRecordId).run();
+      broadcastRecordsUpserted += 1;
+      return;
+    }
 
     await store.DB.prepare(`
       INSERT INTO broadcast_records
@@ -834,48 +870,62 @@ export async function syncChzzkChannel(store, {
         searchFields: ['videoId', 'title'],
         observedAt: nowIso,
       };
-      await store.DB.prepare(`
-        INSERT INTO dayline_archive_videos
-          (platform, video_id, channel_id, title, published_on, metadata_json,
-           search_text, search_fields_json, video_kind, playback_status, match_status)
-        VALUES ('chzzk', ?, ?, ?, ?, ?, ?, ?, 'chzzk_vod', ?, 'verified_broadcast')
-        ON CONFLICT(platform, video_id) DO UPDATE SET
-          channel_id = excluded.channel_id,
-          title = excluded.title,
-          published_on = excluded.published_on,
-          metadata_json = excluded.metadata_json,
-          search_text = excluded.search_text,
-          video_kind = excluded.video_kind,
-          playback_status = excluded.playback_status,
-          match_status = excluded.match_status
-      `).bind(
-        vod.videoNo,
-        channelId,
-        vod.title,
-        vod.publishedOn,
-        JSON.stringify(meta),
-        meta.searchText,
-        JSON.stringify(meta.searchFields),
-        vod.playbackStatus,
-      ).run();
+      const existingMatched = await store.DB.prepare(
+        `SELECT playback_status, metadata_json FROM dayline_archive_videos WHERE platform = 'chzzk' AND video_id = ?`,
+      ).bind(vod.videoNo).first();
+      let exMatchedMeta = {};
+      try { exMatchedMeta = JSON.parse(existingMatched?.metadata_json || '{}'); } catch {}
+      const isExistingWithdrawn = existingMatched?.playback_status === 'withdrawn'
+        || exMatchedMeta.withdrawn === true
+        || await isKeyWithdrawnByHash(store.DB, [`chzzk:${vod.videoNo}`, vod.videoNo, `record:chzzk_vod:${vod.videoNo}`]);
+      if (isExistingWithdrawn) continue;
 
-      const { results: oldRelRows } = await store.DB.prepare(
-        `SELECT local_date FROM dayline_archive_relations WHERE platform = 'chzzk' AND video_id = ? AND relation = 'broadcast_replay'`
-      ).bind(vod.videoNo).all();
-      for (const oldRel of oldRelRows || []) {
-        if (!relationDates.includes(oldRel.local_date)) {
-          await store.DB.prepare(
-            `DELETE FROM dayline_archive_relations WHERE platform = 'chzzk' AND video_id = ? AND relation = 'broadcast_replay' AND local_date = ?`
-          ).bind(vod.videoNo, oldRel.local_date).run();
-        }
-      }
-      for (const relDate of relationDates) {
+      if (exMatchedMeta.managerLocked !== true) {
         await store.DB.prepare(`
-          INSERT INTO dayline_archive_relations
-            (platform, video_id, local_date, relation, source_url, evidence)
-          VALUES ('chzzk', ?, ?, 'broadcast_replay', ?, 'chzzk_v2_liveOpenDate')
-          ON CONFLICT(platform, video_id, local_date, relation) DO NOTHING
-        `).bind(vod.videoNo, relDate, url).run();
+          INSERT INTO dayline_archive_videos
+            (platform, video_id, channel_id, title, published_on, metadata_json,
+             search_text, search_fields_json, video_kind, playback_status, match_status)
+          VALUES ('chzzk', ?, ?, ?, ?, ?, ?, ?, 'chzzk_vod', ?, 'verified_broadcast')
+          ON CONFLICT(platform, video_id) DO UPDATE SET
+            channel_id = excluded.channel_id,
+            title = excluded.title,
+            published_on = excluded.published_on,
+            metadata_json = excluded.metadata_json,
+            search_text = excluded.search_text,
+            video_kind = excluded.video_kind,
+            playback_status = excluded.playback_status,
+            match_status = excluded.match_status
+          WHERE COALESCE(json_extract(dayline_archive_videos.metadata_json, '$.managerLocked'), 0) <> 1
+            AND COALESCE(dayline_archive_videos.playback_status, '') <> 'withdrawn'
+        `).bind(
+          vod.videoNo,
+          channelId,
+          vod.title,
+          vod.publishedOn,
+          JSON.stringify(meta),
+          meta.searchText,
+          JSON.stringify(meta.searchFields),
+          vod.playbackStatus,
+        ).run();
+
+        const { results: oldRelRows } = await store.DB.prepare(
+          `SELECT local_date FROM dayline_archive_relations WHERE platform = 'chzzk' AND video_id = ? AND relation = 'broadcast_replay'`
+        ).bind(vod.videoNo).all();
+        for (const oldRel of oldRelRows || []) {
+          if (!relationDates.includes(oldRel.local_date)) {
+            await store.DB.prepare(
+              `DELETE FROM dayline_archive_relations WHERE platform = 'chzzk' AND video_id = ? AND relation = 'broadcast_replay' AND local_date = ?`
+            ).bind(vod.videoNo, oldRel.local_date).run();
+          }
+        }
+        for (const relDate of relationDates) {
+          await store.DB.prepare(`
+            INSERT INTO dayline_archive_relations
+              (platform, video_id, local_date, relation, source_url, evidence)
+            VALUES ('chzzk', ?, ?, 'broadcast_replay', ?, 'chzzk_v2_liveOpenDate')
+            ON CONFLICT(platform, video_id, local_date, relation) DO NOTHING
+          `).bind(vod.videoNo, relDate, url).run();
+        }
       }
 
       if (vod.readCount != null && Number(vod.readCount) > 0) {
@@ -1090,6 +1140,20 @@ export async function recoverDeletedChzzkBroadcastsFromOfficialReplays(store, {
       standaloneOffStream: isOffStream,
       links: [{ kind: 'youtube', url, title: row.title }],
     };
+    if (await isKeyWithdrawnByHash(store.DB, [`youtube_replay:${recId}`, `record:youtube_replay:${recId}`, `youtube:${row.video_id}`, row.video_id])) {
+      continue;
+    }
+    const existingReplayRec = await store.DB.prepare(
+      `SELECT details_json FROM broadcast_records WHERE source = 'youtube_replay' AND record_id = ?`,
+    ).bind(recId).first();
+    if (existingReplayRec) {
+      let exDetails = {};
+      try { exDetails = JSON.parse(existingReplayRec.details_json || '{}'); } catch {}
+      if (exDetails.withdrawn === true || exDetails.managerLocked === true) {
+        continue;
+      }
+    }
+
     await store.DB.prepare(`
       INSERT INTO broadcast_records
         (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
