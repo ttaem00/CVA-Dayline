@@ -1,9 +1,9 @@
 ---
 name: cva-dayline
-description: One-touch streamer setup for CVA-Dayline 1.1.5 broadcast calendar, archive search, adaptive period explorer, interactive timeline (`127.0.0.1:18791`), 0-LLM sleep-resilient sync daemon, daily 12:00 4-LLM incremental auto-curation, adaptive VODMatch, bidirectional CVA-Loki content_cards bridge, and scheduled GitHub/Cloudflare Pages export (`Source-Available 1.1`).
+description: One-touch streamer setup for CVA-Dayline 1.1.6 broadcast calendar, archive search, adaptive period explorer, interactive timeline (`127.0.0.1:18791`), 0-LLM sleep-resilient sync daemon, daily 12:00 4-LLM incremental auto-curation, adaptive VODMatch, bidirectional CVA-Loki content_cards bridge, and scheduled GitHub/Cloudflare Pages export (`Source-Available 1.1`).
 ---
 
-# CVA-Dayline 1.1.5 Streamer Onboarding & Operation
+# CVA-Dayline 1.1.6 Streamer Onboarding & Operation
 
 Follow this exact **6-step workflow** (works identically across Codex, Claude Code, Antigravity, and Gemini CLI; non-interactive tests/automation may pass explicit flags):
 

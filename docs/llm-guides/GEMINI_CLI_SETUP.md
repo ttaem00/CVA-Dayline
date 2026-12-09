@@ -1,4 +1,4 @@
-# Gemini CLI — CVA-Dayline 1.1.5 설치 및 실행 가이드
+# Gemini CLI — CVA-Dayline 1.1.6 설치 및 실행 가이드
 
 ## 1. 사전 준비
 
@@ -23,7 +23,7 @@ gemini extensions link .
 
 ```text
 cva-dayline 스킬(skills/cva-dayline/SKILL.md)과 rules/GEMINI.md 규칙을 따라
-스트리머 <이름>(치지직: <URL>, 유튜브: <@핸들>)의 CVA-Dayline 1.1.5 워크스페이스를 구성해줘.
+스트리머 <이름>(치지직: <URL>, 유튜브: <@핸들>)의 CVA-Dayline 1.1.6 워크스페이스를 구성해줘.
 API 키 방식 선택을 먼저 묻고, 12개월 백필 -> curate/score -> 0MB vodmatch-vtt ->
 127.0.0.1:18791 데몬 및 정적 GitHub Pages 자동 갱신 워크플로우까지 진행해줘.
 ```
