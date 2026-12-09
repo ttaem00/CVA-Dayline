@@ -353,9 +353,9 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
     .replace(/<script\b[^>]*src="\/assets\/cva-analytics\.js[^"]*"[^>]*><\/script>\s*/gi, '')
     .replaceAll(DEFAULT_TEMPLATE_NAME, escapeHtml(name))
     .replaceAll(DEFAULT_TEMPLATE_SHORT, escapeHtml(shortName))
-    .replaceAll('creator-theme', escapeHtml(streamer.themeStorageKey || `${streamer.slug || 'creator'}-theme`))
     .replaceAll('cva-dayline-theme', escapeHtml(streamer.themeStorageKey || `${streamer.slug || 'creator'}-theme`))
-    .replaceAll('creator', escapeHtml(streamer.slug || 'creator'));
+    .replaceAll('cva-dayline-theme', escapeHtml(streamer.themeStorageKey || `${streamer.slug || 'creator'}-theme`))
+    .replaceAll('__DAYLINE_TEMPLATE_SLUG__', escapeHtml(streamer.slug || 'creator'));
   if (DEFAULT_TEMPLATE_ID) {
     out = out.replaceAll(DEFAULT_TEMPLATE_ID, escapeHtml(chzzkChannelId || 'streamer-channel'));
   }
@@ -411,7 +411,7 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
   } else if (relPosix === 'schedule-model.js') {
     out = out.replace(/\|\|\s*"Creator"/g, `|| ${JSON.stringify(name)}`);
   } else if (relPosix === 'links.js') {
-    out = out.replace("path.match(/^\\/2creator\\/(\\d+)$/)?.[1] ||", '');
+    out = out.replace("path.match(/^\\/2__DAYLINE_TEMPLATE_SLUG__\\/(\\d+)$/)?.[1] ||", '');
   } else if (relPosix === 'render.js') {
     out = out.replaceAll("'./assets/'", "'./assets/'");
   } else if (relPosix === 'dayline.js') {
@@ -448,11 +448,11 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll('Creator', shortName);
   } else if (relPosix === 'period/period.bundle.min.js' || relPosix === 'timeline/timeline.bundle.min.js') {
     out = out
-      .replace(/if\([A-Za-z_$][\w$]*\.startsWith\(["']\/schedule\/creator["']\)\)return["']\/schedule\/creator["'];?/g, '')
-      .replace(/[A-Za-z_$][\w$]*\.startsWith\(["']\/schedule\/creator["']\)\?["']\/schedule\/creator["']/g, 'false?""')
+      .replace(/if\([A-Za-z_$][\w$]*\.startsWith\(["']\/schedule\/__DAYLINE_TEMPLATE_SLUG__["']\)\)return["']\/schedule\/__DAYLINE_TEMPLATE_SLUG__["'];?/g, '')
+      .replace(/[A-Za-z_$][\w$]*\.startsWith\(["']\/schedule\/__DAYLINE_TEMPLATE_SLUG__["']\)\?["']\/schedule\/__DAYLINE_TEMPLATE_SLUG__["']/g, 'false?""')
       .replaceAll('', '')
       .replace(storyPrefixRe, '')
-      .replaceAll('"creator-theme"', JSON.stringify(themeKey))
+      .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('^【\\s*Creator', '^【\\s*[^】]+')
       .replaceAll('Creator', shortName);
@@ -465,20 +465,20 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replace('.replace(/^【\\s*Creator\\s*】\\s*[-–—]?\\s*/g, "")', '.replace(/^【\\s*[^】]+\\s*】\\s*[-–—]?\\s*/g, "")')
       .replace('.replace(/^【\\s*Creator\\s*】\\s*[-–—]?\\s*/, "")', '.replace(/^【\\s*[^】]+\\s*】\\s*[-–—]?\\s*/, "")')
       .replace(storyPrefixRe, '')
-      .replaceAll('"creator-theme"', JSON.stringify(themeKey))
+      .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey));
   } else if (relPosix === 'timeline/timeline.js') {
     out = out
       .replace(storyPrefixRe, '')
-      .replaceAll('"creator-theme"', JSON.stringify(themeKey))
+      .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey));
   } else if (relPosix === 'theme.js') {
     out = out
-      .replaceAll("'creator-theme'", JSON.stringify(themeKey))
+      .replaceAll("'cva-dayline-theme'", JSON.stringify(themeKey))
       .replaceAll("'cva-dayline-theme'", JSON.stringify(themeKey));
   } else if (relPosix === 'period/theme-init.js') {
     out = out
-      .replaceAll('"creator-theme"', JSON.stringify(themeKey))
+      .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey));
   } else if (relPosix === 'style.css') {
     out = out.replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg');
@@ -492,7 +492,7 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
     out = out
       .replace('!rawPackBase ? ""', '!rawPackBase ? ""')
       .replace(
-        /const BASE\s*=\s*pack\.basePath\s*\|\|\s*["']\/schedule\/creator["'];/,
+        /const BASE\s*=\s*pack\.basePath\s*\|\|\s*["']\/schedule\/__DAYLINE_TEMPLATE_SLUG__["'];/,
         'const BASE = (pack.basePath && pack.basePath !== "/" ? pack.basePath : "").replace(/\\/+$/, "");',
       )
       .replaceAll("'Creator 일정 · 알림 테스트'", "((pack.shortName || pack.name || 'Creator') + ' 일정 · 알림 테스트')")
@@ -500,10 +500,17 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll("'creator-notification-test'", "((pack.slug || 'creator') + '-notification-test')");
   } else if (relPosix === 'content.js') {
     out = out
-      .replaceAll("const ASSETS = './assets/';", "const ASSETS = './assets/';")
+      .replaceAll(
+        "const ASSETS = './assets/';",
+        "const ASSETS = (typeof location !== 'undefined' && /\\/(?:admin|studio|period|timeline|meet|collab)(?:\\/|$)/.test(location.pathname || '')) ? '../assets/' : './assets/';",
+      )
       .replaceAll('cva-logo.svg', 'cva-logo.svg')
       .replace(/,\s*artwork:\{imageId:'[^']+',[\s\S]*?sourceUrl:'[^']+'\}/g, '')
       .replaceAll('', '')
+      .replaceAll(
+        "'./' + (privateImages ? 'admin/api/images/' : 'images/')",
+        "((typeof location !== 'undefined' && /\\/(?:admin|studio|period|timeline|meet|collab)(?:\\/|$)/.test(location.pathname || '')) ? '../' : './') + (privateImages ? 'admin/api/images/' : 'images/')",
+      )
       .replaceAll("'./'", "'./'");
   } else if (relPosix === 'manifest.webmanifest') {
     out = out
@@ -512,7 +519,7 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg')
       .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg')
       .replaceAll('./', './')
-      .replaceAll('creator', slug)
+      .replaceAll('__DAYLINE_TEMPLATE_SLUG__', slug)
       .replaceAll('cva-logo.svg', 'cva-logo.svg')
       .replaceAll('cva-logo.svg', 'cva-logo.svg')
       .replace('"sizes": "900x900",\n    "type": "image/png"', '"sizes": "any",\n    "type": "image/svg+xml"');

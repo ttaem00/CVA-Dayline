@@ -139,21 +139,74 @@ export async function pollChzzkLiveStatus(channelId, {
   const liveCategory = String(content.liveCategoryValue || content.liveCategory || '').trim();
   const categoryType = String(content.categoryType || '').trim();
   const liveId = content.liveId ? String(content.liveId) : '';
+  const tags = Array.isArray(content.tags)
+    ? [...new Set(content.tags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 20)
+    : [];
 
-  if (store && status === 'OPEN' && ccu != null) {
-    const snapLocalDate = toKstDate(openIso) || toKstDate(nowMs);
-    const snapKey = openDateRaw || openIso.slice(0, 19).replace('T', ' ');
-    await store.DB.prepare(`
-      INSERT INTO cva_dayline_live_snapshots
-        (channel_id, open_date_kst, observed_ms, local_date, concurrent_viewers, accumulate_count, live_title, live_category, category_type)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(channel_id, open_date_kst, observed_ms) DO UPDATE SET
-        concurrent_viewers = excluded.concurrent_viewers,
-        accumulate_count = COALESCE(excluded.accumulate_count, cva_dayline_live_snapshots.accumulate_count),
-        live_title = excluded.live_title,
-        live_category = excluded.live_category,
-        category_type = excluded.category_type
-    `).bind(channelId, snapKey, nowMs, snapLocalDate, ccu, acc, liveTitle, liveCategory, categoryType).run().catch(() => {});
+  if (store) {
+    const snapLocalDate = toKstDate(nowMs) || toKstDate(openIso);
+    const openDateKstDay = toKstDate(openIso) || snapLocalDate;
+    const isOvernight = status === 'OPEN' && Boolean(openDateKstDay && snapLocalDate && openDateKstDay !== snapLocalDate);
+    const openEpochMs = status === 'OPEN' && Number.isFinite(Date.parse(openIso)) ? Date.parse(openIso) : null;
+    if (status === 'OPEN' && ccu != null) {
+      const snapKey = openDateRaw || openIso.slice(0, 19).replace('T', ' ');
+      await store.DB.prepare(`
+        INSERT INTO cva_dayline_live_snapshots
+          (channel_id, open_date_kst, observed_ms, local_date, concurrent_viewers, accumulate_count, live_title, live_category, category_type, live_tags_json, live_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(channel_id, open_date_kst, observed_ms) DO UPDATE SET
+          concurrent_viewers = excluded.concurrent_viewers,
+          accumulate_count = COALESCE(excluded.accumulate_count, cva_dayline_live_snapshots.accumulate_count),
+          live_title = excluded.live_title,
+          live_category = excluded.live_category,
+          category_type = excluded.category_type,
+          live_tags_json = excluded.live_tags_json,
+          live_id = excluded.live_id
+      `).bind(channelId, snapKey, nowMs, openDateKstDay, ccu, acc, liveTitle, liveCategory, categoryType, JSON.stringify(tags), liveId).run().catch(() => {});
+    }
+    if (snapLocalDate) {
+      await store.DB.prepare(`
+        INSERT INTO live_observation (id, status, live_id, opened_at_ms, checked_at_ms)
+        VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          live_id = excluded.live_id,
+          opened_at_ms = excluded.opened_at_ms,
+          checked_at_ms = excluded.checked_at_ms
+        WHERE excluded.checked_at_ms >= live_observation.checked_at_ms
+      `).bind(status, liveId || null, openEpochMs, nowMs).run().catch(() => {});
+
+      try {
+        const existingDay = await store.DB.prepare(`SELECT evidence_json, had_open, overnight FROM live_observation_days WHERE date = ?`).bind(snapLocalDate).first();
+        let ev = {};
+        try { ev = existingDay?.evidence_json ? JSON.parse(existingDay.evidence_json) : {}; } catch { ev = {}; }
+        const liveIds = new Set(Array.isArray(ev.liveIds) ? ev.liveIds : []);
+        if (status === 'OPEN' && liveId) liveIds.add(liveId);
+        const prevLast = Number(ev.lastCheckedAtMs || 0);
+        const nextGap = prevLast > 0 && nowMs > prevLast ? Math.max(Number(ev.maxGapMs || 0), nowMs - prevLast) : Number(ev.maxGapMs || 0);
+        const nextEv = {
+          day: snapLocalDate,
+          firstCheckedAtMs: Number(ev.firstCheckedAtMs || 0) > 0 ? Math.min(Number(ev.firstCheckedAtMs), nowMs) : nowMs,
+          lastCheckedAtMs: Math.max(Number(ev.lastCheckedAtMs || 0), nowMs),
+          successfulChecks: Number(ev.successfulChecks || 0) + 1,
+          unknownChecks: Number(ev.unknownChecks || 0),
+          openChecks: Number(ev.openChecks || 0) + (status === 'OPEN' ? 1 : 0),
+          closeChecks: Number(ev.closeChecks || 0) + (status === 'CLOSE' ? 1 : 0),
+          maxGapMs: nextGap,
+          overnight: Boolean(ev.overnight || isOvernight),
+          liveIds: [...liveIds].slice(0, 32),
+        };
+        await store.DB.prepare(`
+          INSERT INTO live_observation_days (date, evidence_json, checked_at_ms, had_open, overnight)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(date) DO UPDATE SET
+            evidence_json = excluded.evidence_json,
+            checked_at_ms = excluded.checked_at_ms,
+            had_open = MAX(live_observation_days.had_open, excluded.had_open),
+            overnight = MAX(live_observation_days.overnight, excluded.overnight)
+        `).bind(snapLocalDate, JSON.stringify(nextEv), nowMs, Number(status === 'OPEN' || existingDay?.had_open > 0), Number(nextEv.overnight)).run();
+      } catch {}
+    }
   }
 
   return {
@@ -166,6 +219,7 @@ export async function pollChzzkLiveStatus(channelId, {
     liveTitle,
     liveCategoryValue: liveCategory,
     categoryType,
+    tags,
     observedAtIso: nowIso,
   };
 }
@@ -558,16 +612,45 @@ export async function syncChzzkChannel(store, {
     allowExistingTitleFallback = false,
     isMultiDaySession = false,
   }) => {
+    let collectorPreVod = null;
+    const startEpoch = Date.parse(startKst);
+    if (Number.isFinite(startEpoch)) {
+      const { results: collectorRows } = await store.DB.prepare(
+        `SELECT record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json
+         FROM broadcast_records WHERE source = 'collector'`,
+      ).all().catch(() => ({ results: [] }));
+      collectorPreVod = (collectorRows || []).find((cr) => {
+        const cs = Date.parse(cr.start_at);
+        const ce = Date.parse(cr.end_at || cr.start_at);
+        if (!Number.isFinite(cs)) return false;
+        if (Math.abs(cs - startEpoch) <= 1_800_000) return true;
+        return Number.isFinite(ce) && cs <= endMsCandidate + 1_800_000 && ce >= startEpoch - 1_800_000;
+      }) || null;
+    }
+    let collectorDetails = {};
+    let collectorVisual = {};
+    if (collectorPreVod) {
+      try { collectorDetails = JSON.parse(collectorPreVod.details_json || '{}'); } catch { collectorDetails = {}; }
+      try { collectorVisual = JSON.parse(collectorPreVod.visual_json || '{}'); } catch { collectorVisual = {}; }
+    }
+
     const prevRec = await store.DB.prepare(
       `SELECT end_at, ended_ms, title, category, visual_json, details_json FROM broadcast_records WHERE source = 'chzzk_vod' AND record_id = ?`,
     ).bind(targetRecordId).first();
     let prevDetails = {};
+    let prevVisual = {};
     try { prevDetails = JSON.parse(prevRec?.details_json || '{}'); } catch { prevDetails = {}; }
-    if (prevDetails.withdrawn === true || await isKeyWithdrawnByHash(store.DB, [`chzzk:${targetRecordId}`, `chzzk_vod:${targetRecordId}`, targetRecordId])) {
+    try { prevVisual = JSON.parse(prevRec?.visual_json || '{}'); } catch { prevVisual = {}; }
+    if (prevDetails.withdrawn === true || collectorDetails.withdrawn === true || await isKeyWithdrawnByHash(store.DB, [`chzzk:${targetRecordId}`, `chzzk_vod:${targetRecordId}`, targetRecordId])) {
       return;
     }
-    const isManagerLocked = prevDetails.managerLocked === true;
+    const isManagerLocked = prevDetails.managerLocked === true || collectorDetails.managerLocked === true;
     const mergedLinksMap = new Map();
+    for (const link of Array.isArray(collectorDetails.links) ? collectorDetails.links : []) {
+      if (!link?.url) continue;
+      if (isMultiDaySession && (link.kind === 'chzzk' || /chzzk\.naver\.com\/video\//i.test(link.url))) continue;
+      mergedLinksMap.set(link.url, link);
+    }
     for (const link of Array.isArray(prevDetails.links) ? prevDetails.links : []) {
       if (!link?.url) continue;
       // When upgrading a multi-day marathon record from legacy unsplit sync, drop stale cross-day CHZZK VOD links.
@@ -577,19 +660,20 @@ export async function syncChzzkChannel(store, {
     for (const link of groupLinks) {
       mergedLinksMap.set(link.url, link);
     }
-    const prevEndMs = Number(prevRec?.ended_ms || 0);
+    const prevEndMs = Number(prevRec?.ended_ms || collectorPreVod?.ended_ms || 0);
     const effectiveEndMs = isMultiDaySession
       ? endMsCandidate
       : Math.max(endMsCandidate, Number.isFinite(prevEndMs) ? prevEndMs : 0);
-    const effectiveEndIso = (!isMultiDaySession && effectiveEndMs > endMsCandidate && prevRec?.end_at)
-      ? prevRec.end_at
+    const effectiveEndIso = (!isMultiDaySession && effectiveEndMs > endMsCandidate && (prevRec?.end_at || collectorPreVod?.end_at))
+      ? (prevRec?.end_at || collectorPreVod?.end_at)
       : endIsoCandidate;
-    const effectiveTitle = (allowExistingTitleFallback && prevRec?.title) ? prevRec.title : title;
+    const effectiveTitle = (allowExistingTitleFallback && (prevRec?.title || collectorPreVod?.title))
+      ? (prevRec?.title || collectorPreVod?.title)
+      : title;
 
-    const startEpoch = Date.parse(startKst);
     const snapRowsRes = Number.isFinite(startEpoch)
       ? await store.DB.prepare(`
-          SELECT observed_ms, concurrent_viewers, live_title, live_category
+          SELECT observed_ms, concurrent_viewers, live_title, live_category, live_tags_json
           FROM cva_dayline_live_snapshots
           WHERE channel_id = ? AND (observed_ms BETWEEN ? AND ?)
           ORDER BY observed_ms ASC
@@ -597,7 +681,7 @@ export async function syncChzzkChannel(store, {
       : { results: [] };
     const snapRows = snapRowsRes?.results || [];
     const impRowsRes = await store.DB.prepare(`
-      SELECT peak_viewers, avg_viewers, changes_json, start_at, end_at
+      SELECT peak_viewers, avg_viewers, changes_json, tags_json, start_at, end_at
       FROM cva_dayline_imported_live_stats
       WHERE channel_id = ? AND local_date = ?
     `).bind(channelId, localDate).all().catch(() => ({ results: [] }));
@@ -613,28 +697,46 @@ export async function syncChzzkChannel(store, {
     const impPeak = impRows.length ? Math.max(...impRows.map((ir) => Number(ir.peak_viewers || 0)).filter((v) => v > 0), 0) || null : null;
     const impAvg = impRows.length ? Math.max(...impRows.map((ir) => Number(ir.avg_viewers || 0)).filter((v) => v > 0), 0) || null : null;
 
-    const existingPeak = Number(prevDetails?.metrics?.peakViewers?.value ?? prevDetails?.peakViewers ?? 0) || 0;
-    const existingAvg = Number(prevDetails?.metrics?.averageViewers?.value ?? prevDetails?.averageViewers ?? 0) || 0;
+    const existingPeak = Number(prevDetails?.metrics?.peakViewers?.value ?? prevDetails?.peakViewers ?? collectorDetails?.metrics?.peakViewers?.value ?? collectorDetails?.peakViewers ?? 0) || 0;
+    const existingAvg = Number(prevDetails?.metrics?.averageViewers?.value ?? prevDetails?.averageViewers ?? collectorDetails?.metrics?.averageViewers?.value ?? collectorDetails?.averageViewers ?? 0) || 0;
     const mergedPeak = Math.max(existingPeak, snapPeak || 0, impPeak || 0) || null;
     const mergedAvg = Math.max(existingAvg, snapAvg || 0, impAvg || 0) || null;
 
     const prevChanges = Array.isArray(prevDetails.changes) ? prevDetails.changes : [];
+    const collectorChanges = Array.isArray(collectorDetails.changes) ? collectorDetails.changes : [];
     const snapChanges = [];
+    const allTags = new Set([
+      ...(Array.isArray(prevDetails.tags) ? prevDetails.tags : []),
+      ...(Array.isArray(collectorDetails.tags) ? collectorDetails.tags : []),
+    ]);
+    for (const chg of collectorChanges) {
+      if (Array.isArray(chg?.tags)) chg.tags.forEach((t) => allTags.add(t));
+    }
     for (const s of snapRows) {
       const sCat = String(s.live_category || '').trim();
       const sTit = String(s.live_title || '').trim();
-      if (!sCat && !sTit) continue;
+      let sTags = [];
+      try { sTags = JSON.parse(s.live_tags_json || '[]'); } catch { sTags = []; }
+      sTags = Array.isArray(sTags) ? sTags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 20) : [];
+      sTags.forEach((t) => allTags.add(t));
+      const tagSig = sTags.join('|');
+      if (!sCat && !sTit && !sTags.length) continue;
       const last = snapChanges[snapChanges.length - 1];
-      if (!last || last.category !== sCat || last.title !== sTit) {
+      const lastTagSig = Array.isArray(last?.tags) ? last.tags.join('|') : '';
+      if (!last || last.category !== sCat || last.title !== sTit || lastTagSig !== tagSig) {
         snapChanges.push({
-          at: toKstIso(s.observed_ms),
+          at: toKstIso(Math.max(Number(s.observed_ms), Number.isFinite(startEpoch) ? startEpoch : Number(s.observed_ms))),
           category: sCat,
-          title: sTit,
+          title: sTit || effectiveTitle,
+          ...(sTags.length ? { tags: sTags } : {}),
           source: 'live_snapshot',
         });
       }
     }
-    const mergedChanges = prevChanges.length >= snapChanges.length ? prevChanges : snapChanges;
+    const candidatesChanges = isManagerLocked
+      ? (prevChanges.length ? [prevChanges] : (collectorChanges.length ? [collectorChanges] : [snapChanges]))
+      : [prevChanges, collectorChanges, snapChanges].sort((a, b) => b.length - a.length);
+    const mergedChanges = candidatesChanges[0] || [];
     const prevMetrics = (prevDetails.metrics && typeof prevDetails.metrics === 'object') ? prevDetails.metrics : {};
     const nextMetrics = { ...prevMetrics };
     if (mergedPeak && mergedPeak > 0) {
@@ -679,6 +781,7 @@ export async function syncChzzkChannel(store, {
     }
 
     const details = {
+      ...collectorDetails,
       ...prevDetails,
       broadcastId: `chzzk:${targetRecordId}`,
       originalVodId: targetRecordId,
@@ -687,26 +790,103 @@ export async function syncChzzkChannel(store, {
       ...(sessionLiveOpenAt && sessionLiveOpenAt !== startKst ? { sessionLiveOpenAt } : {}),
       ...(mergedPeak ? { peakViewers: mergedPeak } : {}),
       ...(mergedAvg ? { averageViewers: mergedAvg } : {}),
+      ...(allTags.size ? { tags: [...allTags].slice(0, 25) } : {}),
       ...(mergedChanges.length ? { changes: mergedChanges } : {}),
       ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
       links: [...mergedLinksMap.values()],
     };
-    const visual = { content: 'auto', type: 'auto', accent: 'auto' };
+    delete details.livePreVod;
+    const visual = (prevVisual && Object.keys(prevVisual).length > 0)
+      ? prevVisual
+      : ((collectorVisual && Object.keys(collectorVisual).length > 0)
+          ? collectorVisual
+          : { content: 'auto', type: 'auto', accent: 'auto' });
+
+    const cleanupSupersededCollector = async () => {
+      if (!collectorPreVod) return;
+      const newKey = `chzzk:${targetRecordId}`;
+      const oldKeys = [
+        `record:collector:${collectorPreVod.record_id}`,
+        collectorDetails?.broadcastId,
+      ].filter((k) => k && k !== newKey);
+      for (const oldKey of [...new Set(oldKeys)]) {
+        const oldCur = await store.DB.prepare(`SELECT * FROM dayline_curations WHERE broadcast_key = ?`).bind(oldKey).first().catch(() => null);
+        if (oldCur) {
+          await store.DB.prepare(`
+            INSERT INTO dayline_curations
+              (broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch, scenes_json, game_chapters_json, score_snapshot_json, llm_proposal_json, manager_locked, withdrawn, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(broadcast_key) DO UPDATE SET
+              is_key = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.is_key ELSE excluded.is_key END,
+              curation_source = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.curation_source ELSE excluded.curation_source END,
+              role_label = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.role_label ELSE excluded.role_label END,
+              display_title = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.display_title ELSE excluded.display_title END,
+              what_happened = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.what_happened ELSE excluded.what_happened END,
+              why_watch = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.why_watch ELSE excluded.why_watch END,
+              scenes_json = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.scenes_json ELSE excluded.scenes_json END,
+              game_chapters_json = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.game_chapters_json ELSE excluded.game_chapters_json END,
+              score_snapshot_json = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.score_snapshot_json ELSE excluded.score_snapshot_json END,
+              llm_proposal_json = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.llm_proposal_json ELSE excluded.llm_proposal_json END,
+              manager_locked = MAX(dayline_curations.manager_locked, excluded.manager_locked),
+              withdrawn = MAX(dayline_curations.withdrawn, excluded.withdrawn),
+              updated_at = excluded.updated_at
+            WHERE dayline_curations.manager_locked = 0 OR excluded.manager_locked = 1
+          `).bind(
+            newKey, oldCur.channel_id, oldCur.is_key, oldCur.curation_source, oldCur.role_label,
+            oldCur.display_title, oldCur.what_happened, oldCur.why_watch, oldCur.scenes_json, oldCur.game_chapters_json,
+            oldCur.score_snapshot_json, oldCur.llm_proposal_json, oldCur.manager_locked, oldCur.withdrawn, nowIso,
+          ).run().catch(() => {});
+          await store.DB.prepare(`DELETE FROM dayline_curations WHERE broadcast_key = ?`).bind(oldKey).run().catch(() => {});
+        }
+        await store.DB.prepare(`
+          UPDATE OR IGNORE dayline_activity_memberships SET broadcast_key = ? WHERE broadcast_key = ?
+        `).bind(newKey, oldKey).run().catch(() => {});
+        await store.DB.prepare(`DELETE FROM dayline_activity_memberships WHERE broadcast_key = ?`).bind(oldKey).run().catch(() => {});
+        await store.DB.prepare(`UPDATE dayline_vodmatch_intervals SET broadcast_id = ? WHERE broadcast_id = ?`).bind(newKey, oldKey).run().catch(() => {});
+        const { results: matchedVidRows } = await store.DB.prepare(
+          `SELECT platform, video_id, metadata_json FROM dayline_archive_videos WHERE metadata_json LIKE ?`,
+        ).bind(`%${oldKey}%`).all().catch(() => ({ results: [] }));
+        for (const mv of matchedVidRows || []) {
+          try {
+            const parsed = JSON.parse(mv.metadata_json || '{}');
+            if (Array.isArray(parsed.matchedBroadcastKeys) && parsed.matchedBroadcastKeys.includes(oldKey)) {
+              parsed.matchedBroadcastKeys = [...new Set(parsed.matchedBroadcastKeys.map((k) => (k === oldKey ? newKey : k)))];
+              await store.DB.prepare(
+                `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = ? AND video_id = ?`,
+              ).bind(JSON.stringify(parsed), mv.platform, mv.video_id).run().catch(() => {});
+            }
+          } catch {}
+        }
+      }
+      await store.DB.prepare(`DELETE FROM broadcast_records WHERE source = 'collector' AND record_id = ?`).bind(collectorPreVod.record_id).run().catch(() => {});
+    };
 
     if (isManagerLocked && prevRec) {
       const lockedDetails = {
         ...prevDetails,
         ...(mergedPeak ? { peakViewers: mergedPeak } : {}),
         ...(mergedAvg ? { averageViewers: mergedAvg } : {}),
+        ...(allTags.size ? { tags: [...allTags].slice(0, 25) } : {}),
         ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
         managerLocked: true,
       };
       await store.DB.prepare(
         `UPDATE broadcast_records SET details_json = ?, updated_at = ? WHERE source = 'chzzk_vod' AND record_id = ?`,
       ).bind(JSON.stringify(lockedDetails), nowIso, targetRecordId).run();
+      await cleanupSupersededCollector();
       broadcastRecordsUpserted += 1;
       return;
     }
+    if (isManagerLocked) {
+      details.managerLocked = true;
+    }
+
+    const effectiveLockedTitle = isManagerLocked
+      ? (prevRec?.title || collectorPreVod?.title || effectiveTitle)
+      : effectiveTitle;
+    const effectiveLockedCategory = isManagerLocked
+      ? (prevRec?.category || collectorPreVod?.category || category || '')
+      : (category || prevRec?.category || collectorPreVod?.category || '');
 
     await store.DB.prepare(`
       INSERT INTO broadcast_records
@@ -727,12 +907,13 @@ export async function syncChzzkChannel(store, {
       startKst,
       effectiveEndIso,
       effectiveEndMs,
-      effectiveTitle,
-      category || prevRec?.category || '',
+      effectiveLockedTitle,
+      effectiveLockedCategory,
       JSON.stringify(visual),
       JSON.stringify(details),
       nowIso,
     ).run();
+    await cleanupSupersededCollector();
     broadcastRecordsUpserted += 1;
   };
 
@@ -819,8 +1000,11 @@ export async function syncChzzkChannel(store, {
         `SELECT record_id FROM broadcast_records WHERE start_at = ? AND source = 'chzzk_vod' AND record_id <> ?`
       ).bind(dayStartKst, baseRecordId).first();
       const targetRecordId = existingOther ? String(existingOther.record_id) : baseRecordId;
-      if (!existingOther && existingRecordStartMs.has(dayStartMs) && !existingRecordIds.has(baseRecordId)) {
-        // Another non-chzzk_vod source already owns this exact start timestamp, still upsert archive videos below.
+      const existingManualOrCsv = await store.DB.prepare(
+        `SELECT record_id FROM broadcast_records WHERE start_at = ? AND source IN ('manual', 'csv')`
+      ).bind(dayStartKst).first();
+      if (!existingOther && existingManualOrCsv && !existingRecordIds.has(baseRecordId)) {
+        // An explicit manual/csv record owns this exact start timestamp, still upsert archive videos below.
       } else {
         await upsertChzzkBroadcastRecord({
           targetRecordId,

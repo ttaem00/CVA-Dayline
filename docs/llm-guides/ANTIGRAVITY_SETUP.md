@@ -1,4 +1,4 @@
-# Antigravity — CVA-Dayline 1.2.0 설치 및 실행 가이드
+# Antigravity — CVA-Dayline 1.2.1 설치 및 실행 가이드
 
 ## 1. 사전 준비
 

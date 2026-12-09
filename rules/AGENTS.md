@@ -1,4 +1,4 @@
-# CVA-Dayline 1.2.0 Agent Instructions
+# CVA-Dayline 1.2.1 Agent Instructions
 
 Use `skills/cva-dayline/SKILL.md` (and `.agents/skills/cva-dayline/SKILL.md`) and follow the **6-step onboarding order**, **Dayline Studio & CLI management**, **collab-find & `.ics`**, and **Windows desktop widget** workflows:
 

@@ -1,6 +1,6 @@
 {
   "name": "cva-dayline",
-  "version": "1.2.0",
-  "description": "CVA-Dayline Source-Available 1.2.0 Gemini CLI extension for broadcast calendar, local Dayline Studio editing, .ics/JSON collab slot finder, Windows desktop wallpaper widget, and static Pages export.",
+  "version": "1.2.1",
+  "description": "CVA-Dayline Source-Available 1.2.1 Gemini CLI extension for broadcast calendar, local Dayline Studio editing, When2meet Discord collab scheduler (/meet/), 24/7 live cloud poller, visible Windows desktop calendar widget, and static Pages export.",
   "contextFileName": "rules/GEMINI.md"
 }

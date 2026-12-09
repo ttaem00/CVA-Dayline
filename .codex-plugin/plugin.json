@@ -1,6 +1,6 @@
 {
   "name": "cva-dayline",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "스트리머 이름·치지직·유튜브 채널만으로 127.0.0.1:18791 방송 달력·Dayline Studio 편집·합방 빈 시간 탐색(.ics)·Windows 바탕화면 달력 위젯·정적 배포를 구축하는 Source-Available 도구입니다.",
   "author": {
     "name": "TTaem CVA contributors"

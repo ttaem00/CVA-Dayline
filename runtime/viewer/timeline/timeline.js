@@ -1616,6 +1616,13 @@
       calLink.href = calUrl.href;
 
       foot.append(calLink, detailLink);
+      const isLoopbackTl = typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
+        && (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content") || "").trim() !== "static-json";
+      if (isLoopbackTl && b?.id) {
+        const editLink = el("a", "mt-pop-period-btn", "✏️ 이 방송 편집 ↗");
+        editLink.href = `../studio/?tab=curation&broadcast=${encodeURIComponent(b.id)}`;
+        foot.append(editLink);
+      }
       popover.append(foot);
 
       if (typeof popover.showModal === "function" && !popover.open) {
@@ -3559,6 +3566,16 @@
         ensureStationCardMounted(targetKey)?.focus({ preventScroll: true });
       }
     });
+    const isLoopbackNavTl = typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
+      && (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content") || "").trim() !== "static-json";
+    if (isLoopbackNavTl) {
+      const mtNav = document.querySelector(".mt-header-nav");
+      if (mtNav && !mtNav.querySelector(".mt-studio-nav-link")) {
+        const stNav = el("a", "mt-nav-tab mt-studio-nav-link", "✏️ 편집 화면");
+        stNav.href = "../studio/";
+        mtNav.append(stNav);
+      }
+    }
 
     // Floating 2D Minimap Collapse & 2D Scrubbing
     $("mt-minimap-toggle")?.addEventListener("click", () => {

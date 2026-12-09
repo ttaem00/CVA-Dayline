@@ -225,7 +225,11 @@ async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
       await mkdir(dirname(target), { recursive: true });
       if (entry.name.endsWith('.html')) {
         const html = await readFile(fullSrc, 'utf8');
-        await writeFile(target, injectStaticMetaAndCsp(html, basePath), 'utf8');
+        let injected = injectStaticMetaAndCsp(html, basePath);
+        if (rel === 'meet/index.html') {
+          injected = injected.replace("connect-src 'self'", "connect-src 'self' https:");
+        }
+        await writeFile(target, injected, 'utf8');
       } else {
         await copyFile(fullSrc, target);
       }
@@ -579,6 +583,7 @@ export async function exportStaticSite({
     await writeJsonArtifact('data/game-artwork.json', { games: exportedArtwork });
 
     // 6. Cloudflare Pages _headers.
+    const meetCsp = `${STATIC_CSP.replace("connect-src 'self';", "connect-src 'self' https:;")} frame-ancestors 'none';`;
     const headersContent = [
       '/*',
       '  X-Content-Type-Options: nosniff',
@@ -586,6 +591,10 @@ export async function exportStaticSite({
       '  Referrer-Policy: strict-origin-when-cross-origin',
       '  Permissions-Policy: geolocation=(), microphone=(), camera=()',
       `  Content-Security-Policy: ${STATIC_CSP} frame-ancestors 'none';`,
+      '',
+      '/meet/*',
+      '  ! Content-Security-Policy',
+      `  Content-Security-Policy: ${meetCsp}`,
       '',
       '/data/period-archive-*.json',
       '  Cache-Control: public, max-age=3600',
@@ -668,7 +677,7 @@ export async function exportStaticSite({
       ).all(),
       store.DB.prepare(
         `SELECT broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch,
-                scenes_json, game_chapters_json, score_snapshot_json, llm_proposal_json, manager_locked, withdrawn, updated_at
+                scenes_json, game_chapters_json, score_snapshot_json, NULL AS llm_proposal_json, manager_locked, withdrawn, updated_at
          FROM dayline_curations WHERE withdrawn = 0`,
       ).all(),
       store.DB.prepare(
@@ -678,7 +687,7 @@ export async function exportStaticSite({
         `SELECT id, mime, size, published, created_at FROM schedule_images WHERE published = 1`,
       ).all().catch(() => ({ results: [] })),
     ]);
-    const cleanDraftSchedule = schedRow?.draft_json ? sanitizeScheduleLinks(JSON.parse(schedRow.draft_json)) : publishedSchedule;
+    const cleanPublishedJson = publishedSchedule ? JSON.stringify(publishedSchedule) : null;
     const withdrawnHashSet = new Set((seedWithdrawnHashes || []).map((r) => String(r.key_hash || '').trim()).filter(Boolean));
     for (const wk of withdrawnKeys) {
       withdrawnHashSet.add(hashWithdrawnKey(wk));
@@ -706,11 +715,11 @@ export async function exportStaticSite({
         activities: seedActivities || [],
         activityMemberships: seedMemberships || [],
         curations: seedCurations || [],
-        scheduleState: publishedSchedule || cleanDraftSchedule ? {
-          draft_version: schedRow?.draft_version || 0,
-          draft_json: JSON.stringify(cleanDraftSchedule || { streamer: channelPack?.streamer?.name || 'Creator', timezone: 'Asia/Seoul', notice: '', events: [] }),
+        scheduleState: publishedSchedule ? {
+          draft_version: schedRow?.published_version || 0,
+          draft_json: cleanPublishedJson,
           published_version: schedRow?.published_version || 0,
-          published_json: publishedSchedule ? JSON.stringify(publishedSchedule) : null,
+          published_json: cleanPublishedJson,
           published_at: schedRow?.published_at || null,
         } : null,
         gameArtwork: artworkRows || [],

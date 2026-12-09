@@ -11,7 +11,8 @@ import { runVodMatchVtt } from './vodmatch-vtt.mjs';
 export function createSyncDaemon({
   workspace,
   intervalMs = 3_600_000,
-  livePollIntervalMs = 240_000,
+  livePollIntervalMs = 120_000,
+  liveOpenPollIntervalMs = 75_000,
   youtubeApiKeyFile = '',
   syncFn = runSyncOnce,
   livePollFn = null,
@@ -28,6 +29,7 @@ export function createSyncDaemon({
   let timer = null;
   let liveTimer = null;
   let lastLivePollMs = 0;
+  let lastLiveWasOpen = false;
   let stopped = false;
 
   async function inspectVodmatchEligibility(hasUpserts) {
@@ -156,7 +158,10 @@ export function createSyncDaemon({
     if (liveInFlight) return liveInFlight;
 
     const nowMs = nowFn();
-    const minWaitMs = Math.max(60_000, Number(livePollIntervalMs || 240_000));
+    const minWaitMs = Math.max(
+      15_000,
+      Number(lastLiveWasOpen ? (liveOpenPollIntervalMs || 75_000) : (livePollIntervalMs || 120_000)),
+    );
     if (!extraOptions.force && lastLivePollMs > 0 && (nowMs - lastLivePollMs) < minWaitMs) {
       return { ok: true, skipped: true, reason: 'live_poll_interval', nowMs };
     }
@@ -210,21 +215,27 @@ export function createSyncDaemon({
       );
 
       let endedSyncResult = null;
-      if (endedPreviousSession && prevSession.peakViewers > 0 && prevSession.sampleCount > 0) {
-        const finalAvg = Math.round(prevSession.sumViewers / prevSession.sampleCount);
-        const endIso = toKstIso(nowMs);
-        await importLiveStatsFn(workspace, {
+      let endedMaterialized = null;
+      if (endedPreviousSession && prevSession.startAt) {
+        const finalAvg = prevSession.sampleCount > 0 ? Math.round(prevSession.sumViewers / prevSession.sampleCount) : null;
+        const startMs = Date.parse(prevSession.startAt);
+        const safeEndMs = Number.isFinite(startMs) ? Math.max(nowMs, startMs + 60_000) : nowMs;
+        const endIso = toKstIso(safeEndMs);
+        endedMaterialized = await importLiveStatsFn(workspace, {
           payload: [{
-            localDate: prevSession.localDate || toKstDate(nowMs),
-            startAt: prevSession.startAt || endIso,
+            liveId: prevSession.liveId || '',
+            localDate: prevSession.localDate || toKstDate(prevSession.startAt) || toKstDate(nowMs),
+            startAt: prevSession.startAt,
             endAt: endIso,
-            peakViewers: prevSession.peakViewers,
-            avgViewers: finalAvg,
+            peakViewers: prevSession.peakViewers > 0 ? prevSession.peakViewers : null,
+            avgViewers: finalAvg && finalAvg > 0 ? finalAvg : null,
             title: prevSession.title || '',
             category: prevSession.category || '',
+            tags: Array.isArray(prevSession.tags) ? prevSession.tags : [],
             changes: Array.isArray(prevSession.changes) ? prevSession.changes : [],
           }],
-          skipRecompute: true,
+          materializeMissingRecords: true,
+          skipRecompute: false,
           rootDir,
           nowMs,
         }).catch(() => null);
@@ -235,11 +246,13 @@ export function createSyncDaemon({
 
       await mkdir(paths.stateDir, { recursive: true });
       if (statusRes.status === 'OPEN') {
+        lastLiveWasOpen = true;
         const ccu = Number(statusRes.concurrentUserCount || 0);
         const openIso = statusRes.openDateKst || toKstIso(nowMs);
         const localDate = toKstDate(openIso) || toKstDate(nowMs);
         const base = isSameSession ? prevSession : {
           active: true,
+          channelId,
           liveId: statusRes.liveId || '',
           localDate,
           startAt: openIso,
@@ -248,25 +261,45 @@ export function createSyncDaemon({
           sampleCount: 0,
           title: '',
           category: '',
+          tags: [],
           changes: [],
         };
         const changes = Array.isArray(base.changes) ? [...base.changes] : [];
         const nextTitle = statusRes.liveTitle || base.title || '';
         const nextCat = statusRes.liveCategoryValue || base.category || '';
+        const nextTags = Array.isArray(statusRes.tags)
+          ? [...new Set(statusRes.tags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 20)
+          : (Array.isArray(base.tags) ? base.tags : []);
+        const allTagSet = new Set([...(Array.isArray(base.tags) ? base.tags : []), ...nextTags]);
+        const nextTagSig = nextTags.join('|');
         const lastChange = changes[changes.length - 1];
-        if ((nextTitle || nextCat) && (!lastChange || lastChange.title !== nextTitle || lastChange.category !== nextCat)) {
-          changes.push({ at: toKstIso(nowMs), title: nextTitle, category: nextCat });
+        const lastTagSig = Array.isArray(lastChange?.tags) ? lastChange.tags.join('|') : '';
+        if ((nextTitle || nextCat || nextTags.length) && (!lastChange || lastChange.title !== nextTitle || lastChange.category !== nextCat || lastTagSig !== nextTagSig)) {
+          const openMs = Date.parse(openIso);
+          const changeAtMs = !changes.length && Number.isFinite(openMs) && nowMs - openMs <= 180_000
+            ? openMs
+            : (Number.isFinite(openMs) ? Math.max(openMs, nowMs) : nowMs);
+          changes.push({
+            at: toKstIso(changeAtMs),
+            title: nextTitle,
+            category: nextCat,
+            ...(nextTags.length ? { tags: nextTags } : {}),
+          });
         }
         const nextSession = {
           ...base,
           active: true,
+          channelId,
           liveId: statusRes.liveId || base.liveId || '',
           lastSampleMs: nowMs,
+          currentViewers: ccu,
           peakViewers: Math.max(Number(base.peakViewers || 0), ccu),
           sumViewers: Number(base.sumViewers || 0) + ccu,
           sampleCount: Number(base.sampleCount || 0) + (ccu > 0 ? 1 : 0),
           title: nextTitle,
           category: nextCat,
+          activeTags: nextTags,
+          tags: [...allTagSet].slice(0, 25),
           changes,
         };
         await writeFile(sessionPath, JSON.stringify(nextSession, null, 2) + '\n', 'utf8');
@@ -276,10 +309,13 @@ export function createSyncDaemon({
           liveId: nextSession.liveId,
           peakViewers: nextSession.peakViewers,
           sampleCount: nextSession.sampleCount,
+          tags: nextSession.tags,
+          ...(endedMaterialized ? { endedMaterialized } : {}),
           ...(endedSyncResult ? { endedSyncTriggered: true, endedSyncResult } : {}),
         };
       }
 
+      lastLiveWasOpen = false;
       if (endedPreviousSession || existsSync(sessionPath)) {
         await writeFile(sessionPath, JSON.stringify({ active: false, lastEndedAtMs: nowMs }, null, 2) + '\n', 'utf8');
       }
@@ -287,6 +323,7 @@ export function createSyncDaemon({
         ok: true,
         liveStatus: statusRes.status,
         endedSession: endedPreviousSession,
+        ...(endedMaterialized ? { endedMaterialized } : {}),
         ...(endedSyncResult ? { endedSyncTriggered: true, endedSyncResult } : {}),
       };
     })().finally(() => {
@@ -308,7 +345,7 @@ export function createSyncDaemon({
     }, Math.max(50, pollMs));
     if (typeof timer.unref === 'function') timer.unref();
 
-    const adaptiveLiveTickMs = Math.max(50, Math.min(livePollIntervalMs || 240_000, Math.max(60_000, pollMs)));
+    const adaptiveLiveTickMs = Math.max(50, Math.min(liveOpenPollIntervalMs || 75_000, livePollIntervalMs || 120_000, Math.max(45_000, pollMs)));
     if (liveTimer) clearInterval(liveTimer);
     liveTimer = setInterval(() => {
       void checkLiveTick().catch(() => {});

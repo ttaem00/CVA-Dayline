@@ -63,6 +63,13 @@ export function relatedLinkGroups(links = []) {
     ['일정 원문',links.filter(link=>link.kind==='cafe')]
   ].filter(([,selected])=>selected.length);
 }
+function viewerAssetUrl(file) {
+  const prefix = typeof location !== 'undefined'
+    && /\/(?:admin|studio|period|timeline|meet|collab)(?:\/|$)/.test(location.pathname || '')
+    ? '../assets/'
+    : './assets/';
+  return prefix + file;
+}
 function appendLinks(target, links = [], {dateDetail=false} = {}) {
   for (const [groupHeading, selected] of relatedLinkGroups(links)) {
     const heading=dateDetail && groupHeading===replayGroupHeading ? '날짜에 연결된 다시보기' : groupHeading;
@@ -73,7 +80,7 @@ function appendLinks(target, links = [], {dateDetail=false} = {}) {
       const name=link.label || ({youtube:'영상 보기',chzzk:'방송 다시보기',cafe:'일정 원문'})[link.kind];
       const anchor=el('a','related-link related-link-'+link.kind);
       const icon=el(link.kind==='cafe'?'span':'img','related-link-icon',link.kind==='cafe'?'N':'');
-      if(link.kind!=='cafe'){icon.src=(typeof location!=='undefined'&&/\/(?:period|timeline|studio)\//.test(location.pathname)?'../assets/':'./assets/')+link.kind+'-icon.png';icon.alt='';}
+      if(link.kind!=='cafe'){icon.src=viewerAssetUrl(link.kind+'-icon.png');icon.alt='';}
       icon.setAttribute('aria-hidden','true');
       const publication=link.publishedOn?' · 업로드 '+link.publishedOn:'';
       const copy=el('span','related-link-copy');copy.append(el('span','related-link-source',source+publication),el('strong','related-link-title',name));
@@ -176,6 +183,23 @@ function recordCard(record, privateImages = false, dayEvents = []) {
   const history=recordHistoryFor(record);
   const historyShowsTitle=history.length>1 && history.some(row=>row.title===recTitle);
   if(recTitle && recTitle!==visual.label && !historyShowsTitle && !(record.links || []).some(link=>link.label===recTitle))item.lastChild.append(el('p','record-title',recTitle));
+  if(Array.isArray(record.tags) && record.tags.length){
+    const tagRow=el('div','record-tag-row');
+    for(const t of record.tags.slice(0,8)){tagRow.append(el('span','record-tag-pill','#'+t));}
+    item.lastChild.append(tagRow);
+  }
+  const isLoopbackCard = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+  const cardDataMode = (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim();
+  if (isLoopbackCard && cardDataMode !== 'static-json') {
+    const bKey = record.broadcastId || (/^[1-9]\d{0,19}$/.test(String(record.id || '')) && record.source === 'chzzk_vod' ? `chzzk:${record.id}` : `record:${record.source || 'manual'}:${record.id}`);
+    const editBtn = el('a', 'record-edit-jump', '✏️ 이 방송 편집');
+    editBtn.href = `./studio/?tab=curation&broadcast=${encodeURIComponent(bKey)}`;
+    if (document?.documentElement?.dataset?.widget === '1') {
+      editBtn.target = '_blank';
+      editBtn.rel = 'noopener noreferrer';
+    }
+    item.lastChild.append(editBtn);
+  }
   appendLinks(item.lastChild,record.links);
   {
     const disclosure=el('details','record-history-details');
@@ -206,6 +230,11 @@ function recordCard(record, privateImages = false, dayEvents = []) {
       if(titleOnly)text.append(el('span','timeline-content-context',contentLabel));
       heading.append(artworkImage(segmentVisual.image,'content-image',segmentVisual.preferredImage),text);entry.copy.append(heading);
       if(titleChanged && !titleOnly)entry.copy.append(el('p','timeline-original-title',row.title));
+      if(Array.isArray(row.tags) && row.tags.length){
+        const segTags=el('div','record-tag-row timeline-seg-tags');
+        for(const t of row.tags.slice(0,6)){segTags.append(el('span','record-tag-pill','#'+t));}
+        entry.copy.append(segTags);
+      }
       previousTitle=row.title;previousContent=identity;
       if(!atStart)timeline.append(entry.line);
     }
@@ -311,11 +340,13 @@ export function openDay(date, events, records, links=[], origin=document.activeE
   if(!events.length && !records.length && !links.length && !outcome)content.append(el('p','empty-state',date>=kstDate()?'아직 등록된 방송 일정이 없어요.':'확인된 방송기록이 없어요. 휴방으로 확정된 날짜는 아닙니다.'));
   const isLoopback = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
   const dataMode = (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim();
-  if (document?.documentElement?.dataset?.widget === '1' && isLoopback && dataMode !== 'static-json') {
-    const studioJump = el('a', 'widget-day-edit-link', '이 날 일정 Studio에서 편집 ↗');
-    studioJump.href = `./studio/?date=${encodeURIComponent(date)}`;
-    studioJump.target = '_blank';
-    studioJump.rel = 'noopener noreferrer';
+  if (isLoopback && dataMode !== 'static-json') {
+    const studioJump = el('a', 'widget-day-edit-link', '✏️ 이 날짜 일정 추가·편집 ↗');
+    studioJump.href = `./studio/?tab=plans&date=${encodeURIComponent(date)}`;
+    if (document?.documentElement?.dataset?.widget === '1') {
+      studioJump.target = '_blank';
+      studioJump.rel = 'noopener noreferrer';
+    }
     content.append(studioJump);
   }
   if(fresh){
@@ -461,7 +492,7 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
       media.setAttribute('aria-hidden','true');
       const caption=el('span','date-outcome-upload-caption');
       const platform=el('img','date-outcome-platform');
-      platform.src='./assets/youtube-icon.png';platform.alt='';platform.width=16;platform.height=16;
+      platform.src=viewerAssetUrl('youtube-icon.png');platform.alt='';platform.width=16;platform.height=16;
       caption.append(platform,el('span','','업로드'));
       const thumbnail=el('span','date-outcome-thumbnail');
       const image=el('img','date-outcome-youtube-image');

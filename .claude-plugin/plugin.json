@@ -1,6 +1,6 @@
 {
   "name": "cva-dayline",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Source-Available CHZZK & YouTube streamer broadcast calendar, local Dayline Studio, .ics/JSON collab finder, Windows desktop wallpaper widget, and static Pages exporter.",
   "icon": "./runtime/viewer/assets/cva-logo.svg",
   "author": {

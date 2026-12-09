@@ -129,18 +129,34 @@ export function normalizeLiveStatsRecords(rawInput, { format = 'auto' } = {}) {
     ]));
     const title = String(pickField(row, ['title', 'name', 'liveTitle', 'broadcastTitle', '제목', '방송제목']) || '').trim();
     const category = String(pickField(row, ['category', 'game', 'liveCategory', '카테고리', '게임']) || '').trim();
+    const liveId = String(pickField(row, ['liveId', 'live_id', 'broadcastLiveId']) || '').trim().slice(0, 64);
+    const rawTags = Array.isArray(row.tags)
+      ? row.tags
+      : (typeof row.tags === 'string' && row.tags.trim()
+          ? row.tags.split(',').map((t) => t.trim())
+          : []);
+    const tags = [...new Set(rawTags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 20);
     const rawChanges = Array.isArray(row.changes)
       ? row.changes
       : (Array.isArray(row.snapshots) ? row.snapshots.map((s) => ({
           at: normalizeIsoClock(s.createdAt || s.at),
           title: String(s.name || s.title || '').trim(),
           category: String(s.category || '').trim(),
+          ...(Array.isArray(s.tags) ? { tags: s.tags } : {}),
         })) : []);
     const changes = rawChanges
-      .filter((c) => c && (c.title || c.category))
-      .slice(0, 120);
+      .filter((c) => c && (c.title || c.category || (Array.isArray(c.tags) && c.tags.length)))
+      .slice(0, 120)
+      .map((c) => ({
+        at: c.at ? normalizeIsoClock(c.at) : '',
+        title: String(c.title || '').trim(),
+        category: String(c.category || '').trim(),
+        ...(Array.isArray(c.tags) && c.tags.length
+          ? { tags: [...new Set(c.tags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 20) }
+          : {}),
+      }));
 
-    if (peakViewers == null && avgViewers == null && !changes.length) continue;
+    if (peakViewers == null && avgViewers == null && !changes.length && !tags.length && !title) continue;
     out.push({
       localDate,
       startAt: startAt || `${localDate}T00:00:00+09:00`,
@@ -149,6 +165,8 @@ export function normalizeLiveStatsRecords(rawInput, { format = 'auto' } = {}) {
       avgViewers,
       title,
       category,
+      liveId,
+      tags,
       changes,
       sourceFormat: resolvedFormat,
     });
@@ -161,6 +179,7 @@ export async function importLiveStats(workspaceDir, {
   payload = null,
   store: externalStore = null,
   skipRecompute = false,
+  materializeMissingRecords = false,
   rootDir = undefined,
   nowMs = Date.now(),
 } = {}) {
@@ -187,14 +206,15 @@ export async function importLiveStats(workspaceDir, {
     ).all();
 
     let importedRows = 0;
+    let materializedRecords = 0;
     const updatedRecordKeys = new Set();
 
     await store.withTransaction(async () => {
       for (const rec of records) {
         await store.DB.prepare(`
           INSERT INTO cva_dayline_imported_live_stats
-            (channel_id, local_date, start_at, end_at, peak_viewers, avg_viewers, title, category, changes_json, source_format, imported_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (channel_id, local_date, start_at, end_at, peak_viewers, avg_viewers, title, category, changes_json, tags_json, live_id, source_format, imported_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(channel_id, local_date, start_at) DO UPDATE SET
             end_at = CASE WHEN excluded.end_at <> '' THEN excluded.end_at ELSE cva_dayline_imported_live_stats.end_at END,
             peak_viewers = COALESCE(excluded.peak_viewers, cva_dayline_imported_live_stats.peak_viewers),
@@ -202,6 +222,8 @@ export async function importLiveStats(workspaceDir, {
             title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE cva_dayline_imported_live_stats.title END,
             category = CASE WHEN excluded.category <> '' THEN excluded.category ELSE cva_dayline_imported_live_stats.category END,
             changes_json = CASE WHEN excluded.changes_json <> '[]' THEN excluded.changes_json ELSE cva_dayline_imported_live_stats.changes_json END,
+            tags_json = CASE WHEN excluded.tags_json <> '[]' THEN excluded.tags_json ELSE cva_dayline_imported_live_stats.tags_json END,
+            live_id = CASE WHEN excluded.live_id <> '' THEN excluded.live_id ELSE cva_dayline_imported_live_stats.live_id END,
             imported_at = excluded.imported_at
         `).bind(
           channelId,
@@ -213,6 +235,8 @@ export async function importLiveStats(workspaceDir, {
           rec.title,
           rec.category,
           JSON.stringify(rec.changes),
+          JSON.stringify(rec.tags || []),
+          rec.liveId || '',
           rec.sourceFormat,
           nowIso,
         ).run();
@@ -227,12 +251,115 @@ export async function importLiveStats(workspaceDir, {
             const be = Date.parse(b.end_at || b.start_at);
             if (Number.isFinite(bs) && Number.isFinite(be)) {
               const effEnd = Number.isFinite(rEndMs) && rEndMs > rStartMs ? rEndMs : rStartMs + 3_600_000;
-              if (rStartMs < be + 1_800_000 && effEnd > bs - 1_800_000) return true;
+              return rStartMs < be + 1_800_000 && effEnd > bs - 1_800_000;
             }
           }
           return b.local_date === rec.localDate;
         });
-        if (!candidates.length) continue;
+
+        const mergedTagSet = new Set(Array.isArray(rec.tags) ? rec.tags : []);
+        for (const chg of rec.changes || []) {
+          if (Array.isArray(chg?.tags)) chg.tags.forEach((t) => mergedTagSet.add(t));
+        }
+
+        if (!candidates.length) {
+          if (materializeMissingRecords && hasExactRange && Number.isFinite(rEndMs) && rEndMs > rStartMs) {
+            const cleanRecId = (rec.liveId && /^[A-Za-z0-9:_-]{1,80}$/.test(rec.liveId))
+              ? rec.liveId
+              : `live-${rStartMs}`;
+            const bKey = `record:collector:${cleanRecId}`;
+            const startDateKst = toKstDate(rStartMs) || rec.localDate;
+            const nextMetrics = {};
+            if (rec.peakViewers && rec.peakViewers > 0) {
+              nextMetrics.peakViewers = {
+                platform: 'CHZZK',
+                provider: 'CHZZK Live',
+                metricType: '최고 동시 시청자',
+                kind: 'peak_viewers',
+                unit: 'viewers',
+                comparisonGroup: 'candidate-contract:peakViewers',
+                coverage: { scope: 'provider_recorded_session', status: 'provider_completeness_unknown' },
+                value: rec.peakViewers,
+                observedAt: nowIso,
+                sourceId: 'chzzk:live-detail',
+                sourceIds: ['chzzk:live-detail'],
+              };
+            }
+            if (rec.avgViewers && rec.avgViewers > 0) {
+              nextMetrics.averageViewers = {
+                platform: 'CHZZK',
+                provider: 'CHZZK Live',
+                metricType: '평균 동시 시청자',
+                kind: 'average_viewers',
+                unit: 'viewers',
+                comparisonGroup: 'candidate-contract:averageViewers',
+                coverage: { scope: 'provider_recorded_session', status: 'provider_completeness_unknown' },
+                value: rec.avgViewers,
+                observedAt: nowIso,
+                sourceId: 'chzzk:live-detail',
+                sourceIds: ['chzzk:live-detail'],
+              };
+            }
+            const safeChanges = (rec.changes || [])
+              .filter((c) => c && c.at && Date.parse(c.at) >= rStartMs && Date.parse(c.at) < rEndMs)
+              .map((c) => ({
+                at: c.at,
+                title: String(c.title || rec.title || '생방송').trim(),
+                category: String(c.category || rec.category || '').trim(),
+                ...(Array.isArray(c.tags) && c.tags.length ? { tags: c.tags } : {}),
+              }));
+            const det = {
+              broadcastId: bKey,
+              broadcastStartAt: rec.startAt,
+              ...(rec.liveId ? { liveId: rec.liveId } : {}),
+              ...(rec.peakViewers ? { peakViewers: rec.peakViewers } : {}),
+              ...(rec.avgViewers ? { averageViewers: rec.avgViewers } : {}),
+              ...(mergedTagSet.size ? { tags: [...mergedTagSet].slice(0, 25) } : {}),
+              ...(safeChanges.length ? { changes: safeChanges } : {}),
+              ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
+              livePreVod: true,
+            };
+            const effTitle = rec.title || safeChanges[0]?.title || '생방송 기록';
+            const effCat = rec.category || safeChanges[0]?.category || '';
+            const rowObj = {
+              source: 'collector',
+              record_id: cleanRecId,
+              local_date: startDateKst,
+              start_at: rec.startAt,
+              end_at: rec.endAt,
+              details_json: JSON.stringify(det),
+            };
+            await store.DB.prepare(`
+              INSERT INTO broadcast_records
+                (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
+              VALUES ('collector', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(source, record_id) DO UPDATE SET
+                local_date = excluded.local_date,
+                start_at = excluded.start_at,
+                end_at = MAX(broadcast_records.end_at, excluded.end_at),
+                ended_ms = MAX(broadcast_records.ended_ms, excluded.ended_ms),
+                title = excluded.title,
+                category = excluded.category,
+                details_json = excluded.details_json,
+                updated_at = excluded.updated_at
+            `).bind(
+              cleanRecId,
+              startDateKst,
+              rec.startAt,
+              rec.endAt,
+              rEndMs,
+              effTitle,
+              effCat,
+              JSON.stringify({ content: 'auto', type: 'auto', accent: 'auto' }),
+              rowObj.details_json,
+              nowIso,
+            ).run();
+            dbRecs.push(rowObj);
+            materializedRecords += 1;
+            updatedRecordKeys.add(`collector:${cleanRecId}`);
+          }
+          continue;
+        }
         // Prefer longest broadcast on local_date if exact time overlap wasn't provided
         candidates.sort((a, b) => {
           const da = (Date.parse(a.end_at) - Date.parse(a.start_at)) || 0;
@@ -242,6 +369,7 @@ export async function importLiveStats(workspaceDir, {
         const target = candidates[0];
         let details = {};
         try { details = JSON.parse(target.details_json || '{}'); } catch { details = {}; }
+        if (Array.isArray(details.tags)) details.tags.forEach((t) => mergedTagSet.add(t));
         const prevMetrics = (details.metrics && typeof details.metrics === 'object') ? details.metrics : {};
         const nextMetrics = { ...prevMetrics };
         const prevPeak = Number(prevMetrics?.peakViewers?.value ?? details.peakViewers ?? 0) || 0;
@@ -287,18 +415,22 @@ export async function importLiveStats(workspaceDir, {
           };
         }
         const prevChanges = Array.isArray(details.changes) ? details.changes : [];
-        const mergedChanges = prevChanges.length >= rec.changes.length ? prevChanges : rec.changes;
+        const mergedChanges = prevChanges.length > rec.changes.length ? prevChanges : (rec.changes.length ? rec.changes : prevChanges);
         const nextDetails = {
           ...details,
           ...(peakVal ? { peakViewers: peakVal } : {}),
           ...(avgVal ? { averageViewers: avgVal } : {}),
+          ...(mergedTagSet.size ? { tags: [...mergedTagSet].slice(0, 25) } : {}),
           ...(mergedChanges.length ? { changes: mergedChanges } : {}),
           ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
         };
         target.details_json = JSON.stringify(nextDetails);
+        const nextEndAt = (target.source === 'collector' && hasExactRange && Number.isFinite(rEndMs) && rEndMs > Date.parse(target.end_at || 0))
+          ? rec.endAt
+          : target.end_at;
         await store.DB.prepare(
-          `UPDATE broadcast_records SET details_json = ?, updated_at = ? WHERE source = ? AND record_id = ?`
-        ).bind(target.details_json, nowIso, target.source, target.record_id).run();
+          `UPDATE broadcast_records SET details_json = ?, end_at = ?, ended_ms = ?, updated_at = ? WHERE source = ? AND record_id = ?`
+        ).bind(target.details_json, nextEndAt, Date.parse(nextEndAt) || nowMs, nowIso, target.source, target.record_id).run();
         updatedRecordKeys.add(`${target.source}:${target.record_id}`);
       }
     });
@@ -315,6 +447,7 @@ export async function importLiveStats(workspaceDir, {
     return {
       ok: true,
       importedRows,
+      materializedRecords,
       matchedBroadcasts: updatedRecordKeys.size,
       quantitative: quant,
     };

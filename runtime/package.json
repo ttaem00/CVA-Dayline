@@ -1,6 +1,6 @@
 {
   "name": "cva-dayline",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Self-hosted broadcast calendar, archive search, period analytics, and interactive timeline viewer runtime for streamers.",
   "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
   "type": "module",

@@ -31,12 +31,12 @@ internal sealed class WidgetOptions
 
 internal sealed class WidgetSettings
 {
-    public int X { get; set; } = 80;
-    public int Y { get; set; } = 60;
-    public int Width { get; set; } = 640;
-    public int Height { get; set; } = 580;
-    public double Opacity { get; set; } = 0.88;
-    public bool PinToDesktop { get; set; } = true;
+    public int X { get; set; } = -1;
+    public int Y { get; set; } = -1;
+    public int Width { get; set; } = 760;
+    public int Height { get; set; } = 620;
+    public double Opacity { get; set; } = 0.90;
+    public bool PinToDesktop { get; set; } = false;
     public bool ClickThrough { get; set; }
     public int Port { get; set; } = 18791;
     public string Workspace { get; set; } = "";
@@ -48,6 +48,7 @@ internal sealed class DesktopWidgetForm : Form
     private const int WS_EX_LAYERED = 0x00080000;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_APPWINDOW = 0x00040000;
     private const int WM_WINDOWPOSCHANGING = 0x0046;
     private const int WM_NCHITTEST = 0x0084;
     private const int WM_HOTKEY = 0x0312;
@@ -63,7 +64,9 @@ internal sealed class DesktopWidgetForm : Form
     private const int HTBOTTOMRIGHT = 17;
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint MOD_ALT = 0x0001;
     private const uint MOD_CONTROL = 0x0002;
     private const int HOTKEY_ID = 0x4401;
@@ -99,11 +102,43 @@ internal sealed class DesktopWidgetForm : Form
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [ComImport]
+    [Guid("56FDF342-FD6D-11d0-958A-006097C9A090")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList
+    {
+        void HrInit();
+        void AddTab(IntPtr hwnd);
+        void DeleteTab(IntPtr hwnd);
+        void ActivateTab(IntPtr hwnd);
+        void SetActiveAlt(IntPtr hwnd);
+    }
+
+    [ComImport]
+    [Guid("56FDF344-FD6D-11d0-958A-006097C9A090")]
+    private class TaskbarListCom { }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+
+    private ITaskbarList? _taskbarList;
+
     private readonly WidgetOptions _opts;
     private readonly WidgetSettings _settings;
+    private readonly EventWaitHandle? _activateEvent;
+    private RegisteredWaitHandle? _activateWaitHandle;
     private readonly Panel _dragBar;
     private readonly Label _titleLabel;
-    private readonly Label _hintLabel;
+    private readonly FlowLayoutPanel _barButtons;
+    private readonly Button _btnOpacity;
+    private readonly Button _btnPin;
+    private readonly Button _btnLock;
+    private readonly Button _btnEdit;
+    private readonly Button _btnMin;
+    private readonly Button _btnClose;
     private readonly WebView2 _webView;
     private readonly NotifyIcon _tray;
     private readonly System.Windows.Forms.Timer _pinTimer;
@@ -111,52 +146,142 @@ internal sealed class DesktopWidgetForm : Form
     private ToolStripMenuItem? _clickMenuItem;
     private ToolStripMenuItem? _startupMenuItem;
     private Process? _daemonProc;
+    private Icon? _customIcon;
     private bool _hotkeyRegistered;
     private bool _closingApp;
     private string _userDataDir = "";
 
-    public DesktopWidgetForm(WidgetOptions opts, WidgetSettings settings)
+    public DesktopWidgetForm(WidgetOptions opts, WidgetSettings settings, EventWaitHandle? activateEvent = null)
     {
         _opts = opts;
         _settings = settings;
+        _activateEvent = activateEvent;
 
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
-        ShowInTaskbar = false;
-        Text = "CVA Dayline Widget";
-        BackColor = Color.FromArgb(15, 22, 34);
-        MinimumSize = new Size(380, 360);
+        ShowInTaskbar = !_settings.PinToDesktop;
+        Text = "Dayline 달력";
+        BackColor = Color.FromArgb(13, 21, 34);
+        MinimumSize = new Size(460, 420);
         Bounds = ClampToScreen(new Rectangle(settings.X, settings.Y, settings.Width, settings.Height));
         Opacity = Math.Clamp(settings.Opacity, 0.35, 1.0);
+
+        try
+        {
+            var exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "";
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+            {
+                _customIcon = Icon.ExtractAssociatedIcon(exePath);
+            }
+        }
+        catch { }
+        if (_customIcon != null)
+        {
+            Icon = _customIcon;
+        }
 
         _dragBar = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 28,
-            BackColor = Color.FromArgb(20, 29, 44),
-            Padding = new Padding(10, 0, 10, 0),
+            Height = 38,
+            BackColor = Color.FromArgb(18, 28, 44),
+            Padding = new Padding(12, 4, 8, 4),
         };
         _titleLabel = new Label
         {
-            Text = "DAYLINE 바탕화면 달력",
-            ForeColor = Color.FromArgb(240, 237, 231),
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Text = "DAYLINE 달력",
+            ForeColor = Color.FromArgb(236, 244, 255),
+            Font = new Font("Malgun Gothic", 9.5f, FontStyle.Bold),
             AutoSize = false,
             Dock = DockStyle.Left,
-            Width = 210,
+            Width = 135,
             TextAlign = ContentAlignment.MiddleLeft,
+            Cursor = Cursors.SizeAll,
         };
-        _hintLabel = new Label
+        MouseEventHandler startDrag = (_, e) =>
         {
-            Text = "드래그 이동 · Ctrl+Alt+D 잠금",
-            ForeColor = Color.FromArgb(165, 176, 194),
-            Font = new Font("Segoe UI", 8f),
-            AutoSize = false,
-            Dock = DockStyle.Right,
-            Width = 200,
-            TextAlign = ContentAlignment.MiddleRight,
+            if (e.Button != MouseButtons.Left || _settings.ClickThrough) return;
+            ReleaseCapture();
+            SendMessage(Handle, 0x00A1, HTCAPTION, 0);
         };
-        _dragBar.Controls.Add(_hintLabel);
+        _dragBar.MouseDown += startDrag;
+        _titleLabel.MouseDown += startDrag;
+
+        _barButtons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+        };
+
+        Button MakeBarBtn(string text, int height = 28)
+        {
+            var btn = new Button
+            {
+                Text = text,
+                AutoSize = true,
+                Height = height,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.FromArgb(221, 232, 248),
+                BackColor = Color.FromArgb(26, 39, 59),
+                Font = new Font("Malgun Gothic", 8.5f, FontStyle.Bold),
+                Padding = new Padding(6, 0, 6, 0),
+                Margin = new Padding(4, 1, 0, 1),
+                Cursor = Cursors.Hand,
+                TabStop = false,
+            };
+            btn.FlatAppearance.BorderSize = 1;
+            btn.FlatAppearance.BorderColor = Color.FromArgb(52, 74, 108);
+            return btn;
+        }
+
+        _btnOpacity = MakeBarBtn($"투명 {Math.Round(Opacity * 100)}%");
+        _btnOpacity.Click += (_, _) => CycleOpacity();
+
+        _btnPin = MakeBarBtn("📌 바탕화면 고정");
+        _btnPin.Click += (_, _) => SetPinToDesktop(!_settings.PinToDesktop);
+
+        _btnLock = MakeBarBtn("🔒 클릭 잠금");
+        _btnLock.Click += (_, _) =>
+        {
+            var next = !_settings.ClickThrough;
+            SetClickThrough(next);
+            if (next && !_opts.SelfTest)
+            {
+                _tray.ShowBalloonTip(3500, "Dayline 달력 클릭 잠금", "창을 다시 움직이려면 Ctrl+Alt+D를 누르거나 트레이 아이콘을 누르세요.", ToolTipIcon.Info);
+            }
+        };
+
+        _btnEdit = MakeBarBtn("✏️ 일정 편집");
+        _btnEdit.Click += (_, _) => OpenExternalUrl(_opts.StudioUrl);
+
+        _btnMin = MakeBarBtn("─");
+        _btnMin.Click += (_, _) =>
+        {
+            if (_settings.PinToDesktop) SetPinToDesktop(false);
+            WindowState = FormWindowState.Minimized;
+        };
+
+        _btnClose = MakeBarBtn("✕");
+        _btnClose.ForeColor = Color.FromArgb(254, 202, 202);
+        _btnClose.Click += (_, _) =>
+        {
+            _closingApp = true;
+            Close();
+        };
+
+        _barButtons.Controls.Add(_btnOpacity);
+        _barButtons.Controls.Add(_btnPin);
+        _barButtons.Controls.Add(_btnLock);
+        _barButtons.Controls.Add(_btnEdit);
+        _barButtons.Controls.Add(_btnMin);
+        _barButtons.Controls.Add(_btnClose);
+
+        _dragBar.Controls.Add(_barButtons);
         _dragBar.Controls.Add(_titleLabel);
 
         _webView = new WebView2
@@ -170,16 +295,17 @@ internal sealed class DesktopWidgetForm : Form
 
         _tray = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = "CVA Dayline 바탕화면 달력",
+            Icon = _customIcon ?? SystemIcons.Application,
+            Text = "Dayline 달력",
             Visible = !opts.SelfTest,
             ContextMenuStrip = BuildTrayMenu(),
         };
-        _tray.DoubleClick += (_, _) => OpenExternalUrl(_opts.FullUrl);
+        _tray.DoubleClick += (_, _) => BringWidgetForward();
 
         _pinTimer = new System.Windows.Forms.Timer { Interval = 2000 };
         _pinTimer.Tick += (_, _) => EnforceDesktopLayer();
 
+        SyncToolbarLabels();
         Move += (_, _) => SaveCurrentBounds();
         Resize += (_, _) => SaveCurrentBounds();
         FormClosing += OnFormClosing;
@@ -191,9 +317,47 @@ internal sealed class DesktopWidgetForm : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+            cp.ExStyle |= WS_EX_LAYERED;
+            if (_settings != null && _settings.PinToDesktop)
+            {
+                cp.ExStyle |= WS_EX_TOOLWINDOW;
+                cp.ExStyle &= ~WS_EX_APPWINDOW;
+            }
+            else
+            {
+                cp.ExStyle &= ~WS_EX_TOOLWINDOW;
+                cp.ExStyle |= WS_EX_APPWINDOW;
+            }
             return cp;
         }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (!_opts.SelfTest)
+        {
+            _hotkeyRegistered = RegisterHotKey(Handle, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_D);
+            try
+            {
+                _taskbarList = (ITaskbarList)new TaskbarListCom();
+                _taskbarList.HrInit();
+            }
+            catch
+            {
+                _taskbarList = null;
+            }
+        }
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (_hotkeyRegistered)
+        {
+            try { UnregisterHotKey(Handle, HOTKEY_ID); } catch { }
+            _hotkeyRegistered = false;
+        }
+        base.OnHandleDestroyed(e);
     }
 
     protected override void WndProc(ref Message m)
@@ -237,22 +401,18 @@ internal sealed class DesktopWidgetForm : Form
     private ContextMenuStrip BuildTrayMenu()
     {
         var menu = new ContextMenuStrip();
+        menu.Items.Add("위젯 앞으로 가져오기", null, (_, _) => BringWidgetForward());
         menu.Items.Add("일정 새로고침", null, (_, _) => _webView.CoreWebView2?.Reload());
-        menu.Items.Add("Dayline Studio 편집 열기", null, (_, _) => OpenExternalUrl(_opts.StudioUrl));
+        menu.Items.Add("편집 화면 열기 (Studio)", null, (_, _) => OpenExternalUrl(_opts.StudioUrl));
         menu.Items.Add("브라우저에서 전체 달력 열기", null, (_, _) => OpenExternalUrl(_opts.FullUrl));
         menu.Items.Add(new ToolStripSeparator());
 
-        _pinMenuItem = new ToolStripMenuItem("바탕화면 레이어 고정")
+        _pinMenuItem = new ToolStripMenuItem("바탕화면에 고정")
         {
             Checked = _settings.PinToDesktop,
             CheckOnClick = true,
         };
-        _pinMenuItem.Click += (_, _) =>
-        {
-            _settings.PinToDesktop = _pinMenuItem.Checked;
-            SaveSettings(_settings);
-            EnforceDesktopLayer();
-        };
+        _pinMenuItem.Click += (_, _) => SetPinToDesktop(_pinMenuItem.Checked);
         menu.Items.Add(_pinMenuItem);
 
         _clickMenuItem = new ToolStripMenuItem("마우스 클릭 통과 잠금 (Ctrl+Alt+D)")
@@ -264,16 +424,11 @@ internal sealed class DesktopWidgetForm : Form
         menu.Items.Add(_clickMenuItem);
 
         var opacityMenu = new ToolStripMenuItem("투명도 조절");
-        foreach (var pct in new[] { 45, 65, 80, 92, 100 })
+        foreach (var pct in new[] { 45, 65, 80, 90, 100 })
         {
             var val = pct / 100.0;
             var item = new ToolStripMenuItem($"{pct}%");
-            item.Click += (_, _) =>
-            {
-                _settings.Opacity = val;
-                Opacity = val;
-                SaveSettings(_settings);
-            };
+            item.Click += (_, _) => SetOpacityLevel(val);
             opacityMenu.DropDownItems.Add(item);
         }
         menu.Items.Add(opacityMenu);
@@ -299,6 +454,98 @@ internal sealed class DesktopWidgetForm : Form
         return menu;
     }
 
+    private void SyncToolbarLabels()
+    {
+        _btnOpacity.Text = $"투명 {Math.Round(Opacity * 100)}%";
+        if (_settings.PinToDesktop)
+        {
+            _btnPin.Text = "📌 바탕화면 고정됨";
+            _btnPin.ForeColor = Color.FromArgb(74, 222, 128);
+            _btnPin.FlatAppearance.BorderColor = Color.FromArgb(39, 211, 140);
+        }
+        else
+        {
+            _btnPin.Text = "📌 바탕화면 고정";
+            _btnPin.ForeColor = Color.FromArgb(221, 232, 248);
+            _btnPin.FlatAppearance.BorderColor = Color.FromArgb(52, 74, 108);
+        }
+        if (_settings.ClickThrough)
+        {
+            _btnLock.Text = "🔓 잠금 중(Ctrl+Alt+D)";
+            _btnLock.ForeColor = Color.FromArgb(251, 191, 36);
+        }
+        else
+        {
+            _btnLock.Text = "🔒 클릭 잠금";
+            _btnLock.ForeColor = Color.FromArgb(221, 232, 248);
+        }
+    }
+
+    private void SetOpacityLevel(double val)
+    {
+        _settings.Opacity = Math.Clamp(val, 0.35, 1.0);
+        Opacity = _settings.Opacity;
+        SaveSettings(_settings);
+        SyncToolbarLabels();
+    }
+
+    private void CycleOpacity()
+    {
+        double[] steps = { 0.90, 0.78, 0.62, 0.48, 1.00 };
+        var cur = Opacity;
+        var next = steps[0];
+        for (var i = 0; i < steps.Length; i++)
+        {
+            if (Math.Abs(cur - steps[i]) < 0.05)
+            {
+                next = steps[(i + 1) % steps.Length];
+                break;
+            }
+        }
+        SetOpacityLevel(next);
+    }
+
+    private void SetPinToDesktop(bool pinned)
+    {
+        _settings.PinToDesktop = pinned;
+        if (_pinMenuItem != null) _pinMenuItem.Checked = pinned;
+        ApplyWindowFlags();
+        SaveSettings(_settings);
+        SyncToolbarLabels();
+        if (pinned)
+        {
+            EnforceDesktopLayer();
+        }
+        else
+        {
+            BringWidgetForward(keepPinState: true);
+        }
+    }
+
+    private void BringWidgetForward(bool keepPinState = false)
+    {
+        if (!keepPinState && _settings.PinToDesktop)
+        {
+            _settings.PinToDesktop = false;
+            if (_pinMenuItem != null) _pinMenuItem.Checked = false;
+        }
+        if (_settings.ClickThrough)
+        {
+            SetClickThrough(false);
+        }
+        ApplyWindowFlags();
+        SyncToolbarLabels();
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        Show();
+        TopMost = true;
+        TopMost = false;
+        Activate();
+        SaveSettings(_settings);
+    }
+
     private async Task InitializeWidgetAsync()
     {
         try
@@ -306,7 +553,26 @@ internal sealed class DesktopWidgetForm : Form
             ApplyWindowFlags();
             if (!_opts.SelfTest)
             {
-                _hotkeyRegistered = RegisterHotKey(Handle, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_D);
+                if (_activateEvent != null)
+                {
+                    _activateWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                        _activateEvent,
+                        (_, _) =>
+                        {
+                            try
+                            {
+                                if (!IsDisposed && IsHandleCreated)
+                                {
+                                    BeginInvoke(new Action(() => BringWidgetForward()));
+                                }
+                            }
+                            catch { }
+                        },
+                        null,
+                        Timeout.Infinite,
+                        false
+                    );
+                }
                 _pinTimer.Start();
                 await EnsureLocalDaemonAsync();
             }
@@ -385,6 +651,9 @@ internal sealed class DesktopWidgetForm : Form
                     webview2Version = core.Environment.BrowserVersionString,
                     exStyleToolWindow = (exStyle & WS_EX_TOOLWINDOW) != 0,
                     pinnedBottom = _settings.PinToDesktop,
+                    showInTaskbar = ShowInTaskbar,
+                    hasCustomIcon = _customIcon != null,
+                    toolbarButtonCount = _barButtons.Controls.Count,
                     opacity = Opacity,
                     widgetDomReady,
                     navCompleted,
@@ -401,7 +670,15 @@ internal sealed class DesktopWidgetForm : Form
             }
 
             core.Navigate(_opts.Url);
-            EnforceDesktopLayer();
+            if (_settings.PinToDesktop)
+            {
+                EnforceDesktopLayer();
+            }
+            else
+            {
+                Show();
+                Activate();
+            }
         }
         catch (Exception ex)
         {
@@ -421,11 +698,32 @@ internal sealed class DesktopWidgetForm : Form
 
     private void ApplyWindowFlags()
     {
+        if (!IsHandleCreated) return;
         var cur = GetWindowLongPtr(Handle, GWL_EXSTYLE).ToInt64();
-        var next = cur | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+        var next = cur | WS_EX_LAYERED;
+        if (_settings.PinToDesktop)
+        {
+            next |= WS_EX_TOOLWINDOW;
+            next &= ~((long)WS_EX_APPWINDOW);
+        }
+        else
+        {
+            next &= ~((long)WS_EX_TOOLWINDOW);
+            next |= WS_EX_APPWINDOW;
+        }
         if (_settings.ClickThrough) next |= WS_EX_TRANSPARENT;
         else next &= ~((long)WS_EX_TRANSPARENT);
         SetWindowLongPtr(Handle, GWL_EXSTYLE, new IntPtr(next));
+        SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        if (!_opts.SelfTest && _taskbarList != null)
+        {
+            try
+            {
+                if (_settings.PinToDesktop) _taskbarList.DeleteTab(Handle);
+                else _taskbarList.AddTab(Handle);
+            }
+            catch { }
+        }
     }
 
     private void SetClickThrough(bool enabled)
@@ -434,6 +732,7 @@ internal sealed class DesktopWidgetForm : Form
         if (_clickMenuItem != null) _clickMenuItem.Checked = enabled;
         ApplyWindowFlags();
         SaveSettings(_settings);
+        SyncToolbarLabels();
     }
 
     private void EnforceDesktopLayer()
@@ -515,6 +814,8 @@ internal sealed class DesktopWidgetForm : Form
             return;
         }
         _pinTimer.Stop();
+        try { _activateWaitHandle?.Unregister(null); } catch { }
+        _activateWaitHandle = null;
         if (_hotkeyRegistered && IsHandleCreated)
         {
             try { UnregisterHotKey(Handle, HOTKEY_ID); } catch { }
@@ -539,11 +840,13 @@ internal sealed class DesktopWidgetForm : Form
 
     private static Rectangle ClampToScreen(Rectangle desired)
     {
-        var area = Screen.FromRectangle(desired).WorkingArea;
-        var w = Math.Clamp(desired.Width, 380, Math.Max(420, area.Width));
-        var h = Math.Clamp(desired.Height, 360, Math.Max(400, area.Height));
-        var x = Math.Clamp(desired.X, area.Left, Math.Max(area.Left, area.Right - w));
-        var y = Math.Clamp(desired.Y, area.Top, Math.Max(area.Top, area.Bottom - h));
+        var area = Screen.PrimaryScreen?.WorkingArea ?? Screen.FromRectangle(desired).WorkingArea;
+        var w = Math.Clamp(desired.Width, 460, Math.Max(480, area.Width));
+        var h = Math.Clamp(desired.Height, 420, Math.Max(460, area.Height));
+        var xRaw = desired.X < 0 ? area.Left + Math.Max(20, (area.Width - w) / 2) : desired.X;
+        var yRaw = desired.Y < 0 ? area.Top + Math.Max(20, (area.Height - h) / 2) : desired.Y;
+        var x = Math.Clamp(xRaw, area.Left, Math.Max(area.Left, area.Right - w));
+        var y = Math.Clamp(yRaw, area.Top, Math.Max(area.Top, area.Bottom - h));
         return new Rectangle(x, y, w, h);
     }
 
@@ -614,14 +917,28 @@ internal sealed class DesktopWidgetForm : Form
 
 internal static class Program
 {
+    private const string ActivateEventName = @"Local\CVADaylineWidgetActivate_v1";
+
     [STAThread]
     private static void Main(string[] args)
     {
         var opts = ParseArgs(args);
+        EventWaitHandle? activateEvent = null;
+        if (!opts.SelfTest)
+        {
+            activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName, out var createdNew);
+            if (!createdNew)
+            {
+                try { activateEvent.Set(); } catch { }
+                activateEvent.Dispose();
+                return;
+            }
+        }
         ApplicationConfiguration.Initialize();
         var settings = DesktopWidgetForm.LoadSettings(opts);
-        using var form = new DesktopWidgetForm(opts, settings);
+        using var form = new DesktopWidgetForm(opts, settings, activateEvent);
         Application.Run(form);
+        activateEvent?.Dispose();
     }
 
     private static WidgetOptions ParseArgs(string[] args)

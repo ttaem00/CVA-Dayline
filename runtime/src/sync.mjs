@@ -5,6 +5,7 @@ import { extractAndSaveActivities } from './activity-extractor.mjs';
 import { recoverDeletedChzzkBroadcastsFromOfficialReplays, syncChzzkChannel } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { syncExternalLiveStats } from './live-stats-sync.mjs';
+import { importLiveStats } from './live-stats-import.mjs';
 import { importLokiReports } from './loki-bridge.mjs';
 import { openDaylineStore, readEnvLocalFile, resolveWorkspacePaths } from './store.mjs';
 import { readYoutubeApiKeyFile, redactSecrets } from './youtube-key-setup.mjs';
@@ -871,6 +872,44 @@ export async function runSyncOnce(workspaceDir, options = {}) {
           nowMs,
         });
 
+    let livePollerSync = { skipped: true, reason: 'not_configured', importedRows: 0, materializedRecords: 0 };
+    const pollerBaseUrl = String(options.livePollerUrl || collectorCfg.livePollerUrl || envVars.CVA_LIVE_POLLER_URL || '').trim().replace(/\/+$/, '');
+    if (pollerBaseUrl && /^https?:\/\//i.test(pollerBaseUrl)) {
+      try {
+        const pollerRes = await fetchFn(`${pollerBaseUrl}/live-sessions.json`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (pollerRes.ok) {
+          const pollerJson = await pollerRes.json();
+          const sessions = Array.isArray(pollerJson?.sessions) ? pollerJson.sessions : [];
+          if (sessions.length) {
+            const imp = await importLiveStats(paths.root, {
+              payload: sessions,
+              store,
+              skipRecompute: true,
+              materializeMissingRecords: true,
+              rootDir: options.rootDir,
+              nowMs,
+            });
+            livePollerSync = {
+              ok: true,
+              skipped: false,
+              importedRows: imp.importedRows || 0,
+              materializedRecords: imp.materializedRecords || 0,
+              matchedBroadcasts: imp.matchedBroadcasts || 0,
+            };
+          } else {
+            livePollerSync = { ok: true, skipped: false, importedRows: 0, materializedRecords: 0 };
+          }
+        } else {
+          livePollerSync = { ok: false, skipped: false, reason: `POLLER_HTTP_${pollerRes.status}` };
+        }
+      } catch (err) {
+        livePollerSync = { ok: false, skipped: false, reason: err?.message || 'POLLER_FETCH_FAILED' };
+      }
+    }
+
     const quantitativeCuration = await computeAndSaveQuantitativeCurations(store, {
       channelId: streamer.channelId || 'streamer',
       nowMs,
@@ -926,6 +965,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
       ...(vodmatchNotice ? { vodmatchNotice } : {}),
       loki: lokiResult,
       liveStatsSync,
+      livePollerSync,
       quantitativeCuration,
       activities,
       expiredObservations: expiredObs.deletedCount,

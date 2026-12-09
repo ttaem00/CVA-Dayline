@@ -100,6 +100,81 @@ export function configureWindowsStartup({
   return { ok: true, enabled: true, command: cmdVal };
 }
 
+export function installDesktopWidgetShortcuts({
+  exePath = '',
+  workspace = '',
+  port = 18791,
+  cliEntry = CLI_ENTRY,
+  shortcutsDir = '',
+} = {}) {
+  if (process.platform !== 'win32') {
+    throw new Error('WINDOWS_HOST_REQUIRED_FOR_SHORTCUTS');
+  }
+  const cleanExe = resolve(String(exePath || ''));
+  if (!existsSync(cleanExe)) {
+    throw new Error('DESKTOP_WIDGET_EXE_MISSING');
+  }
+  const cleanCli = cliEntry ? resolve(String(cliEntry)) : '';
+  const cleanWs = workspace ? resolve(String(workspace)).replace(/\\+$/, '') : '';
+  const argParts = [`--port ${Number(port) || 18791}`];
+  if (cleanWs) argParts.push(`--workspace "${cleanWs}"`);
+  if (cleanCli) argParts.push(`--cli-entry "${cleanCli}"`);
+  const shortcutArgs = argParts.join(' ');
+  const targets = shortcutsDir
+    ? [join(resolve(String(shortcutsDir)), 'Dayline 달력.lnk')]
+    : [];
+
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$shell = New-Object -ComObject WScript.Shell
+$targets = @()
+${targets.length
+  ? `$targets += '${targets[0].replace(/'/g, "''")}'`
+  : `$desktop = [Environment]::GetFolderPath('Desktop')
+$programs = [Environment]::GetFolderPath('Programs')
+if ($desktop) { $targets += (Join-Path $desktop 'Dayline 달력.lnk') }
+if ($programs) { $targets += (Join-Path $programs 'Dayline 달력.lnk') }`}
+$created = @()
+foreach ($lnkPath in $targets) {
+  $dir = Split-Path -Parent $lnkPath
+  if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  $sc = $shell.CreateShortcut($lnkPath)
+  $sc.TargetPath = '${cleanExe.replace(/'/g, "''")}'
+  $sc.Arguments = '${shortcutArgs.replace(/'/g, "''")}'
+  $sc.WorkingDirectory = '${dirname(cleanExe).replace(/'/g, "''")}'
+  $sc.Description = 'Dayline 바탕화면 달력 위젯 실행'
+  $sc.IconLocation = '${cleanExe.replace(/'/g, "''")},0'
+  $sc.Save()
+  $created += $lnkPath
+}
+[pscustomobject]@{ ok = $true; shortcuts = $created } | ConvertTo-Json -Compress
+`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  let stdout = '';
+  let executed = false;
+  for (const shell of ['pwsh.exe', 'powershell.exe']) {
+    try {
+      stdout = execFileSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      executed = true;
+      break;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+  }
+  if (!executed) {
+    throw new Error('POWERSHELL_NOT_FOUND');
+  }
+  const last = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}';
+  try {
+    return JSON.parse(last);
+  } catch {
+    return { ok: true, shortcuts: targets, raw: stdout };
+  }
+}
+
 export async function runDesktopWidgetCli(workspaceDir, flags = {}, { rootDir = CVA_DAYLINE_ROOT } = {}) {
   if (process.platform !== 'win32') {
     throw new Error('WINDOWS_HOST_REQUIRED_FOR_DESKTOP_WIDGET');
@@ -121,21 +196,43 @@ export async function runDesktopWidgetCli(workspaceDir, flags = {}, { rootDir = 
   }
   const exePath = buildResult?.exePath || exeCandidate;
 
+  let shortcutResult = null;
+  const selfTest = Boolean(flags['self-test']);
+  const shouldInstallShortcuts = Boolean(flags['install-shortcuts'])
+    || (!selfTest && !flags['no-shortcuts'] && process.env.DAYLINE_SKIP_SHORTCUTS !== '1' && !flags['no-launch']);
+  if (shouldInstallShortcuts && existsSync(exePath)) {
+    shortcutResult = installDesktopWidgetShortcuts({
+      exePath,
+      workspace: workspaceDir,
+      port,
+      cliEntry: CLI_ENTRY,
+      shortcutsDir: flags['shortcuts-dir'] ? String(flags['shortcuts-dir']) : '',
+    });
+  }
+
+  let startupRes = null;
   if (flags.startup === 'enable' || flags.startup === 'disable') {
-    const startupRes = configureWindowsStartup({
+    startupRes = configureWindowsStartup({
       enable: flags.startup === 'enable',
       exePath,
       workspace: workspaceDir,
       port,
     });
-    if (flags['no-launch']) {
-      return { ok: true, build: buildResult, startup: startupRes, launched: false };
-    }
+  }
+
+  if (flags['no-launch']) {
+    return {
+      ok: true,
+      build: buildResult,
+      shortcuts: shortcutResult,
+      startup: startupRes,
+      exePath,
+      launched: false,
+    };
   }
 
   let tempServer = null;
   let activePort = port;
-  const selfTest = Boolean(flags['self-test']);
   if (selfTest) {
     let healthy = false;
     try {
@@ -165,7 +262,10 @@ export async function runDesktopWidgetCli(workspaceDir, flags = {}, { rootDir = 
     ];
     if (flags.opacity !== undefined) launchArgs.push('--opacity', String(flags.opacity));
     if (flags['click-through']) launchArgs.push('--click-through', 'true');
-    if (flags['pin-desktop'] === 'false') launchArgs.push('--pin-desktop', 'false');
+    if (flags['pin-desktop'] !== undefined) {
+      const pinVal = (flags['pin-desktop'] === true || String(flags['pin-desktop']) === 'true') ? 'true' : 'false';
+      launchArgs.push('--pin-desktop', pinVal);
+    }
 
     if (selfTest) {
       launchArgs.push('--self-test');
@@ -175,11 +275,11 @@ export async function runDesktopWidgetCli(workspaceDir, flags = {}, { rootDir = 
         windowsHide: false,
       });
       const parsed = JSON.parse(String(out || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}');
-      return { ok: Boolean(parsed.ok), build: buildResult, selfTest: parsed, exePath };
+      return { ok: Boolean(parsed.ok), build: buildResult, shortcuts: shortcutResult, selfTest: parsed, exePath };
     }
 
     if (flags['no-launch']) {
-      return { ok: true, build: buildResult, exePath, launched: false };
+      return { ok: true, build: buildResult, shortcuts: shortcutResult, exePath, launched: false };
     }
 
     const child = spawn(exePath, launchArgs, {
@@ -194,6 +294,7 @@ export async function runDesktopWidgetCli(workspaceDir, flags = {}, { rootDir = 
       pid: child.pid || null,
       exePath,
       widgetUrl,
+      shortcuts: shortcutResult,
       build: buildResult,
     };
   } finally {

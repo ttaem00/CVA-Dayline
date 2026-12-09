@@ -181,6 +181,8 @@ export async function openDaylineStore(workspaceDir, options = {}) {
       live_title TEXT NOT NULL DEFAULT '',
       live_category TEXT NOT NULL DEFAULT '',
       category_type TEXT NOT NULL DEFAULT '',
+      live_tags_json TEXT NOT NULL DEFAULT '[]',
+      live_id TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (channel_id, open_date_kst, observed_ms)
     );
     CREATE INDEX IF NOT EXISTS idx_cva_dayline_live_snapshots_date
@@ -196,6 +198,8 @@ export async function openDaylineStore(workspaceDir, options = {}) {
       title TEXT NOT NULL DEFAULT '',
       category TEXT NOT NULL DEFAULT '',
       changes_json TEXT NOT NULL DEFAULT '[]',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      live_id TEXT NOT NULL DEFAULT '',
       source_format TEXT NOT NULL DEFAULT 'import',
       imported_at TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (channel_id, local_date, start_at)
@@ -207,6 +211,25 @@ export async function openDaylineStore(workspaceDir, options = {}) {
       created_at TEXT NOT NULL DEFAULT ''
     );
   `);
+
+  const liveSnapCols = new Set(
+    sqlite.prepare('PRAGMA table_info(cva_dayline_live_snapshots)').all().map((r) => r.name),
+  );
+  if (!liveSnapCols.has('live_tags_json')) {
+    sqlite.exec("ALTER TABLE cva_dayline_live_snapshots ADD COLUMN live_tags_json TEXT NOT NULL DEFAULT '[]';");
+  }
+  if (!liveSnapCols.has('live_id')) {
+    sqlite.exec("ALTER TABLE cva_dayline_live_snapshots ADD COLUMN live_id TEXT NOT NULL DEFAULT '';");
+  }
+  const impStatsCols = new Set(
+    sqlite.prepare('PRAGMA table_info(cva_dayline_imported_live_stats)').all().map((r) => r.name),
+  );
+  if (!impStatsCols.has('tags_json')) {
+    sqlite.exec("ALTER TABLE cva_dayline_imported_live_stats ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';");
+  }
+  if (!impStatsCols.has('live_id')) {
+    sqlite.exec("ALTER TABLE cva_dayline_imported_live_stats ADD COLUMN live_id TEXT NOT NULL DEFAULT '';");
+  }
 
   const existingSchedState = sqlite.prepare('SELECT 1 AS ok FROM schedule_state WHERE id = 1').get();
   if (!existingSchedState) {

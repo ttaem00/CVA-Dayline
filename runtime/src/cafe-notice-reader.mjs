@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { loadSharedEngine } from './deps.mjs';
 import { refreshWorkspaceSeedSnapshot } from './export-static.mjs';
@@ -180,17 +182,42 @@ async function readPostViaLocalCdp(articleUrl, cdpPort) {
   let msgId = 0;
   const callCdp = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++msgId;
+    const cleanup = () => {
+      clearTimeout(timer);
+      ws.removeEventListener('message', onMsg);
+      ws.removeEventListener('close', onClose);
+      ws.removeEventListener('error', onErr);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`CDP_CALL_TIMEOUT:${method}`));
+    }, 10_000);
+    const onClose = () => {
+      cleanup();
+      reject(new Error('CDP_CONNECTION_CLOSED'));
+    };
+    const onErr = (err) => {
+      cleanup();
+      reject(err?.error || new Error('CDP_WS_ERROR'));
+    };
     const onMsg = (ev) => {
       try {
         const data = JSON.parse(String(ev.data || ''));
         if (data.id !== id) return;
-        ws.removeEventListener('message', onMsg);
+        cleanup();
         if (data.error) reject(new Error(data.error.message || 'CDP_ERROR'));
         else resolve(data.result);
       } catch {}
     };
     ws.addEventListener('message', onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
+    ws.addEventListener('close', onClose, { once: true });
+    ws.addEventListener('error', onErr, { once: true });
+    try {
+      ws.send(JSON.stringify({ id, method, params }));
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
   });
 
   try {
@@ -222,6 +249,166 @@ async function readPostViaLocalCdp(articleUrl, cdpPort) {
   }
 }
 
+function resolveCafeBrowserSessionPath(workspaceDir) {
+  const paths = resolveWorkspacePaths(workspaceDir);
+  return {
+    paths,
+    sessionPath: join(paths.stateDir, 'cafe-browser-session.json'),
+    profileDir: join(paths.stateDir, 'naver-cafe-browser-profile'),
+  };
+}
+
+function findLocalChromiumExecutable() {
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || '';
+    const candidates = [
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      localApp ? join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+      localApp ? join(localApp, 'Microsoft', 'Edge', 'Application', 'msedge.exe') : '',
+    ].filter(Boolean);
+    return candidates.find((p) => existsSync(p)) || '';
+  }
+  if (process.platform === 'darwin') {
+    return [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ].find((p) => existsSync(p)) || '';
+  }
+  return [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/microsoft-edge',
+  ].find((p) => existsSync(p)) || '';
+}
+
+async function allocateLoopbackPort() {
+  return await new Promise((resolvePort, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolvePort(port)));
+    });
+  });
+}
+
+async function pingLocalCdpVersion(cdpPort) {
+  const port = Number(cdpPort);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1200) });
+    if (!res.ok) return null;
+    return await res.json().catch(() => ({}));
+  } catch {
+    return null;
+  }
+}
+
+export async function getLocalCafeBrowserStatus(workspaceDir) {
+  const { sessionPath, profileDir } = resolveCafeBrowserSessionPath(workspaceDir);
+  if (!existsSync(sessionPath)) {
+    return { ok: true, active: false, cdpPort: null, profileDir };
+  }
+  try {
+    const doc = JSON.parse(await readFile(sessionPath, 'utf8'));
+    const port = Number(doc?.cdpPort || 0);
+    const info = await pingLocalCdpVersion(port);
+    if (info) {
+      return {
+        ok: true,
+        active: true,
+        cdpPort: port,
+        browser: String(info.Browser || ''),
+        startedAt: doc.startedAt || null,
+        profileDir,
+      };
+    }
+  } catch {}
+  return { ok: true, active: false, cdpPort: null, profileDir };
+}
+
+export async function openLocalCafeLoginBrowser(workspaceDir, { url = 'https://cafe.naver.com/' } = {}) {
+  const targetUrl = String(url || 'https://cafe.naver.com/').trim() || 'https://cafe.naver.com/';
+  if (!/^https:\/\/(?:[a-z0-9-]+\.)?naver\.com(?:\/|$)/i.test(targetUrl)) {
+    throw new Error('INVALID_NAVER_URL');
+  }
+  const { paths, sessionPath, profileDir } = resolveCafeBrowserSessionPath(workspaceDir);
+  await mkdir(paths.stateDir, { recursive: true });
+  await mkdir(profileDir, { recursive: true });
+
+  const existing = await getLocalCafeBrowserStatus(workspaceDir);
+  if (existing.active && existing.cdpPort) {
+    try {
+      await fetch(`http://127.0.0.1:${existing.cdpPort}/json/new?${encodeURIComponent(targetUrl)}`, {
+        method: 'PUT',
+        signal: AbortSignal.timeout(2000),
+      });
+    } catch {}
+    return {
+      ok: true,
+      active: true,
+      reused: true,
+      cdpPort: existing.cdpPort,
+      url: targetUrl,
+      profileDir,
+    };
+  }
+
+  const exe = findLocalChromiumExecutable();
+  if (!exe) {
+    throw new Error('LOCAL_CHROMIUM_OR_EDGE_NOT_FOUND');
+  }
+  const cdpPort = await allocateLoopbackPort();
+  const child = spawn(exe, [
+    '--remote-debugging-address=127.0.0.1',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--new-window',
+    targetUrl,
+  ], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+  });
+  child.unref();
+
+  let readyInfo = null;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    readyInfo = await pingLocalCdpVersion(cdpPort);
+    if (readyInfo) break;
+  }
+  if (!readyInfo) {
+    throw new Error('CAFE_LOGIN_BROWSER_START_TIMEOUT');
+  }
+
+  const sessionDoc = {
+    schema: 'cva-dayline.cafe-browser-session.v1',
+    cdpPort,
+    pid: child.pid || null,
+    profileDir,
+    startedAt: new Date().toISOString(),
+  };
+  await writeFile(sessionPath, JSON.stringify(sessionDoc, null, 2) + '\n', 'utf8');
+  return {
+    ok: true,
+    active: true,
+    reused: false,
+    cdpPort,
+    pid: child.pid || null,
+    url: targetUrl,
+    profileDir,
+  };
+}
+
 export async function scanCafeNotices(workspaceDir, options = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
   const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
@@ -245,9 +432,17 @@ export async function scanCafeNotices(workspaceDir, options = {}) {
     throw new Error('INVALID_NAVER_CAFE_URL');
   }
 
+  let effectiveCdpPort = options.cdpPort ? Number(options.cdpPort) : null;
+  if (!effectiveCdpPort) {
+    const activeSession = await getLocalCafeBrowserStatus(workspaceDir);
+    if (activeSession.active && activeSession.cdpPort) {
+      effectiveCdpPort = activeSession.cdpPort;
+    }
+  }
+
   let post;
-  if (options.cdpPort) {
-    post = await readPostViaLocalCdp(targetUrl, options.cdpPort);
+  if (effectiveCdpPort) {
+    post = await readPostViaLocalCdp(targetUrl, effectiveCdpPort);
   } else {
     const fetchFn = options.fetchFn || globalThis.fetch;
     const res = await fetchFn(targetUrl, {

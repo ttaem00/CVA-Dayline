@@ -534,6 +534,16 @@
     let gestureTimer, gestureOpen=false, drag=null, overviewDrag=null, suppressClickUntil=0;
     const pointers=new Map();
     const scroller=$("map-scroller"), panel=$("selection-panel"), dialog=$("info-dialog");
+    const isLoopbackStudio = typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
+      && (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content") || "").trim() !== "static-json";
+    if (isLoopbackStudio) {
+      const hNav = document.querySelector(".header-nav");
+      if (hNav && !hNav.querySelector(".header-studio-link")) {
+        const stLink = el("a", "header-nav-link header-studio-link", "✏️ 편집 화면");
+        stLink.href = "../studio/";
+        hNav.append(stLink);
+      }
+    }
     const reduced=()=>window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const relationSelector="[data-relation-source]";
     let relationHover=null,relationInput="pointer",relationPointer=null,hadActiveRelation=false;
@@ -3254,6 +3264,11 @@
         }
       }
       if(evidenceAction){evidenceAction.hidden=true;actions.append(evidenceAction);}
+      if (isLoopbackStudio && b?.id) {
+        const editBtn = el("a", "secondary-link", "✏️ 이 방송 편집 ↗");
+        editBtn.href = `../studio/?tab=curation&broadcast=${encodeURIComponent(b.id)}`;
+        actions.append(editBtn);
+      }
       $("scene-play-actions").replaceChildren();
       $("scene-picker").hidden=true;$("scene-count").textContent="";$("scene-list").replaceChildren();
       const outside=b.time+D.DAY/2<state.viewStart||b.time+D.DAY/2>=state.viewEnd;$("selection-outside").hidden=!outside;if($("return-to-map-point")){$("return-to-map-point").disabled=!outside;$("return-to-map-point").hidden=!outside;}const index=rows.findIndex(x=>x.id===b.id);$("selection-position").textContent=`${index+1} / ${rows.length}`;$("previous-broadcast").disabled=!V.adjacent(rows,b.id,-1);$("next-broadcast").disabled=!V.adjacent(rows,b.id,1);

@@ -21,8 +21,12 @@ export function normalizeRecords(records) {
     }
     const changes=record.changes===undefined ? undefined : normalizeChanges(record.changes,start,end);
     const date=(broadcastStartAt || record.startAt).slice(0,10);
+    const tags = Array.isArray(record.tags)
+      ? [...new Set(record.tags.map(t => String(t || '').trim()).filter(Boolean))].slice(0, 20)
+      : undefined;
     return { id, source, startAt: record.startAt, endAt: record.endAt,
       date, title, category,
+      ...(tags?.length ? {tags} : {}),
       ...(broadcastId===undefined ? {} : {broadcastId,broadcastStartAt}),
       ...(changes===undefined ? {} : {changes}),
       ...(record.links===undefined ? {} : {links:linksForDate(record.links,date)}),
@@ -37,7 +41,10 @@ function normalizeChanges(changes,start,end) {
     const at=parseKst(row.at),title=String(row.title||'').trim(),category=String(row.category||'').trim();
     if(at<start || at>=end || at<=previous || !title || title.length>500 || category.length>120)throw new Error('INVALID_CONTENT_HISTORY');
     previous=at;
-    return {at:row.at,title,category,...(row.visual===undefined?{}:{visual:normalizeVisual(row.visual)})};
+    const tags = Array.isArray(row.tags)
+      ? [...new Set(row.tags.map(t => String(t || '').trim()).filter(Boolean))].slice(0, 20)
+      : undefined;
+    return {at:row.at,title,category,...(tags?.length?{tags}:{}),...(row.visual===undefined?{}:{visual:normalizeVisual(row.visual)})};
   });
 }
 

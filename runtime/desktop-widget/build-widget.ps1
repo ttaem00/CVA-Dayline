@@ -40,8 +40,12 @@ if ($dotnetCmd) {
         throw 'Neither dotnet SDK nor .NET Framework csc.exe was found on this Windows host.'
     }
     $src = Join-Path $scriptDir 'FallbackTrayWidget.cs'
+    $ico = Join-Path $scriptDir 'dayline-widget.ico'
     $exeOut = Join-Path $OutDir 'DaylineWidget.exe'
-    & $csc /nologo /target:winexe /out:$exeOut /r:System.Windows.Forms.dll /r:System.Drawing.dll $src
+    $cscArgs = @('/nologo', '/target:winexe', "/out:$exeOut", '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll')
+    if (Test-Path -LiteralPath $ico) { $cscArgs += "/win32icon:$ico" }
+    $cscArgs += $src
+    & $csc @cscArgs
     if ($LASTEXITCODE -ne 0) {
         throw "csc.exe fallback build failed with exit code $LASTEXITCODE"
     }

@@ -16,6 +16,7 @@ import { runStudioCliCommand, STUDIO_CLI_COMMANDS } from '../src/studio-cli.mjs'
 import { runSyncOnce } from '../src/sync.mjs';
 import { applyVodMatchLinks, exportVodMatchCandidates, planLocalSttVodMatch, runLocalSttVodMatch } from '../src/vodmatch-assist.mjs';
 import { runVodMatchVtt } from '../src/vodmatch-vtt.mjs';
+import { scaffoldCloudflareLivePoller } from '../src/cloud-poller-template.mjs';
 import { redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
 
 const REPEATABLE_FLAGS = new Set(['peer']);
@@ -241,17 +242,19 @@ async function main() {
 
   if (command === 'daemon') {
     const intervalMs = Number(flags['interval-ms'] || 3_600_000);
-    const livePollIntervalMs = flags['live-poll-ms'] ? Number(flags['live-poll-ms']) : 240_000;
+    const livePollIntervalMs = flags['live-poll-ms'] ? Number(flags['live-poll-ms']) : 120_000;
+    const liveOpenPollIntervalMs = flags['live-open-poll-ms'] ? Number(flags['live-open-poll-ms']) : 75_000;
     const port = flags.port !== undefined ? Number(flags.port) : 18791;
     const srv = port > 0 ? await startDaylineServer({ workspace, port }) : null;
     const daemon = createSyncDaemon({
       workspace,
       intervalMs,
       livePollIntervalMs,
+      liveOpenPollIntervalMs,
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
     });
     const stop = daemon.start({ runImmediately: true });
-    console.log(JSON.stringify({ ok: true, intervalMs, origin: srv?.origin || null }));
+    console.log(JSON.stringify({ ok: true, intervalMs, livePollIntervalMs, liveOpenPollIntervalMs, origin: srv?.origin || null }));
     const shutdown = () => {
       stop();
       if (srv) void srv.close().finally(() => process.exit(0));
@@ -259,6 +262,14 @@ async function main() {
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
+    return;
+  }
+
+  if (command === 'init-poller') {
+    const res = await scaffoldCloudflareLivePoller(workspace, {
+      outDir: String(flags.out || flags.outDir || ''),
+    });
+    console.log(JSON.stringify(res, null, 2));
     return;
   }
 
@@ -456,7 +467,7 @@ async function main() {
     return;
   }
 
-  if (command === 'widget') {
+  if (command === 'widget' || command === 'desktop-widget') {
     const { runDesktopWidgetCli } = await import('../src/desktop-widget.mjs');
     const res = await runDesktopWidgetCli(workspace, flags);
     console.log(JSON.stringify(res, null, 2));

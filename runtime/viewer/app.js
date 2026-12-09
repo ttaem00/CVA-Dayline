@@ -24,7 +24,7 @@ if (isLoopbackHost && !isStaticMode && !isWidgetMode) {
     studioLink.id = 'preview-studio-link';
     studioLink.className = 'home-link';
     studioLink.href = './studio/';
-    studioLink.textContent = 'Studio 편집';
+    studioLink.textContent = '✏️ 편집 화면';
     tools.prepend(studioLink);
   }
 }
@@ -195,6 +195,60 @@ async function loadMonthRecords(month) {
   return promise;
 }
 
+function updateLiveNowBanner(liveNow, current) {
+  const banner = document.querySelector('#live-now-banner');
+  if (!banner) return;
+  const isOpen = Boolean(liveNow?.active || current?.status === 'OPEN');
+  if (!isOpen) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  banner.replaceChildren();
+  banner.hidden = false;
+  const badge = document.createElement('span');
+  badge.className = 'live-now-badge';
+  badge.textContent = '🔴 지금 생방송 중';
+  const copy = document.createElement('div');
+  copy.className = 'live-now-copy';
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = liveNow?.title || '치지직 생방송 진행 중';
+  const metaParts = [];
+  if (liveNow?.category) metaParts.push(liveNow.category);
+  if (Number.isFinite(Number(liveNow?.concurrentViewers)) && Number(liveNow.concurrentViewers) > 0) {
+    metaParts.push(`${Number(liveNow.concurrentViewers).toLocaleString('ko-KR')}명 시청 중`);
+  }
+  copy.append(titleEl);
+  if (metaParts.length) {
+    const metaEl = document.createElement('span');
+    metaEl.className = 'live-now-meta';
+    metaEl.textContent = metaParts.join(' · ');
+    copy.append(metaEl);
+  }
+  if (Array.isArray(liveNow?.tags) && liveNow.tags.length) {
+    const tagRow = document.createElement('div');
+    tagRow.className = 'record-tag-row live-now-tags';
+    for (const tag of liveNow.tags.slice(0, 6)) {
+      const chip = document.createElement('span');
+      chip.className = 'record-tag-pill';
+      chip.textContent = `#${tag}`;
+      tagRow.append(chip);
+    }
+    copy.append(tagRow);
+  }
+  banner.append(badge, copy);
+  const liveHref = liveNow?.liveUrl || (pack.channelId && /^[0-9a-f]{32}$/i.test(pack.channelId) ? `https://chzzk.naver.com/live/${pack.channelId}` : '');
+  if (liveHref) {
+    const anchor = document.createElement('a');
+    anchor.className = 'live-now-link';
+    anchor.href = liveHref;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.textContent = '방송 보러가기 ↗';
+    banner.append(anchor);
+  }
+}
+
 async function loadMonthObservations(month) {
   if (dataSource?.mode === 'static-json') return {};
   const entry = monthObservationsCache.get(month);
@@ -206,6 +260,7 @@ async function loadMonthObservations(month) {
     if(!response.ok)throw new Error('OBSERVATIONS_UNAVAILABLE');
     const result=await response.json();
     if(result?.month!==month || !Array.isArray(result.days))throw new Error('INVALID_OBSERVATIONS');
+    updateLiveNowBanner(result.liveNow || null, result.current || null);
     const outcomes=Object.fromEntries(result.days.map(day=>[day.date,day]));
     if(result.current?.status==='OPEN' && Number.isSafeInteger(result.current.openedAtMs)){
       const date=kstDate(new Date(result.current.openedAtMs));

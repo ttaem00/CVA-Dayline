@@ -77,8 +77,9 @@ export {
   verifyYoutubeApiKey,
   writeWorkspaceEnvLocal,
 } from './youtube-key-setup.mjs';
-export { applyApprovedCafeCandidates, extractCafeScheduleCandidatesFromPost, scanCafeNotices } from './cafe-notice-reader.mjs';
+export { applyApprovedCafeCandidates, extractCafeScheduleCandidatesFromPost, getLocalCafeBrowserStatus, openLocalCafeLoginBrowser, scanCafeNotices } from './cafe-notice-reader.mjs';
+export { generateCloudPollerScaffold, scaffoldCloudflareLivePoller } from './cloud-poller-template.mjs';
 export { detectImageFormat, importWorkspaceImage } from './image-store.mjs';
 export { findCollabFreeSlots, runCollabFindCli } from './free-slot-finder.mjs';
-export { buildDesktopWidget, configureWindowsStartup, runDesktopWidgetCli } from './desktop-widget.mjs';
+export { buildDesktopWidget, configureWindowsStartup, installDesktopWidgetShortcuts, runDesktopWidgetCli } from './desktop-widget.mjs';
 export { STUDIO_CLI_COMMANDS, runStudioCliCommand } from './studio-cli.mjs';

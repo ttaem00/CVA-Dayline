@@ -18,6 +18,7 @@ const kstToday = () => new Intl.DateTimeFormat('en-CA', {
 }).format(new Date());
 
 let csrfToken = '';
+let publicBaseUrl = '';
 let overview = null;
 let editingEventId = null;
 let editingRecord = null;
@@ -31,6 +32,20 @@ function setStatus(msg, isErr = false) {
 
 function notifyStudioMutated() {
   try { studioChannel?.postMessage({ type: 'mutated', at: Date.now() }); } catch {}
+}
+
+function toKoreanStudioError(code, fallback = '요청을 처리하지 못했습니다.') {
+  const s = String(code || '').trim();
+  if (!s) return fallback;
+  if (s === 'INVALID_IMAGE_TYPE_SIZE' || s === 'IMAGE_UPLOAD_413') return 'JPG, PNG, WebP 이미지를 4MB 이하로 선택해 주세요.';
+  if (s === 'BODY_TOO_LARGE') return '입력한 내용이 너무 깁니다. 조금 줄여서 다시 저장해 주세요.';
+  if (s === 'STUDIO_LOOPBACK_ONLY' || s === 'FORBIDDEN_ORIGIN' || s === 'INVALID_CSRF_TOKEN') return '내 컴퓨터 전용 편집 화면 보안 확인에 실패했습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.';
+  if (s === 'LOCAL_CHROMIUM_OR_EDGE_NOT_FOUND') return '이 컴퓨터에서 크롬 또는 엣지 브라우저를 찾지 못했습니다.';
+  if (s === 'CAFE_LOGIN_BROWSER_START_TIMEOUT') return '네이버 로그인 전용 브라우저 창을 여는 데 시간이 초과되었습니다.';
+  if (s === 'NO_OPEN_CAFE_TAB_IN_CDP') return '전용 브라우저에서 네이버 카페 화면을 연 뒤 다시 시도해 주세요.';
+  if (s === 'MEMBER_ONLY_REQUIRES_LOCAL_BROWSER_PROFILE') return '멤버 전용 글입니다. 먼저 [🔑 네이버 로그인 창 열기]로 로그인한 뒤 다시 가져와 주세요.';
+  if (/^HTTP_\d+$/.test(s) || /^[A-Z0-9_]{3,64}(?::.*)?$/.test(s)) return fallback;
+  return s;
 }
 
 async function studioFetch(route, opts = {}) {
@@ -49,7 +64,7 @@ async function studioFetch(route, opts = {}) {
   }
   const res = await fetch('/api/' + clean, { cache: 'no-store', ...opts, headers: hdrs });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP_${res.status}`);
+  if (!res.ok) throw new Error(toKoreanStudioError(data.error || `HTTP_${res.status}`, '서버에서 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.'));
   return data;
 }
 
@@ -71,7 +86,7 @@ async function uploadLocalImage(file) {
     body: file,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `IMAGE_UPLOAD_${res.status}`);
+  if (!res.ok) throw new Error(toKoreanStudioError(data.error || `IMAGE_UPLOAD_${res.status}`, '이미지를 올리지 못했습니다.'));
   return data;
 }
 
@@ -79,8 +94,11 @@ const curationUi = mountStudioCurationTabs({
   imageBase: '/images/',
   mode: 'local-loopback',
   curationContainer: $('#curation-panel'),
+  collabContainer: $('#collab-panel'),
+  cafeContainer: $('#cafe-panel'),
   artworkContainer: $('#artwork-panel'),
   getOverview: (params) => studioFetch('studio/overview' + (params?.toString() ? '?' + params.toString() : '')),
+  getCafeStatus: () => studioFetch('studio/cafe-browser-status'),
   postAction: (route, body) => studioFetch(route, { method: 'POST', body: JSON.stringify(body) }),
   uploadImageFn: uploadLocalImage,
   onStatus: setStatus,
@@ -90,19 +108,50 @@ const curationUi = mountStudioCurationTabs({
   onCafeApplied: async () => {
     await loadAll();
   },
+  onOpenRecordForBroadcast: (b) => {
+    openRecordDialog(b?.date, b);
+  },
+  onConfirmCollabSlot: async (block, poll) => {
+    await studioFetch('studio/plan/upsert', {
+      method: 'POST',
+      body: JSON.stringify({
+        kind: 'broadcast',
+        status: 'confirmed',
+        date: block.date,
+        time: `${String(block.startHour).padStart(2, '0')}:00`,
+        title: poll?.title || '합방',
+        details: `참여: ${(block.availableNames || []).join(', ')}${poll?.memo ? ` · ${poll.memo}` : ''}`,
+        publish: true,
+      }),
+    });
+    notifyStudioMutated();
+    await loadAll();
+  },
+  getPublicBaseUrl: () => publicBaseUrl,
+  onOpenScheduleMeta: (kind) => {
+    if (kind === 'notice') $('#edit-notice')?.click();
+    else $('#decorate-month')?.click();
+  },
 });
 
 function activeTab(name) {
+  const normalized = name === 'records' ? 'curation' : name;
   document.querySelectorAll('[data-tab]').forEach((btn) => {
-    const active = btn.dataset.tab === name;
+    const active = btn.dataset.tab === normalized;
     btn.setAttribute('aria-selected', String(active));
     btn.tabIndex = active ? 0 : -1;
   });
-  for (const k of ['plans', 'records', 'curation', 'artwork']) {
-    const panel = $('#' + k + '-panel');
-    if (panel) panel.hidden = k !== name;
+  const panelMap = {
+    plans: '#plans-panel',
+    curation: '#curation-panel-shell',
+    collab: '#collab-panel',
+    artwork: '#artwork-panel',
+  };
+  for (const [k, sel] of Object.entries(panelMap)) {
+    const panel = $(sel);
+    if (panel) panel.hidden = k !== normalized;
   }
-  if (name === 'curation' || name === 'artwork') {
+  if (normalized === 'curation' || normalized === 'collab' || normalized === 'artwork') {
     void curationUi.refreshOverview().catch((err) => setStatus(err.message, true));
   }
 }
@@ -191,7 +240,7 @@ function renderRecordsTab() {
     btn.append(
       el('span', 'agenda-date', `${rec.date} · ${rec.startAt?.slice(11, 16) || ''}–${rec.endAt?.slice(11, 16) || ''}`),
       el('span', 'agenda-title', rec.displayTitle || rec.title),
-      el('span', 'quiet', `${rec.category || '카테고리 없음'}${rec.managerLocked ? ' · 잠금' : ''}${rec.withdrawn ? ' · 숨김' : ''}`),
+      el('span', 'quiet', `${rec.category || '카테고리 없음'}${rec.managerLocked ? ' · 수정 고정' : ''}${rec.withdrawn ? ' · 숨김' : ''}`),
     );
     btn.addEventListener('click', () => openRecordDialog(rec.date, rec));
     li.append(btn);
@@ -522,22 +571,34 @@ $('#record-search').addEventListener('input', renderRecordsTab);
 async function loadAll() {
   const sess = await studioFetch('studio/session');
   csrfToken = sess.csrfToken || '';
+  publicBaseUrl = sess.publicBaseUrl || '';
   if (sess.streamerName) {
-    $('#studio-heading-title').textContent = `${sess.streamerName} · Dayline Studio`;
+    $('#studio-heading-title').textContent = `${sess.streamerName} · 편집 화면`;
   }
   overview = await studioFetch('studio/overview');
   renderPlans();
   renderRecordsTab();
-  setStatus(`로컬 Studio 연결 완료 · 방송 ${overview.counts?.totalBroadcasts || 0}건 · 예정 ${overview.scheduleState?.published?.events?.length || 0}건`);
+  await curationUi.refreshOverview(false);
+  setStatus(`내 컴퓨터 전용 편집 화면 준비 완료 · 방송 ${overview.counts?.totalBroadcasts || 0}건 · 예정 ${overview.scheduleState?.published?.events?.length || 0}건`);
 }
 
 loadAll()
   .then(() => {
-    const qDate = new URLSearchParams(location.search).get('date');
-    if (qDate && /^20\d{2}-\d{2}-\d{2}$/.test(qDate)) {
+    const qs = new URLSearchParams(location.search);
+    const qTab = qs.get('tab') || '';
+    const qDate = qs.get('date') || '';
+    const qBroadcast = qs.get('broadcast') || '';
+    if (qTab) {
+      activeTab(qTab);
+      if (qTab === 'records' && $('#records-drawer')) $('#records-drawer').open = true;
+    }
+    if (qBroadcast) {
+      activeTab('curation');
+      curationUi.selectBroadcast(qBroadcast);
+    } else if (qDate && /^20\d{2}-\d{2}-\d{2}$/.test(qDate) && (!qTab || qTab === 'plans')) {
       $('#plan-month').value = qDate.slice(0, 7);
       renderPlans();
       openEventDialog(qDate);
     }
   })
-  .catch((err) => setStatus(err?.message || 'Studio를 불러오지 못했습니다.', true));
+  .catch((err) => setStatus(err?.message || '편집 화면을 불러오지 못했습니다.', true));
