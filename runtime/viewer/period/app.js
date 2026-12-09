@@ -61,22 +61,29 @@
     const path=V.imagePath(thumbnail,mediaContext);
     const activeThumb = path ? thumbnail : (fallbackThumbnail && V.imagePath(fallbackThumbnail, mediaContext) ? fallbackThumbnail : null);
     const activePath = activeThumb ? V.imagePath(activeThumb, mediaContext) : null;
-    if (!activePath) return null;
-    const compactPath = V.compactThumbUrl ? V.compactThumbUrl(activePath, opts?.variant || "card") : activePath;
-    const srcset = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(activePath) : "";
-    const frame=el("span",cls), img=el("img"); crop(frame, activeThumb);
+    const initialFbUrl = !activePath && opts?.fallbackUrl && !mediaContext.failedImageUrls.has(opts.fallbackUrl)
+      ? opts.fallbackUrl
+      : null;
+    if (!activePath && !initialFbUrl) return null;
+    const basePath = activePath || initialFbUrl;
+    const compactPath = V.compactThumbUrl ? V.compactThumbUrl(basePath, opts?.variant || "card") : basePath;
+    const srcset = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(basePath) : "";
+    const frame=el("span",cls), img=el("img");
+    if (activeThumb) crop(frame, activeThumb);
     img.src=compactPath; img.alt=alt; img.loading="lazy"; img.decoding="async"; img.width=1280; img.height=720; img.referrerPolicy="no-referrer";
     if (srcset) { img.srcset = srcset; img.sizes = opts?.sizes || "(max-width: 720px) 112px, 144px"; }
+    let fbUrlTried = Boolean(initialFbUrl);
+    let fbUrlRawTried = false;
     img.addEventListener("error",()=>{
       const failed = img.getAttribute("src");
-      if (failed === compactPath && compactPath !== activePath) {
+      if (!fbUrlTried && failed === compactPath && compactPath !== activePath) {
         img.removeAttribute("srcset");
         img.src = activePath;
         return;
       }
       if (failed) mediaContext.failedImageUrls.add(failed);
-      if (compactPath !== activePath) mediaContext.failedImageUrls.add(activePath);
-      const fbPath = fallbackThumbnail ? V.imagePath(fallbackThumbnail, mediaContext) : null;
+      if (!fbUrlTried && compactPath !== activePath) mediaContext.failedImageUrls.add(activePath);
+      const fbPath = !fbUrlTried && fallbackThumbnail ? V.imagePath(fallbackThumbnail, mediaContext) : null;
       if (fbPath && fbPath !== failed) {
         const fbCompact = V.compactThumbUrl ? V.compactThumbUrl(fbPath, opts?.variant || "card") : fbPath;
         crop(frame, fallbackThumbnail);
@@ -84,9 +91,26 @@
         img.src = fbCompact;
         return;
       }
+      const fallbackUrl = opts?.fallbackUrl || "";
+      if (fallbackUrl && !fbUrlTried && !mediaContext.failedImageUrls.has(fallbackUrl)) {
+        fbUrlTried = true;
+        const fbUrlCompact = V.compactThumbUrl ? V.compactThumbUrl(fallbackUrl, opts?.variant || "card") : fallbackUrl;
+        crop(frame, null);
+        img.removeAttribute("srcset");
+        img.src = fbUrlCompact;
+        return;
+      }
+      if (fbUrlTried && fallbackUrl && !fbUrlRawTried && failed !== fallbackUrl && !mediaContext.failedImageUrls.has(fallbackUrl)) {
+        fbUrlRawTried = true;
+        img.removeAttribute("srcset");
+        img.src = fallbackUrl;
+        return;
+      }
+      if (fbUrlTried && fallbackUrl) mediaContext.failedImageUrls.add(fallbackUrl);
       frame.closest(".broadcast-entry")?.classList.remove("has-row-thumb");
       frame.closest(".broadcast-row")?.classList.remove("has-thumb");
       frame.remove();
+      opts?.onExhausted?.();
     });
     frame.append(img); return frame;
   }
@@ -646,21 +670,32 @@
     function resolveSelectionThumb(b, scene, targetInfo = null) {
       if (!b) return null;
       const info = targetInfo || V.resolveTargetVideo(b, state);
-      const activeYtTarget = (info.kind === "youtube_full_replay" || info.kind === "youtube_edit") ? info.primary : null;
+      const hasChzzkThumb = Boolean(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(b, mediaContext));
+      const useTargetYoutubeThumb = info.kind === "youtube_edit" || (info.kind === "youtube_full_replay" && !hasChzzkThumb);
+      const activeYtTarget = (info.kind === "youtube_edit" || info.kind === "youtube_full_replay") ? info.primary : null;
       const prefMedia = preferredBroadcastMedia(b, Boolean(scene && explicitSceneSelected));
-      const rawTargetYt = V.youtubeThumbUrl(activeYtTarget);
+      const rawTargetYt = useTargetYoutubeThumb ? V.youtubeThumbUrl(activeYtTarget) : null;
       const validTargetYt = rawTargetYt && !mediaContext.failedImageUrls.has(rawTargetYt) ? rawTargetYt : null;
       const ytUrl = validTargetYt || prefMedia?.thumbUrl || null;
       const ytSourceKind = validTargetYt ? info.kind : (prefMedia?.sourceKind || null);
       const ytVideo = validTargetYt ? activeYtTarget : (prefMedia?.video || null);
       const t = displayThumbnail(b, scene) || (scene ? displayThumbnail(b, null) : null) || b.thumbnail || b.vodThumbnail;
+      const baseChzzk = b.vodThumbnail || b.thumbnail || null;
+      const chzzkPath = V.imagePath(t, mediaContext) || "";
+      const baseChzzkPath = (t !== baseChzzk ? V.imagePath(baseChzzk, mediaContext) : "") || "";
+      const ytFallback = (V.fallbackYoutubeReplayThumbUrl ? V.fallbackYoutubeReplayThumbUrl(b, mediaContext) : "") || "";
+      const path = ytUrl || chzzkPath || baseChzzkPath;
+      const fallbackUrl = ytUrl
+        ? (chzzkPath || baseChzzkPath)
+        : (baseChzzkPath && baseChzzkPath !== path ? baseChzzkPath : ytFallback);
       return {
         activeYtTarget,
         ytUrl,
         ytSourceKind,
         ytVideo,
-        chzzkThumb: t,
-        path: ytUrl || V.imagePath(t, mediaContext)
+        chzzkThumb: t || baseChzzk,
+        path,
+        fallbackUrl
       };
     }
     function showImageEvidence() {
@@ -736,11 +771,35 @@
     }
     function about(event) {
       const body=el("div","viewer-reason");
-      body.append(el("p","viewer-summary","날짜·활동·반응 지도와 통합 영상 목록에서 다시보기와 YouTube 편집본을 함께 탐색합니다."));
-      body.append(el("h3","","지도와 카드형 타임라인"),el("p","","구간·점·종합 점수 막대 지도에서 흐름을 좁히고, 상단 ‘타임라인 보기’에서 시간순 레인별 카드 타임라인으로도 볼 수 있습니다."));
-      body.append(el("h3","","목록과 장면"),el("p","","원본 다시보기와 YouTube 편집본을 종합 점수순·시간순으로 비교하고, 선택한 영상 안에서 장면 구간을 확인합니다."));
-      body.append(el("h3","","자료 기준"),el("p","small-note",`${data.defaultEndDate.replaceAll("-",".")} 한국 시간 기준으로 확인한 방송을 모았습니다. 누락된 방송이 있을 수 있으며, 조회수와 좋아요는 실시간 값이 아닙니다.`));
-      body.append(button("text-button","방송을 고르는 기준",selectionMethod));openDialog("DAYLINE 이용 안내",body,event?.currentTarget||$("about-button"));
+      const packStreamer=model.channelPack?.streamer||{};
+      const daylineRepoUrl=D.externalUrl(packStreamer.daylineRepoUrl||"")||"https://github.com/ttaem00/CVA-Dayline";
+      const lokiRepoUrl=D.externalUrl(packStreamer.lokiRepoUrl||"")||"https://github.com/ttaem00/CVA-Loki";
+      const cvaHomeUrl=D.externalUrl(packStreamer.cvaHomeUrl||"")||"https://ttaem.com";
+      body.append(el("p","viewer-summary","CVA-Dayline은 GitHub에서 누구나 무료로 내려받아 자신의 채널 방송 달력·기간 탐색·타임라인으로 설치·운영할 수 있는 공개 도구입니다."));
+      body.append(
+        el("h3","","누구나 GitHub에서 사용 가능"),
+        el("p","","개인·비영리 기록은 물론 수익 창출 채널을 포함한 스트리머 본인 채널(권한을 위임받은 편집자·매니저 포함)이라면 별도 허가나 비용 없이 설치·수정·웹 게시(GitHub Pages, Cloudflare Pages, 개인 도메인 등)에 사용할 수 있습니다.")
+      );
+      body.append(
+        el("h3","","사용 정책 (TTaem CVA Source-Available License 1.1)"),
+        el("p","","1. 허용: 개인·연구·보관 목적 및 스트리머 본인 채널(수익화 포함)용 직접 운영·배포."),
+        el("p","","2. 제한: 사전 서면 합의 없이 여러 제3자 채널을 대신 모아 제공하는 멀티테넌트 SaaS, 유료 호스팅·관리 대행, 상업적 패키지 재판매는 허용되지 않습니다."),
+        el("p","","3. 출처 유지 및 비공식 고지: 공개 빌드 하단의 Powered by TTaem CVA · ttaem.com 출처 푸터를 유지해야 하며, 본 뷰어는 치지직·유튜브 공개 기록 기반의 비공식 도구로 방송 플랫폼이나 게임사의 공식 서비스가 아닙니다.")
+      );
+      const repoActions=el("div","info-actions");
+      const daylineLink=link(daylineRepoUrl,"GitHub (CVA-Dayline) ↗");
+      const lokiLink=link(lokiRepoUrl,"CVA-Loki ↗");
+      const homeLink=link(cvaHomeUrl,"ttaem.com ↗");
+      if(daylineLink)repoActions.append(daylineLink);
+      if(lokiLink)repoActions.append(lokiLink);
+      if(homeLink)repoActions.append(homeLink);
+      if(repoActions.children.length)body.append(repoActions);
+      body.append(
+        el("h3","","자료 기준"),
+        el("p","small-note",`${data.defaultEndDate.replaceAll("-",".")} 한국 시간 기준으로 확인한 공개 방송 기록을 모았습니다. 누락된 방송이 있을 수 있으며 조회수와 좋아요는 수집 시점의 관측값으로 실시간 수치와 다를 수 있습니다.`)
+      );
+      body.append(button("text-button","방송을 고르는 기준 보기",selectionMethod));
+      openDialog("DAYLINE 안내 및 사용 정책",body,event?.currentTarget||$("about-button"));
     }
 
     function clearScope() { lastRelaxedFilter=null; state={...V.clearFilters(data,state),explicitSelected:false,focusedVideo:""}; }
@@ -1056,29 +1115,54 @@
         if (wrapEl) wrapEl.hidden = visibleCollectionRows === 0;
       }
     }
-    function renderFilters() {
-      eventCombo.sync(state.event,cleanServerText(model.eventMap.get(state.event)?.title.split(" · ")[0]||""));
-      categoryCombo.sync(state.category,state.category?V.categoryLabel(state.category):"");
-      $("search").value=state.search;
-      if($("search-disclosure")&&(state.search||"").trim())$("search-disclosure").open=true;
+    function applyReplayWeight(rawValue) {
+      cancelGestures();
+      const clampedRw = Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(rawValue, V.DEFAULT_REPLAY_KEY_WEIGHT));
+      state = { ...state, replayWeight: clampedRw, customReplayWeight: true, allRecords: false, explicitSelected: false };
+      unifiedVisibleLimit = 64;
+      update(false);
+    }
+    function applyYoutubeWeight(rawValue) {
+      cancelGestures();
+      const clampedYw = Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(rawValue, V.DEFAULT_EDIT_KEY_WEIGHT));
+      state = { ...state, youtubeWeight: clampedYw, customYoutubeWeight: true, allRecords: false, explicitSelected: false };
+      unifiedVisibleLimit = 64;
+      update(false);
+    }
+    function resetKeyWeights() {
+      cancelGestures();
+      state = { ...state, replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT, customReplayWeight: false, youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT, customYoutubeWeight: false, allRecords: false, explicitSelected: false };
+      unifiedVisibleLimit = 64;
+      update(true);
+    }
+    function syncWeightControlsUI() {
       const rw = V.effectiveReplayWeight ? V.effectiveReplayWeight(state, win?.viewport?.days) : Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(state.replayWeight, V.DEFAULT_REPLAY_KEY_WEIGHT));
       const yw = V.effectiveEditWeight ? V.effectiveEditWeight(state, win?.viewport?.days) : Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(state.youtubeWeight, V.DEFAULT_EDIT_KEY_WEIGHT));
       const customRw = V.hasCustomReplayWeight(state), customYw = V.hasCustomEditWeight(state);
       const replayMuted = state.videoKind === "youtube_edit" || state.videoKind === "youtube_short";
       const youtubeMuted = unifiedReplayOnly;
-      if ($("replay-weight-input")) $("replay-weight-input").value = String(rw);
-      if ($("replay-weight-value")) $("replay-weight-value").textContent = String(rw);
-      if ($("replay-weight-box")) {
-        $("replay-weight-box").classList.toggle("is-custom", customRw);
-        $("replay-weight-box").classList.toggle("is-muted", replayMuted);
-      }
-      if ($("youtube-weight-input")) $("youtube-weight-input").value = String(yw);
-      if ($("youtube-weight-value")) $("youtube-weight-value").textContent = String(yw);
-      if ($("youtube-weight-box")) {
-        $("youtube-weight-box").classList.toggle("is-custom", customYw);
-        $("youtube-weight-box").classList.toggle("is-muted", youtubeMuted);
-      }
+      const syncPair = (inputEl, valEl, boxEl, resetEl, weight, isCustom, isMuted) => {
+        const wStr = String(weight);
+        if (inputEl && inputEl.value !== wStr) inputEl.value = wStr;
+        if (valEl) valEl.textContent = wStr;
+        if (boxEl) {
+          boxEl.classList.toggle("is-custom", isCustom);
+          boxEl.classList.toggle("is-muted", isMuted);
+        }
+        if (resetEl) resetEl.hidden = !isCustom;
+      };
+      syncPair($("replay-weight-input"), $("replay-weight-value"), $("replay-weight-box"), null, rw, customRw, replayMuted);
+      syncPair($("youtube-weight-input"), $("youtube-weight-value"), $("youtube-weight-box"), null, yw, customYw, youtubeMuted);
       if ($("weight-reset-btn")) $("weight-reset-btn").hidden = !(customRw || customYw);
+      syncPair($("list-replay-weight-input"), $("list-replay-weight-value"), $("list-replay-weight-box"), $("list-replay-weight-reset"), rw, customRw, replayMuted);
+      syncPair($("list-youtube-weight-input"), $("list-youtube-weight-value"), $("list-youtube-weight-box"), $("list-youtube-weight-reset"), yw, customYw, youtubeMuted);
+    }
+    function renderFilters() {
+      eventCombo.sync(state.event,cleanServerText(model.eventMap.get(state.event)?.title.split(" · ")[0]||""));
+      categoryCombo.sync(state.category,state.category?V.categoryLabel(state.category):"");
+      $("search").value=state.search;
+      if($("search-disclosure")&&(state.search||"").trim())$("search-disclosure").open=true;
+      syncWeightControlsUI();
       $("scene-filter").setAttribute("aria-pressed",String(state.sceneOnly));
       const baseForSceneCount=rows.length?rows:win.keys.filter(b=>(!state.category||V.hasCategory(b,state.category))&&(!state.event||(b.eventIds||[]).includes(state.event)));
       $("scene-filter-count").textContent=baseForSceneCount.filter(b=>V.scenes(b).length).length;
@@ -1348,13 +1432,15 @@
       const chzzkPlayable=b.links?.vod?.matchStatus==="verified"&&b.links?.vod?.playbackStatus!=="restricted";
       const cleanReplays=activeReplays.filter(r=>r.relationScope!=="same_day_shared");
       const thumbnail=displayThumbnail(b,scene);
-      const ytThumbUrl=preferredBroadcastThumbUrl(b,Boolean(scene))||(!chzzkPlayable&&cleanReplays[0]?V.youtubeThumbUrl(cleanReplays[0]):null);
+      const hasChzzkThumb=Boolean(V.hasNonYoutubeBroadcastThumbnail&&V.hasNonYoutubeBroadcastThumbnail(b,mediaContext));
+      const ytThumbUrl=preferredBroadcastThumbUrl(b,Boolean(scene))||(!chzzkPlayable&&!hasChzzkThumb&&cleanReplays[0]?V.youtubeThumbUrl(cleanReplays[0]):null);
+      const fallbackYtUrl=V.fallbackYoutubeReplayThumbUrl?V.fallbackYoutubeReplayThumbUrl(b,mediaContext):null;
       const ytBox=ytThumbFrame(ytThumbUrl,"chooser-thumb","",thumbnail,b.thumbnail||b.vodThumbnail,288,162);
       if(ytBox){
         if(!scene&&Number.isFinite(b.durationSeconds)&&b.durationSeconds>0)ytBox.append(el("span","chooser-thumb-dur",compactSeconds(b.durationSeconds)));
         choice.append(ytBox);
       }else{
-        const frame=thumbnail?imageFrame(thumbnail,"chooser-thumb","",b.thumbnail||b.vodThumbnail):null;
+        const frame=thumbnail?imageFrame(thumbnail,"chooser-thumb","",b.thumbnail||b.vodThumbnail,{fallbackUrl:fallbackYtUrl}):null;
         if(frame){
           relationData(frame,[b.id],[],false,[scene?.id||thumbnail?.highlightId||"unassigned-frame"]);
           if(!scene&&Number.isFinite(b.durationSeconds)&&b.durationSeconds>0)frame.append(el("span","chooser-thumb-dur",compactSeconds(b.durationSeconds)));
@@ -1595,13 +1681,24 @@
           img.width = bubble.frameWidth || 96; img.height = bubble.imageHeight || 54; img.referrerPolicy = "no-referrer";
           if (ss) { img.srcset = ss; img.sizes = "112px"; }
           relationData(img, spec.broadcastIds);
+          let fbTried = false;
           img.addEventListener("error", () => {
             if (img.getAttribute("src") === compactBubbleUrl && compactBubbleUrl !== rawBubbleUrl) {
               img.removeAttribute("srcset");
               img.src = rawBubbleUrl;
               return;
             }
-            mediaContext.failedImageUrls.add(rawBubbleUrl);
+            if (!fbTried) {
+              mediaContext.failedImageUrls.add(rawBubbleUrl);
+              if (bubble.fallbackUrl && bubble.fallbackUrl !== rawBubbleUrl && !mediaContext.failedImageUrls.has(bubble.fallbackUrl)) {
+                fbTried = true;
+                img.removeAttribute("srcset");
+                img.src = V.compactThumbUrl ? V.compactThumbUrl(bubble.fallbackUrl, "card") : bubble.fallbackUrl;
+                return;
+              }
+            } else if (bubble.fallbackUrl) {
+              mediaContext.failedImageUrls.add(bubble.fallbackUrl);
+            }
             media.classList.add("is-image-failed");
             img.remove();
           });
@@ -2282,7 +2379,8 @@
             segmentSeekSec:null,
             thumbObj:displayThumbnail(b,repScene)||b.vodThumbnail||b.thumbnail,
             fallbackThumb:b.vodThumbnail||b.thumbnail||null,
-            thumbUrl:preferredBroadcastThumbUrl(b)||(useYoutubeReplay?V.youtubeThumbUrl(activeReplay):null),
+            fallbackYtUrl:V.fallbackYoutubeReplayThumbUrl?V.fallbackYoutubeReplayThumbUrl(b,mediaContext):null,
+            thumbUrl:preferredBroadcastThumbUrl(b)||((useYoutubeReplay&&!(V.hasNonYoutubeBroadcastThumbnail&&V.hasNonYoutubeBroadcastThumbnail(b,mediaContext)))?V.youtubeThumbUrl(activeReplay):null),
             elioStory:copy.elioStory||null
           });
         }
@@ -2388,7 +2486,7 @@
         if(Number.isFinite(it.durationSeconds)&&it.durationSeconds>0)ytRowBox.append(el("span","row-thumb-dur",compactSeconds(it.durationSeconds)));
         c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(ytRowBox);
       }else if(it.thumbObj){
-        const image=imageFrame(it.thumbObj,"row-thumb","",it.fallbackThumb);
+        const image=imageFrame(it.thumbObj,"row-thumb","",it.fallbackThumb,{fallbackUrl:it.fallbackYtUrl});
         if(image){
           if(Number.isFinite(it.durationSeconds)&&it.durationSeconds>0)image.append(el("span","row-thumb-dur",compactSeconds(it.durationSeconds)));
           c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(image);
@@ -2538,6 +2636,98 @@
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncBtns);
       else syncBtns();
     }
+    let listSections = null;
+    function ensureListSections() {
+      if (listSections) return listSections;
+      const makeInlineSlider = ({ boxId, inputId, valId, resetId, iconName, kindClass, labelText, ariaLabel, titleText, onInput }) => {
+        const box = el("label", `weight-mini-ctrl is-list-inline ${kindClass}`);
+        box.id = boxId;
+        box.htmlFor = inputId;
+        box.title = titleText;
+        const lbl = el("span", "weight-mini-label");
+        lbl.append(icon(iconName, `tiny platform-icon ${kindClass === "is-replay" ? "is-chzzk" : "is-youtube"}`), el("span", "", labelText));
+        const input = el("input", "weight-mini-range");
+        input.id = inputId;
+        input.type = "range";
+        input.min = String(V.MIN_PERIOD_KEY_WEIGHT || 25);
+        input.max = "95";
+        input.step = "1";
+        input.value = "70";
+        input.setAttribute("aria-label", ariaLabel);
+        input.addEventListener("input", e => onInput(e.target.value));
+        input.addEventListener("change", () => save("push"));
+        const out = el("output", "weight-mini-val", "70");
+        out.id = valId;
+        out.htmlFor = inputId;
+        box.append(lbl, input, out);
+        const resetBtn = button("weight-reset-btn weight-inline-reset", "기본값", resetKeyWeights);
+        resetBtn.id = resetId;
+        resetBtn.setAttribute("aria-label", `${labelText} 가중치 기본값으로 복원`);
+        resetBtn.hidden = true;
+        return { box, input, out, resetBtn };
+      };
+
+      const edCol = el("li", "broadcast-column is-edit-col");
+      edCol.id = "list-section-edits";
+      const hEd = el("div", "broadcast-group-heading is-edit-group");
+      hEd.tabIndex = -1;
+      const edTitleWrap = el("span", "broadcast-group-title", "");
+      const edTitleText = document.createTextNode("YouTube 편집 영상");
+      edTitleWrap.append(icon("youtube", "platform-icon tiny"), edTitleText);
+      const edSlider = makeInlineSlider({
+        boxId: "list-youtube-weight-box",
+        inputId: "list-youtube-weight-input",
+        valId: "list-youtube-weight-value",
+        resetId: "list-youtube-weight-reset",
+        iconName: "youtube",
+        kindClass: "is-youtube",
+        labelText: "유튜브 기준",
+        ariaLabel: "YouTube 노출 기준 가중치",
+        titleText: "핵심 유튜브 기준 강도 (기본 70 · 낮출수록 더 많은 영상 노출)",
+        onInput: applyYoutubeWeight
+      });
+      const edCount = el("span", "count-label", "0편");
+      const edEnd = el("div", "broadcast-group-heading-end");
+      edEnd.append(edSlider.box, edSlider.resetBtn, edCount);
+      hEd.append(edTitleWrap, edEnd);
+      const edSub = el("ul", "broadcast-sublist");
+      edSub.setAttribute("role", "list");
+      edCol.append(hEd, edSub);
+
+      const divLi = el("li", "vod-list-divider");
+      divLi.id = "list-section-divider";
+      divLi.setAttribute("role", "separator");
+      divLi.setAttribute("aria-hidden", "true");
+
+      const repCol = el("li", "broadcast-column is-replay-col");
+      repCol.id="list-section-replays";
+      const hRep = el("div", "broadcast-group-heading is-replay-group");
+      hRep.tabIndex = -1;
+      const repTitleWrap = el("span", "broadcast-group-title", "");
+      repTitleWrap.append(icon("chzzk", "platform-icon tiny"), document.createTextNode("다시보기 VOD"));
+      const repSlider = makeInlineSlider({
+        boxId: "list-replay-weight-box",
+        inputId: "list-replay-weight-input",
+        valId: "list-replay-weight-value",
+        resetId: "list-replay-weight-reset",
+        iconName: "chzzk",
+        kindClass: "is-replay",
+        labelText: "다시보기 기준",
+        ariaLabel: "다시보기 VOD 노출 기준 가중치",
+        titleText: "핵심 다시보기 기준 강도 (기본 70 · 낮출수록 더 많은 영상 노출)",
+        onInput: applyReplayWeight
+      });
+      const repCount = el("span", "count-label", "0편");
+      const repEnd = el("div", "broadcast-group-heading-end");
+      repEnd.append(repSlider.box, repSlider.resetBtn, repCount);
+      hRep.append(repTitleWrap, repEnd);
+      const repSub = el("ul", "broadcast-sublist");
+      repSub.setAttribute("role", "list");
+      repCol.append(hRep, repSub);
+
+      listSections = { edCol, edTitleText, edCount, edSub, divLi, repCol, repCount, repSub };
+      return listSections;
+    }
     function renderList() {
       listRenderToken += 1;
       const renderToken = listRenderToken;
@@ -2545,12 +2735,25 @@
         cancelAnimationFrame(listRenderRaf);
         listRenderRaf = 0;
       }
-      const ul=$("broadcast-list");ul.replaceChildren();
+      const ul=$("broadcast-list");
+      const { edCol, edTitleText, edCount, edSub, divLi, repCol, repCount, repSub }=ensureListSections();
+      if(edCol.parentNode!==ul||divLi.parentNode!==ul||repCol.parentNode!==ul){
+        ul.replaceChildren(edCol,divLi,repCol);
+      }
+      edSub.replaceChildren();
+      repSub.replaceChildren();
+
       const { editItems, replayItems, total, totalAll }=buildUnifiedGroups();
       lastUnifiedItems=[...editItems,...replayItems];
       const isScoped=Boolean(state.category||state.event||(state.search||"").trim());
       const activeLimit=isScoped?Math.max(120,unifiedVisibleLimit):unifiedVisibleLimit;
-      const showBothGroups=!state.videoKind&&!unifiedReplayOnly&&editItems.length>0&&replayItems.length>0;
+      const includeReplays=state.videoKind!=="youtube_edit"&&state.videoKind!=="youtube_short";
+      const includeEdits=!unifiedReplayOnly&&(!state.videoKind||state.videoKind==="youtube_edit"||state.videoKind==="youtube_short");
+      const hasCustomYw=V.hasCustomEditWeight(state);
+      const hasCustomRw=V.hasCustomReplayWeight(state);
+      const showEditSection=includeEdits&&(editItems.length>0||hasCustomYw);
+      const showReplaySection=includeReplays&&(replayItems.length>0||(hasCustomRw&&win.candidates.length>0));
+      const showBothGroups=showEditSection&&showReplaySection;
       ul.classList.remove("is-split-columns");
       ul.classList.toggle("is-single-group",!showBothGroups);
       const jumpWrap=$("list-section-jumps"),jumpEdBtn=$("jump-edits-btn"),jumpRepBtn=$("jump-replays-btn");
@@ -2566,58 +2769,43 @@
         jumpRepBtn.classList.toggle("is-active",Boolean(unifiedReplayOnly)&&replayItems.length>0);
       }
 
-      let shownCount=0;
+      const editCap=showBothGroups
+        ?(isScoped?editItems.length:Math.min(editItems.length,Math.max(12,Math.ceil(activeLimit/2))))
+        :(isScoped?editItems.length:Math.min(editItems.length,activeLimit));
+      const replayCap=showBothGroups
+        ?(isScoped?replayItems.length:Math.min(replayItems.length,Math.max(12,activeLimit-editCap)))
+        :(isScoped?replayItems.length:Math.min(replayItems.length,activeLimit));
+      const editsShown=showEditSection?editItems.slice(0,editCap):[];
+      const replaysShown=showReplaySection?replayItems.slice(0,replayCap):[];
+
+      edCol.hidden=!showEditSection;
+      edTitleText.nodeValue=state.videoKind==="youtube_short"?"YouTube 쇼츠":"YouTube 편집 영상";
+      edCount.textContent=`${editItems.length}편`;
+      divLi.hidden=!showBothGroups;
+      repCol.hidden=!showReplaySection;
+      repCount.textContent=`${replayItems.length}편`;
+
       const deferredQueues=[];
-      if(showBothGroups){
-        const editCap=isScoped?editItems.length:Math.min(editItems.length,Math.max(12,Math.ceil(activeLimit/2)));
-        const replayCap=isScoped?replayItems.length:Math.min(replayItems.length,Math.max(12,activeLimit-editCap));
-        const editsShown=editItems.slice(0,editCap);
-        const replaysShown=replayItems.slice(0,replayCap);
-        const initEditCount=Math.min(editsShown.length,10);
-        const initReplayCount=Math.min(replaysShown.length,10);
+      if(showEditSection){
         if(editsShown.length){
-          const edCol=el("li","broadcast-column is-edit-col");
-          edCol.id="list-section-edits";
-          const hEd=el("div","broadcast-group-heading is-edit-group");
-          hEd.tabIndex=-1;
-          const ht=el("span","broadcast-group-title","");ht.append(icon("youtube","platform-icon tiny"),document.createTextNode("YouTube 편집 영상"));
-          hEd.append(ht,el("span","count-label",`${editItems.length}편`));
-          const edSub=el("ul","broadcast-sublist");
-          edSub.setAttribute("role","list");
+          const initEditCount=Math.min(editsShown.length,showBothGroups?10:20);
           for(let k=0;k<initEditCount;k++)renderListRow(editsShown[k],edSub);
           if(initEditCount<editsShown.length)deferredQueues.push({items:editsShown,idx:initEditCount,container:edSub});
-          edCol.append(hEd,edSub);
-          ul.append(edCol);
+        }else{
+          edSub.append(el("li","broadcast-sublist-empty",`현재 유튜브 기준(${state.youtubeWeight})을 넘는 영상이 없습니다. 슬라이더를 왼쪽으로 움직이면 더 많이 표시됩니다.`));
         }
-        if(editsShown.length&&replaysShown.length){
-          const divLi=el("li","vod-list-divider");
-          divLi.setAttribute("role","separator");
-          divLi.setAttribute("aria-hidden","true");
-          ul.append(divLi);
-        }
+      }
+      if(showReplaySection){
         if(replaysShown.length){
-          const repCol=el("li","broadcast-column is-replay-col");
-          repCol.id="list-section-replays";
-          const hRep=el("div","broadcast-group-heading is-replay-group");
-          hRep.tabIndex=-1;
-          const ht=el("span","broadcast-group-title","");ht.append(icon("chzzk","platform-icon tiny"),document.createTextNode("다시보기 VOD"));
-          hRep.append(ht,el("span","count-label",`${replayItems.length}편`));
-          const repSub=el("ul","broadcast-sublist");
-          repSub.setAttribute("role","list");
+          const initReplayCount=Math.min(replaysShown.length,showBothGroups?10:20);
           for(let k=0;k<initReplayCount;k++)renderListRow(replaysShown[k],repSub);
           if(initReplayCount<replaysShown.length)deferredQueues.push({items:replaysShown,idx:initReplayCount,container:repSub});
-          repCol.append(hRep,repSub);
-          ul.append(repCol);
+        }else{
+          repSub.append(el("li","broadcast-sublist-empty",`현재 다시보기 기준(${state.replayWeight})을 넘는 영상이 없습니다. 슬라이더를 왼쪽으로 움직이면 더 많이 표시됩니다.`));
         }
-        shownCount=editsShown.length+replaysShown.length;
-      }else{
-        const singleList=editItems.length?editItems:replayItems;
-        const shown=singleList.slice(0,activeLimit);
-        const initCount=Math.min(shown.length,20);
-        for(let k=0;k<initCount;k++)renderListRow(shown[k],ul);
-        if(initCount<shown.length)deferredQueues.push({items:shown,idx:initCount,container:ul});
-        shownCount=shown.length;
       }
+      syncWeightControlsUI();
+      const shownCount=editsShown.length+replaysShown.length;
       if(deferredQueues.length)scheduleRemainingRows(renderToken,deferredQueues);
 
       lastUnifiedShown=shownCount;
@@ -2633,8 +2821,9 @@
         :((scopeLabel()&&state.videoKind==="youtube_edit")?`${scopedTitle} (YouTube 편집본)`:scopedTitle);
       $("list-count").textContent=`${total}편`;
       if($("unified-total-count"))$("unified-total-count").textContent=`총 ${total}편`;
-      const empty=$("no-results");empty.hidden=total>0;empty.replaceChildren();
-      if(!total){
+      const weightOnlyEmpty = total === 0 && !isScoped && !state.monthScope && !state.sceneOnly && (showEditSection || showReplaySection);
+      const empty=$("no-results");empty.hidden=total>0||weightOnlyEmpty;empty.replaceChildren();
+      if(!total&&!weightOnlyEmpty){
         const allEdits=collectedActiveVideos();
         const recovery=V.emptyRecoveryOptions(data,model,allEdits,win,state,{unifiedReplayOnly});
         const message=state.category&&!total
@@ -2831,6 +3020,7 @@
           selImg.referrerPolicy="no-referrer";
           selImg.loading="eager"; selImg.fetchPriority="high"; selImg.decoding="async";
           selImg.removeAttribute("srcset"); selImg.removeAttribute("sizes");
+          selImg.dataset.fallbackSrc="";
           selImg.src=thumbUrl; selImg.alt=stripChannelPrefix(e.title);
           const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(thumbUrl) : "";
           if (ss) { selImg.srcset = ss; selImg.sizes = "(max-width: 900px) 92vw, 420px"; }
@@ -2918,6 +3108,7 @@
         selImg.referrerPolicy="no-referrer";
         selImg.loading="eager"; selImg.fetchPriority="high"; selImg.decoding="async";
         selImg.removeAttribute("srcset"); selImg.removeAttribute("sizes");
+        selImg.dataset.fallbackSrc=(selThumb.fallbackUrl&&selThumb.fallbackUrl!==path)?selThumb.fallbackUrl:"";
         if(ytThumbFallback){
           crop($("selection-media"),null);$("selected-image-link").classList.remove("has-crop");
           selImg.src=path; selImg.alt=stripChannelPrefix(selThumb.ytVideo?.title||activeYtTarget?.title||copy.title);
@@ -2931,6 +3122,7 @@
         if($("image-info-label"))$("image-info-label").textContent=imgLabel;
         $("image-info").setAttribute("aria-label",imgLabel);$("image-info").title=imgLabel;
       }else {
+        $("selected-image").dataset.fallbackSrc="";
         $("selected-image").removeAttribute("src");
         $("selected-image").removeAttribute("srcset");
       }
@@ -3224,7 +3416,8 @@
             meta: ["방송 " + dateLabel(b.time), storyShort && state.category !== storyCat ? storyShort : ""].filter(Boolean).join(" · "),
             thumb,
             fallbackThumb: b.vodThumbnail || b.thumbnail || null,
-            thumbUrl: preferredBroadcastThumbUrl(b) || (isReplay ? V.youtubeThumbUrl(target) : null),
+            fallbackYtUrl: V.fallbackYoutubeReplayThumbUrl ? V.fallbackYoutubeReplayThumbUrl(b, mediaContext) : null,
+            thumbUrl: preferredBroadcastThumbUrl(b) || ((isReplay && !(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(b, mediaContext))) ? V.youtubeThumbUrl(target) : null),
             kindLabel,
             kindCls,
             playBtnCls: isReplay ? "is-yt-replay" : "is-chzzk",
@@ -3422,7 +3615,14 @@
         const mediaWrap = (item.playUrl ? link(item.playUrl, "", "quick-card-media") : null) || el("div", "quick-card-media");
         if (item.type === "broadcast_video") {
           const ytQuickUrl = item.thumbUrl && !mediaContext.failedImageUrls.has(item.thumbUrl) ? item.thumbUrl : null;
-          const fallbackFrame = !ytQuickUrl ? imageFrame(item.thumb, "quick-card-img-frame", item.title, item.fallbackThumb) : null;
+          const quickFallbackOpts = {
+            fallbackUrl: item.fallbackYtUrl || null,
+            onExhausted: () => {
+              mediaWrap.classList.add("is-empty-media");
+              if (!mediaWrap.querySelector("span")) mediaWrap.prepend(el("span", "", "미리보기 없음"));
+            }
+          };
+          const fallbackFrame = !ytQuickUrl ? imageFrame(item.thumb, "quick-card-img-frame", item.title, item.fallbackThumb, quickFallbackOpts) : null;
           if (ytQuickUrl) {
             const img = el("img");
             img.src = V.compactThumbUrl ? V.compactThumbUrl(ytQuickUrl, "card") : ytQuickUrl;
@@ -3432,7 +3632,7 @@
             img.addEventListener("error", () => {
               mediaContext.failedImageUrls.add(ytQuickUrl);
               img.remove();
-              const fb = imageFrame(item.thumb, "quick-card-img-frame", item.title, item.fallbackThumb);
+              const fb = imageFrame(item.thumb, "quick-card-img-frame", item.title, item.fallbackThumb, quickFallbackOpts);
               if (fb) {
                 mediaWrap.prepend(fb);
               } else {
@@ -3615,6 +3815,9 @@
       if(path)mediaContext.failedImageUrls.add(path);
       const fbUrl=imgEl.dataset.fallbackSrc||"";
       if(fbUrl&&fbUrl!==path&&!mediaContext.failedImageUrls.has(fbUrl)){
+        imgEl.dataset.fallbackSrc="";
+        crop($("selection-media"),null);
+        $("selected-image-link")?.classList.remove("has-crop");
         imgEl.removeAttribute("srcset");
         imgEl.src=fbUrl;
         return;
@@ -3647,7 +3850,7 @@
     }
     const scrollToListSection=(targetId,fallbackMode)=>{
       const elSec=$(targetId);
-      if(elSec){
+      if(elSec&&!elSec.hidden){
         const behavior=window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches?"auto":"smooth";
         elSec.scrollIntoView({behavior,block:"start"});
         elSec.querySelector(".broadcast-group-heading")?.focus({preventScroll:true});
@@ -3657,8 +3860,10 @@
       applyVideoVersionMode(fallbackMode);
       requestAnimationFrame(()=>{
         const nextEl=$(targetId);
-        nextEl?.scrollIntoView({behavior:"auto",block:"start"});
-        nextEl?.querySelector(".broadcast-group-heading")?.focus({preventScroll:true});
+        if(nextEl&&!nextEl.hidden){
+          nextEl.scrollIntoView({behavior:"auto",block:"start"});
+          nextEl.querySelector(".broadcast-group-heading")?.focus({preventScroll:true});
+        }
       });
     };
     $("jump-edits-btn")?.addEventListener("click",()=>scrollToListSection("list-section-edits","all"));
@@ -3667,28 +3872,11 @@
       unifiedVisibleLimit+=64;
       renderList();
     });
-    $("replay-weight-input")?.addEventListener("input", e => {
-      cancelGestures();
-      const clampedRw = Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(e.target.value, V.DEFAULT_REPLAY_KEY_WEIGHT));
-      state = { ...state, replayWeight: clampedRw, allRecords: false, explicitSelected: false };
-      unifiedVisibleLimit = 64;
-      update(false);
-    });
+    $("replay-weight-input")?.addEventListener("input", e => applyReplayWeight(e.target.value));
     $("replay-weight-input")?.addEventListener("change", () => save("push"));
-    $("youtube-weight-input")?.addEventListener("input", e => {
-      cancelGestures();
-      const clampedYw = Math.max(V.MIN_PERIOD_KEY_WEIGHT || 25, V.normalizeKeyWeight(e.target.value, V.DEFAULT_EDIT_KEY_WEIGHT));
-      state = { ...state, youtubeWeight: clampedYw, allRecords: false, explicitSelected: false };
-      unifiedVisibleLimit = 64;
-      update(false);
-    });
+    $("youtube-weight-input")?.addEventListener("input", e => applyYoutubeWeight(e.target.value));
     $("youtube-weight-input")?.addEventListener("change", () => save("push"));
-    $("weight-reset-btn")?.addEventListener("click", () => {
-      cancelGestures();
-      state = { ...state, replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT, youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT, allRecords: false, explicitSelected: false };
-      unifiedVisibleLimit = 64;
-      update(true);
-    });
+    $("weight-reset-btn")?.addEventListener("click", resetKeyWeights);
     $("return-to-map-point")?.addEventListener("click",()=>backToMap());
     $("back-to-browse")?.addEventListener("click",()=>closeDetailSheet(true));
     $("selection-sheet-close")?.addEventListener("click",()=>closeDetailSheet(true));
@@ -3701,7 +3889,7 @@
     $("close-group").addEventListener("click",()=>closeGroup());$("group-panel").addEventListener("keydown",e=>{if(e.key==="Escape"){e.stopPropagation();closeGroup();}});
     panel.addEventListener("keydown",e=>{if(e.key==="Escape"){if(panel.classList.contains("is-sheet-open")){e.stopPropagation();closeDetailSheet(true);}else backToMap();}});
     $("selection-evidence").addEventListener("click",showEvidence);$("image-info").addEventListener("click",showImageEvidence);
-    $("about-button").addEventListener("click",about);$("footer-about").addEventListener("click",about);$("footer-method").addEventListener("click",selectionMethod);$("heatmap-info").addEventListener("click",graphAbout);$("date-button").addEventListener("click",dateSettings);
+    $("about-button")?.addEventListener("click",about);$("heatmap-info").addEventListener("click",graphAbout);$("date-button").addEventListener("click",dateSettings);
     $("response-peak").addEventListener("click",()=>{if(response?.peakDay){setHeatFocus(response.peakDay.date,true);showDay(response.peakDay,heatButtons.get(response.peakDay.date));}});
     for(const [id,delta]of [["previous-broadcast",-1],["next-broadcast",1]])$(id).addEventListener("click",()=>{const next=V.adjacent(rows,state.selected,delta);if(next)selectBroadcast(next,$(id));});
     $("map-heatmap")?.addEventListener("click",e=>{

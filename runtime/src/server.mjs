@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
@@ -335,7 +336,9 @@ export async function startDaylineServer({
             SELECT source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
                    title, category, visual_json AS visualJson, details_json AS detailsJson, updated_at AS updatedAt,
                    (SELECT dc.display_title FROM dayline_curations dc WHERE dc.withdrawn = 0 AND dc.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY dc.manager_locked DESC, (CASE WHEN dc.curation_source IN ('manager','llm_blind','hybrid') THEN 1 ELSE 0 END) DESC, dc.updated_at DESC LIMIT 1) AS curatedTitle,
-                   (SELECT av.title FROM dayline_archive_videos av WHERE av.platform = 'chzzk' AND av.video_id = broadcast_records.record_id AND COALESCE(av.playback_status, '') <> 'withdrawn' LIMIT 1) AS vodTitle
+                   (SELECT av.title FROM dayline_archive_videos av WHERE av.platform = 'chzzk' AND av.video_id = broadcast_records.record_id AND COALESCE(av.playback_status, '') <> 'withdrawn' LIMIT 1) AS vodTitle,
+                   (SELECT da.title FROM dayline_activity_memberships am JOIN dayline_activities da ON da.activity_id = am.activity_id WHERE da.withdrawn = 0 AND am.participation_role = 'actual_participation' AND da.activity_type IN ('server','tournament') AND am.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY CASE da.activity_type WHEN 'server' THEN 0 ELSE 1 END, am.is_actual_participation DESC, da.updated_at DESC LIMIT 1) AS activityTitle,
+                   (SELECT da.activity_type FROM dayline_activity_memberships am JOIN dayline_activities da ON da.activity_id = am.activity_id WHERE da.withdrawn = 0 AND am.participation_role = 'actual_participation' AND da.activity_type IN ('server','tournament') AND am.broadcast_key IN ('chzzk:' || broadcast_records.record_id, 'record:' || broadcast_records.source || ':' || broadcast_records.record_id, COALESCE(json_extract(broadcast_records.details_json, '$.broadcastId'), '')) ORDER BY CASE da.activity_type WHEN 'server' THEN 0 ELSE 1 END, am.is_actual_participation DESC, da.updated_at DESC LIMIT 1) AS activityType
             FROM broadcast_records WHERE local_date LIKE ? AND ended_ms <= ?
             ORDER BY start_at ASC LIMIT 2000
           `).bind(month + '-%', Date.now()).all());
@@ -347,9 +350,11 @@ export async function startDaylineServer({
             ORDER BY start_at ASC LIMIT 2000
           `).bind(month + '-%', Date.now()).all());
         }
-        const records = (results || []).map(({ visualJson, detailsJson, curatedTitle, vodTitle, ...r }) => {
+        const records = (results || []).map(({ visualJson, detailsJson, curatedTitle, vodTitle, activityTitle, activityType, ...r }) => {
           const cTitle = isRealTitle(curatedTitle) ? String(curatedTitle).trim() : '';
           const vTitle = isRealTitle(vodTitle) ? String(vodTitle).trim() : '';
+          const aTitle = typeof activityTitle === 'string' && activityTitle.trim() ? activityTitle.trim() : '';
+          const aType = typeof activityType === 'string' && activityType.trim() ? activityType.trim() : '';
           const rawTitle = r.title;
           let resolvedTitle = rawTitle;
           if (cTitle && (cTitle !== rawTitle || isGreetingOrEmpty(rawTitle))) resolvedTitle = cTitle;
@@ -362,6 +367,8 @@ export async function startDaylineServer({
             title: resolvedTitle,
             ...(resolvedTitle !== rawTitle ? { rawTitle } : {}),
             ...(cTitle ? { displayTitle: cTitle } : {}),
+            ...(aTitle ? { activityTitle: aTitle } : {}),
+            ...(aType ? { activityType: aType } : {}),
           };
         });
         return sendCachedJson(res, req, rev, recCacheKey, { month, records }, pubHeaders);
@@ -370,7 +377,27 @@ export async function startDaylineServer({
         const { results } = await store.DB.prepare(
           'SELECT game_name AS name, image_id AS imageId FROM schedule_game_artwork ORDER BY game_key'
         ).all();
-        return sendJson(res, 200, { games: results || [] });
+        const mergedMap = new Map();
+        try {
+          const contentHelpers = await import(pathToFileURL(join(engine.layout.viewerTemplateDir, 'content.js')).href);
+          for (const row of results || []) {
+            const key = contentHelpers.gameArtworkKey(row?.name || '');
+            if (key && row?.imageId && !mergedMap.has(key)) mergedMap.set(key, { name: row.name, imageId: row.imageId });
+          }
+          const schedRow = await store.DB.prepare('SELECT published_json FROM schedule_state WHERE id = 1').first().catch(() => null);
+          const sched = schedRow?.published_json ? JSON.parse(schedRow.published_json) : null;
+          for (const ev of sched?.events || []) {
+            if (!ev || ev.kind === 'off' || !ev.visual?.imageId || contentHelpers.isSharedArtwork(ev.visual.imageId)) continue;
+            const name = contentHelpers.normalizeGameName(ev.gameName || ev.visual?.displayName || contentHelpers.extractNamedActivityPrefix(ev.title || ''));
+            const key = name ? contentHelpers.gameArtworkKey(name) : '';
+            if (key && !contentHelpers.sharedGameArtwork(name) && !mergedMap.has(key)) {
+              mergedMap.set(key, { name, imageId: ev.visual.imageId });
+            }
+          }
+          return sendJson(res, 200, { games: [...mergedMap.values()] });
+        } catch {
+          return sendJson(res, 200, { games: results || [] });
+        }
       }
       if (url.pathname === '/api/observations') {
         const month = url.searchParams.get('month') || '';

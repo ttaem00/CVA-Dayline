@@ -1,7 +1,7 @@
 import './dayline-data-source.mjs';
 import { renderSchedule, closeDayPanel, openDay } from "./render.js";
 import { projectBroadcastRecords } from './records.js';
-import { loadPublishedGameArtwork, visualFor } from './content.js';
+import { enrichRecordWithDayPlan, loadPublishedGameArtwork, setScheduleEventArtwork, visualFor } from './content.js';
 import { kstDate, partitionPlans, eventKind, nextBroadcast, observedDateRange, observedOutlookIds, outlookLabel, projectDayOutcome } from './plan-view.js';
 import { initDayline, registerCalendarDateOpener, registerSearchDayOpener, calendarArchiveLinks, requestCalendarDate, loadCalendarArchive } from './dayline.js';
 
@@ -191,9 +191,18 @@ async function render(direction = 0) {
         {opacity:1,transform:'translateX(0)'}],{duration:180,easing:'cubic-bezier(.2,.7,.2,1)'});
     }
     const legend=document.querySelector('#content-legend');legend.replaceChildren();
-    const items=[...(currentSchedule?.events||[]).filter(e=>e.date.startsWith(month)),...records];
+    setScheduleEventArtwork(currentSchedule?.events || []);
+    const scheduleByDate = new Map();
+    for (const ev of currentSchedule?.events || []) {
+      if (!scheduleByDate.has(ev.date)) scheduleByDate.set(ev.date, []);
+      scheduleByDate.get(ev.date).push(ev);
+    }
+    const items=[
+      ...(currentSchedule?.events||[]).filter(e=>e.date.startsWith(month)),
+      ...records.map(r => enrichRecordWithDayPlan(r, scheduleByDate.get(r.date) || []))
+    ];
     const seen=new Set();
-    for(const item of items){if(eventKind(item)==='off')continue;const visual=visualFor(item);if(seen.has(visual.key))continue;seen.add(visual.key);
+    for(const item of items){if(eventKind(item)==='off')continue;const visual=visualFor(item);const legendKey=visual.key==='game'?'game:'+visual.label:visual.key;if(seen.has(legendKey))continue;seen.add(legendKey);
       const label=document.createElement('span');label.className='content-label tone-'+visual.tone;label.textContent=visual.label;legend.append(label);}
     recordStatus.textContent = `${month.slice(0,4)}년 ${Number(month.slice(5))}월 · 완료 방송기록 ${records.length}개`;
     if(!complete){

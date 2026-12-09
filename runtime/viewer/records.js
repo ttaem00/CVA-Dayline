@@ -66,7 +66,9 @@ export function projectBroadcastRecords(records) {
     }
     const links=[...retainedLinks.values()];
     const displayName=group.find(record=>record.visual?.displayName)?.visual.displayName;
+    const activityRecord=group.find(record=>record.activityTitle);
     single.push({...group[0],startAt,endAt,date:startAt.slice(0,10),changes:[...points.values()].sort((a,b)=>a.at.localeCompare(b.at)),sourceRecordCount:group.length,
+      ...(activityRecord ? {activityTitle:activityRecord.activityTitle,...(activityRecord.activityType ? {activityType:activityRecord.activityType} : {})} : {}),
       ...(displayName ? {visual:{...group[0].visual,displayName}} : {}),
       ...(group.some(record=>record.links!==undefined) ? {links} : {})});
   }

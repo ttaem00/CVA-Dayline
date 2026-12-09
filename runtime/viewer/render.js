@@ -1,4 +1,4 @@
-import { visualFor, recordContents, recordHistoryFor, recordOverview, recordSegmentVisual, usesGenericGameArtwork } from './content.js';
+import { visualFor, recordContents, recordHistoryFor, recordOverview, recordSegmentVisual, usesGenericGameArtwork, setScheduleEventArtwork, enrichRecordWithDayPlan } from './content.js';
 import { kstDate, partitionPlans, dayPlanView, eventKind, observedOutlookIds, outlookLabel, projectDayOutcome } from './plan-view.js';
 import { enhanceVideoLink, groupRecordLinks, decorateDayPanel, requestCalendarDate, calendarArchiveLinks, appendPublicSummaries, archiveDayPreview, archiveUploadPreview, archiveRecordThumbnail, cancelCalendarDateOpening } from './dayline.js';
 import { setYouTubeThumbnailSources } from './archive-client.js';
@@ -164,7 +164,8 @@ function effectiveRecordTitle(record, visual) {
     || '';
 }
 
-function recordCard(record, privateImages = false) {
+function recordCard(record, privateImages = false, dayEvents = []) {
+  record = enrichRecordWithDayPlan(record, dayEvents);
   const visual=visualFor(record,privateImages),item=el('li','record-card tone-'+visual.tone),recTitle=effectiveRecordTitle(record,visual);
   item.dataset.recordId=record.id;
   if(record.source)item.dataset.recordSource=record.source;
@@ -275,7 +276,7 @@ export function openDay(date, events, records, links=[], origin=document.activeE
   const notices=active.filter(outlookLabel);
   const pending=active.filter(event=>!outlookLabel(event));
   const announcements=[...past,...upcoming.filter(event=>observedOutlooks?.has(event.id))];
-  if(records.length){content.append(el('h3','archive-section-label','방송 기록'));const list=el('ol','day-detail-list');records.forEach(r=>list.append(recordCard(r)));content.append(list);}
+  if(records.length){content.append(el('h3','archive-section-label','방송 기록'));const list=el('ol','day-detail-list');records.forEach(r=>list.append(recordCard(r,false,events)));content.append(list);}
   if(outcome?.overnight){
     const section=el('div','overnight-details');
     const carryovers=outcome.overnightRecords||[];
@@ -345,6 +346,7 @@ export function openDay(date, events, records, links=[], origin=document.activeE
   close.focus({preventScroll:true});
 }
 export function renderSchedule(calendarTarget, detailsTarget, schedule, month, records = [], options = {}) {
+  setScheduleEventArtwork(schedule?.events || []);
   const previousPanel=calendarTarget.id==='calendar' ? document.querySelector('#day-details-dialog:not([data-closing])') : null;
   const openedDate=previousPanel?.dataset.fromSearch ? null : previousPanel?.dataset.date;
   const panelScroll=previousPanel?.querySelector('.day-panel-content').scrollTop||0;
@@ -497,9 +499,9 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
       button.append(dots);
       if(archivePreview)button.setAttribute('aria-label',button.getAttribute('aria-label')+' · '+archivePreview.label+' '+archivePreview.count+'개');
       if(dayRecords.length){
-        const visual=recordOverview(dayRecords).primary||visualFor(dayRecords[0]),mini=el('span','mobile-record-content');
+        const visual=recordOverview(dayRecords, dayEvents).primary||visualFor(enrichRecordWithDayPlan(dayRecords[0], dayEvents)),mini=el('span','mobile-record-content');
         button.setAttribute('aria-label',button.getAttribute('aria-label')+' · '+visual.label);
-        const art=representativeRecordImage(dayRecords,visual,'');art.width=96;art.height=96;
+        const art=representativeRecordImage(dayRecords.map(r=>enrichRecordWithDayPlan(r, dayEvents)),visual,'');art.width=96;art.height=96;
         mini.append(art,el('span','',visual.displayName||(visual.key==='lol'?'LoL':visual.label)));
         if(dayRecords.length>1)mini.append(el('small','',dayRecords.length+'회'));mini.setAttribute('aria-hidden','true');button.append(mini);button.classList.add('has-record');
       }else if(dateImage){
@@ -574,7 +576,7 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
       const link = el("a", "calendar-event " + (archived?'past':event.status)+' tone-'+visual.tone);
       const status=archived ? '지난 공지' : outlook || (event.status==='confirmed'?'확정':'미확정');
       const time=archived ? '기록 미확인' : event.startAt ? (outlook?'기존 ':'')+event.startAt.slice(11,16) : '시간 미정';
-      link.append(contentImage(event,privateImages),el('span','calendar-content',overview?event.title:visual.label),el('span','calendar-time',time),el('span','calendar-title',overview?visual.label:event.title),el('span','calendar-status status-chip '+(archived?'off':event.status),status));
+      link.append(contentImage(event,privateImages),...(overview && visual.label===event.title?[]:[el('span','calendar-content',overview?event.title:visual.label)]),el('span','calendar-time',time),el('span','calendar-title',overview?visual.label:event.title),el('span','calendar-status status-chip '+(archived?'off':event.status),status));
       link.href = "#event-" + event.id;
       link.dataset.eventId = event.id;
       link.title = `${archived?'지난 공지 · 실제 기록 미확인':status} · ${eventTime(event)} · ${event.title}`;
@@ -582,13 +584,14 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
     }
     const visibleRecords = compact ? (visibleEvents.length ? 0 : 1) : 2;
     for (const record of dayRecords.slice(0, visibleRecords)) {
-      const overviewData=overview?recordOverview(dayRecords):null;
-      const visual=overviewData?.primary || visualFor(record,privateImages),first=dayRecords[0]===record;
-      const recTitle = effectiveRecordTitle(record, visual);
+      const overviewData=overview?recordOverview(dayRecords, dayEvents):null;
+      const displayRecord=overview?record:enrichRecordWithDayPlan(record, dayEvents);
+      const visual=overviewData?.primary || visualFor(displayRecord,privateImages),first=dayRecords[0]===record;
+      const recTitle = effectiveRecordTitle(displayRecord, visual);
       const link = el("a", "calendar-event actual tone-"+visual.tone+(first?'':' compact-record')); link.href = (overview?"#day-":"#records-") + date;
       link.dataset.recordId = record.id; link.dataset.recordSource = record.source;
       link.title = "실제 방송 · " + recordRange(record) + " · " + recTitle;
-      link.append(overview ? representativeRecordImage(dayRecords,visual,'content-image') : contentImage(record,privateImages));
+      link.append(overview ? representativeRecordImage(dayRecords.map(r=>enrichRecordWithDayPlan(r, dayEvents)),visual,'content-image') : contentImage(displayRecord,privateImages));
       const count=overviewData?.contents.length||1;
       const headline=visual.displayName || (overview ? (visual.key==='lol'?'LoL':visual.label)+(count>1?' 외 '+(count-1)+'종':'') : recTitle);
       if(overview){if(dayRecords.length>1)link.append(el('span','calendar-content', '방송 '+dayRecords.length+'회'));}
