@@ -469,7 +469,7 @@
     let flipTargetCamera = null;
     let win = null, currentStations = [], stationByKey = new Map();
     let rulerTicks = [];
-    let minimapState = { canvasW: 1200, canvasH: 480, minFitScale: 0.30, defaultDetailScale: 0.44, laneMeta: [], dividerY: null };
+    let minimapState = { canvasW: 1200, canvasH: 480, minFitScale: 0.28, defaultDetailScale: 0.28, laneMeta: [], dividerY: null };
     let camera = { x: 0, y: 0, scale: 1 };
     let cameraRAF = 0, motionRAF = 0, drag = null, overviewDrag = null, suppressClickUntil = 0, popReturnEl = null;
     let tiltCard = null, tiltCardRect = null;
@@ -1007,7 +1007,7 @@
       if (restoreCamera && Number.isFinite(restoreCamera.scale)) {
         endCam = clampCamera({ scale: restoreCamera.scale, x: restoreCamera.x, y: restoreCamera.y });
       } else {
-        const defScale = minimapState.defaultDetailScale || clamp(vw < 680 ? 0.42 : 0.44, 0.36, 0.48);
+        const defScale = minimapState.defaultDetailScale || minimapState.minFitScale || 0.28;
         const rawScale = targetScale != null
           ? targetScale
           : (mode === "wheel" ? defScale : clamp(vw < 680 ? 0.78 : 0.90, 0.58, 1.08));
@@ -2300,7 +2300,7 @@
 
       if (!items.length) {
         canvas.style.width = "100%";
-        minimapState = { canvasW: Math.max(1, viewport.clientWidth || 960), canvasH: 220, minFitScale: 0.30, defaultDetailScale: 0.44, laneMeta: [], dividerY: null };
+        minimapState = { canvasW: Math.max(1, viewport.clientWidth || 960), canvasH: 220, minFitScale: 0.28, defaultDetailScale: 0.28, laneMeta: [], dividerY: null };
         const emptyBox = el("div", "mt-empty-box");
         emptyBox.append(el("p", "", "현재 조건에 해당하는 타임라인 영상이 없습니다."));
         const actRow = el("div", "mt-empty-actions");
@@ -2685,11 +2685,12 @@
         const canvasH = Math.max(vh - 10, laneCursorY + 124);
         canvas.style.height = canvasH + "px";
         lastOverviewSize = { w: vw, h: vh };
+        const prevDetailScale = (Number.isFinite(minimapState.defaultDetailScale) && minimapState.defaultDetailScale > 0 && minimapState.defaultDetailScale < 0.9) ? minimapState.defaultDetailScale : 0.28;
         minimapState = {
           canvasW: vw,
           canvasH,
           minFitScale: 1,
-          defaultDetailScale: clamp(compact ? 0.42 : 0.44, 0.34, 0.48),
+          defaultDetailScale: prevDetailScale,
           ovPadLeft,
           ovSpanW: spanW,
           laneMeta,
@@ -3102,7 +3103,7 @@
       const verticalFitScale = clamp((vh - 44) / Math.max(1, canvasH), 0.28, 0.92);
       const fullFitScale = Math.min((vw - 64) / Math.max(1, canvasW), verticalFitScale);
       const minFitScale = Math.max(0.28, Math.min(0.34, fullFitScale >= 0.28 ? fullFitScale * 0.95 : verticalFitScale * 0.72));
-      const defaultDetailScale = clamp(compact ? 0.42 : 0.44, minFitScale, 0.48);
+      const defaultDetailScale = minFitScale;
       minimapState = {
         canvasW,
         canvasH,
@@ -3637,7 +3638,7 @@
         const verticalFitScale = clamp((vh - 44) / Math.max(1, minimapState.canvasH), 0.28, 0.92);
         const fullFitScale = Math.min((vw - 64) / Math.max(1, minimapState.canvasW), verticalFitScale);
         minimapState.minFitScale = Math.max(0.28, Math.min(0.34, fullFitScale >= 0.28 ? fullFitScale * 0.95 : verticalFitScale * 0.72));
-        minimapState.defaultDetailScale = clamp(vw <= 680 ? 0.42 : 0.44, minimapState.minFitScale, 0.48);
+        minimapState.defaultDetailScale = minimapState.minFitScale;
       }
       applyCamera();
     });
