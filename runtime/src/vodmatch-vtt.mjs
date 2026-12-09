@@ -1049,7 +1049,7 @@ export async function runVodMatchVtt(workspaceDir, {
 
     // Immutability guard: evaluate edits that do NOT already have verified/multi/inferred/existing broadcast_edit links.
     const unmatchedEdits = edits
-      .filter((e) => e.meta?.agentStandaloneLocked !== true || reverify)
+      .filter((e) => (e.meta?.agentStandaloneLocked !== true && e.meta?.managerLocked !== true && e.meta?.withdrawn !== true) || reverify)
       .filter((e) => !['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(e.matchStatus))
       .filter((e) => !(relByVideo.get(e.videoId) || []).some((r) => r.relation === 'broadcast_edit'))
       .slice(0, Number.isFinite(Number(maxEdits)) ? Math.max(0, Number(maxEdits)) : edits.length);
@@ -1076,7 +1076,7 @@ export async function runVodMatchVtt(workspaceDir, {
     let pairedReplays = 0;
     const boundedReplays = Number.isFinite(Number(maxReplays)) ? orderedReplays.slice(0, Math.max(0, Number(maxReplays))) : orderedReplays;
     for (const rep of boundedReplays) {
-      if (rep.meta?.agentStandaloneLocked === true && !reverify) continue;
+      if ((rep.meta?.agentStandaloneLocked === true || rep.meta?.managerLocked === true || rep.meta?.withdrawn === true) && !reverify) continue;
       const allRepRels = relByVideo.get(rep.videoId) || [];
       const existingRels = allRepRels.filter((r) => r.relation === 'broadcast_replay');
       const existingDate = existingRels[0]?.local_date || '';

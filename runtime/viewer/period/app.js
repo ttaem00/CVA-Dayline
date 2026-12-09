@@ -798,6 +798,29 @@
         el("h3","","자료 기준"),
         el("p","small-note",`${data.defaultEndDate.replaceAll("-",".")} 한국 시간 기준으로 확인한 공개 방송 기록을 모았습니다. 누락된 방송이 있을 수 있으며 조회수와 좋아요는 수집 시점의 관측값으로 실시간 수치와 다를 수 있습니다.`)
       );
+      const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+      const isStaticMode = (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'static-json';
+      const baseRoot = new URL('../', location.href.split('#')[0].split('?')[0]).href;
+      const icsHref = new URL('schedule.ics', baseRoot).href;
+      const feedHref = new URL(isStaticMode ? 'public-schedule.json' : 'api/public-schedule', baseRoot).href;
+      body.append(el('h3', '', '달력 구독 · 합방 조율 피드'));
+      const subActions = el('div', 'info-actions');
+      const icsLinkEl = el('a', '', '.ics 캘린더 파일 내려받기');
+      icsLinkEl.href = icsHref;
+      icsLinkEl.setAttribute('download', 'schedule.ics');
+      const feedCopyBtn = button('text-button', '공개 일정 JSON URL 복사', async () => {
+        try {
+          await navigator.clipboard?.writeText?.(feedHref);
+          feedCopyBtn.textContent = '복사됨: public-schedule.json';
+        } catch {}
+      });
+      if (!isLoopback) {
+        const webcalA = el('a', '', '기본 캘린더로 구독 (webcal) ↗');
+        webcalA.href = icsHref.replace(/^https?:\/\//i, 'webcal://');
+        subActions.append(webcalA);
+      }
+      subActions.append(icsLinkEl, feedCopyBtn);
+      body.append(subActions);
       body.append(button("text-button","방송을 고르는 기준 보기",selectionMethod));
       openDialog("DAYLINE 안내 및 사용 정책",body,event?.currentTarget||$("about-button"));
     }
@@ -3890,6 +3913,15 @@
     panel.addEventListener("keydown",e=>{if(e.key==="Escape"){if(panel.classList.contains("is-sheet-open")){e.stopPropagation();closeDetailSheet(true);}else backToMap();}});
     $("selection-evidence").addEventListener("click",showEvidence);$("image-info").addEventListener("click",showImageEvidence);
     $("about-button")?.addEventListener("click",about);$("heatmap-info").addEventListener("click",graphAbout);$("date-button").addEventListener("click",dateSettings);
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() !== 'static-json') {
+      const actions = document.querySelector('.header-actions');
+      if (actions && !document.getElementById('period-studio-link')) {
+        const a = el('a', 'header-nav-link', 'Studio 편집');
+        a.id = 'period-studio-link';
+        a.href = '../studio/';
+        actions.prepend(a);
+      }
+    }
     $("response-peak").addEventListener("click",()=>{if(response?.peakDay){setHeatFocus(response.peakDay.date,true);showDay(response.peakDay,heatButtons.get(response.peakDay.date));}});
     for(const [id,delta]of [["previous-broadcast",-1],["next-broadcast",1]])$(id).addEventListener("click",()=>{const next=V.adjacent(rows,state.selected,delta);if(next)selectBroadcast(next,$(id));});
     $("map-heatmap")?.addEventListener("click",e=>{

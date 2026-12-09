@@ -1,8 +1,12 @@
 // Run before styles paint; this preference contains only the selected appearance.
 (() => {
   const key = document.documentElement.dataset.themeKey || 'cva-dayline-theme';
+  const isWidget = typeof location !== 'undefined' && new URLSearchParams(location.search).get('widget') === '1';
   let theme = 'dark';
-  try { if (localStorage.getItem(key) === 'light') theme = 'light'; } catch {}
+  try { if (!isWidget && localStorage.getItem(key) === 'light') theme = 'light'; } catch {}
+  if (isWidget) {
+    document.documentElement.dataset.widget = '1';
+  }
   const fontsLink = typeof document.getElementById === 'function' ? document.getElementById('dayline-fonts-css') : null;
   if (fontsLink && fontsLink.media === 'print') {
     if (fontsLink.sheet) fontsLink.media = 'all';

@@ -212,13 +212,23 @@ export async function seedHydrateWorkspace(workspaceDir, {
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
     if (ifEmpty) {
-      const existingRow = await store.DB.prepare('SELECT COUNT(*) AS c FROM broadcast_records').first();
-      if (Number(existingRow?.c || 0) > 0) {
+      const [existingRecRow, existingVidRow, existingSchedRow] = await Promise.all([
+        store.DB.prepare('SELECT COUNT(*) AS c FROM broadcast_records').first(),
+        store.DB.prepare('SELECT COUNT(*) AS c FROM dayline_archive_videos').first(),
+        store.DB.prepare('SELECT published_json, draft_json FROM schedule_state WHERE id = 1').first().catch(() => null),
+      ]);
+      const hasEvents = (() => {
+        try {
+          const d = JSON.parse(existingSchedRow?.draft_json || '{}');
+          return Array.isArray(d?.events) && d.events.length > 0;
+        } catch { return false; }
+      })();
+      if (Number(existingRecRow?.c || 0) > 0 || Number(existingVidRow?.c || 0) > 0 || Boolean(existingSchedRow?.published_json) || hasEvents) {
         return {
           ok: true,
           skipped: true,
           reason: 'workspace_not_empty',
-          existingBroadcasts: Number(existingRow.c),
+          existingBroadcasts: Number(existingRecRow?.c || 0),
         };
       }
     }
@@ -269,6 +279,9 @@ export async function seedHydrateWorkspace(workspaceDir, {
       activities: 0,
       activityMemberships: 0,
       curations: 0,
+      scheduleEvents: 0,
+      gameArtwork: 0,
+      withdrawnHashes: 0,
     };
 
     await store.withTransaction(async () => {
@@ -371,6 +384,54 @@ export async function seedHydrateWorkspace(workspaceDir, {
           c.updated_at || new Date().toISOString(),
         ).run();
         counts.curations += 1;
+      }
+      if (t.scheduleState && typeof t.scheduleState === 'object') {
+        const s = t.scheduleState;
+        await store.DB.prepare(
+          `INSERT INTO schedule_state (id, draft_version, draft_json, published_version, published_json, published_at)
+           VALUES (1, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             draft_version = MAX(schedule_state.draft_version, excluded.draft_version),
+             draft_json = excluded.draft_json,
+             published_version = MAX(schedule_state.published_version, excluded.published_version),
+             published_json = COALESCE(excluded.published_json, schedule_state.published_json),
+             published_at = COALESCE(excluded.published_at, schedule_state.published_at)`,
+        ).bind(
+          Number(s.draft_version || 0),
+          String(s.draft_json || '{}'),
+          Number(s.published_version || 0),
+          s.published_json ?? null,
+          s.published_at ?? null,
+        ).run();
+        try {
+          const parsedSched = JSON.parse(s.published_json || s.draft_json || '{}');
+          counts.scheduleEvents = Array.isArray(parsedSched?.events) ? parsedSched.events.length : 0;
+        } catch {}
+      }
+      for (const img of t.scheduleImages || []) {
+        if (!img?.id) continue;
+        await store.DB.prepare(
+          `INSERT OR IGNORE INTO schedule_images (id, mime, size, published, created_at) VALUES (?, ?, ?, ?, ?)`,
+        ).bind(img.id, img.mime || 'image/webp', Number(img.size || 0), Number(img.published ?? 1), img.created_at || new Date().toISOString()).run();
+      }
+      for (const art of t.gameArtwork || []) {
+        if (!art?.game_key && !art?.name) continue;
+        const gk = String(art.game_key || String(art.name).trim().toLowerCase());
+        const gn = String(art.game_name || art.name || '');
+        const imgId = String(art.image_id || art.imageId || '');
+        if (!gk || !gn || !imgId) continue;
+        await store.DB.prepare(
+          `INSERT OR IGNORE INTO schedule_game_artwork (game_key, game_name, image_id) VALUES (?, ?, ?)`,
+        ).bind(gk, gn, imgId).run();
+        counts.gameArtwork += 1;
+      }
+      for (const wh of t.withdrawnKeyHashes || []) {
+        const h = String(wh || '').trim();
+        if (!/^[a-f0-9]{64}$/i.test(h)) continue;
+        await store.DB.prepare(
+          `INSERT OR IGNORE INTO cva_dayline_withdrawn_hashes (key_hash, target_type, created_at) VALUES (?, 'seed', ?)`,
+        ).bind(h.toLowerCase(), new Date().toISOString()).run();
+        counts.withdrawnHashes += 1;
       }
     });
 

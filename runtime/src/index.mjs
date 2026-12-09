@@ -77,3 +77,8 @@ export {
   verifyYoutubeApiKey,
   writeWorkspaceEnvLocal,
 } from './youtube-key-setup.mjs';
+export { applyApprovedCafeCandidates, extractCafeScheduleCandidatesFromPost, scanCafeNotices } from './cafe-notice-reader.mjs';
+export { detectImageFormat, importWorkspaceImage } from './image-store.mjs';
+export { findCollabFreeSlots, runCollabFindCli } from './free-slot-finder.mjs';
+export { buildDesktopWidget, configureWindowsStartup, runDesktopWidgetCli } from './desktop-widget.mjs';
+export { STUDIO_CLI_COMMANDS, runStudioCliCommand } from './studio-cli.mjs';

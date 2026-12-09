@@ -1,8 +1,27 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveRuntimeLayout } from './deps.mjs';
+
+export function hashWithdrawnKey(key) {
+  return createHash('sha256').update('cva-withdrawn:v1:' + String(key || '').trim(), 'utf8').digest('hex');
+}
+
+export async function isKeyWithdrawnByHash(DB, candidateKeys = []) {
+  const keys = [...new Set((Array.isArray(candidateKeys) ? candidateKeys : [candidateKeys]).map((k) => String(k || '').trim()).filter(Boolean))];
+  if (!keys.length) return false;
+  const hashes = keys.map(hashWithdrawnKey);
+  try {
+    const row = await DB.prepare(
+      `SELECT 1 AS hit FROM cva_dayline_withdrawn_hashes WHERE key_hash IN (SELECT value FROM json_each(?)) LIMIT 1`,
+    ).bind(JSON.stringify(hashes)).first();
+    return Boolean(row?.hit);
+  } catch {
+    return false;
+  }
+}
 
 export function resolveWorkspacePaths(workspaceDir) {
   let rawPath = workspaceDir === undefined ? '.' : workspaceDir;
@@ -181,7 +200,28 @@ export async function openDaylineStore(workspaceDir, options = {}) {
       imported_at TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (channel_id, local_date, start_at)
     );
+
+    CREATE TABLE IF NOT EXISTS cva_dayline_withdrawn_hashes (
+      key_hash TEXT PRIMARY KEY,
+      target_type TEXT NOT NULL DEFAULT 'video',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
   `);
+
+  const existingSchedState = sqlite.prepare('SELECT 1 AS ok FROM schedule_state WHERE id = 1').get();
+  if (!existingSchedState) {
+    let defaultStreamer = 'Creator';
+    try {
+      if (existsSync(paths.configPath)) {
+        const wsCfg = JSON.parse(await readFile(paths.configPath, 'utf8'));
+        if (wsCfg?.streamer?.name) defaultStreamer = String(wsCfg.streamer.name).trim().slice(0, 80) || defaultStreamer;
+      }
+    } catch {}
+    sqlite.prepare(
+      `INSERT OR IGNORE INTO schedule_state (id, draft_version, draft_json, published_version, published_json, published_at)
+       VALUES (1, 0, ?, 0, NULL, NULL)`,
+    ).run(JSON.stringify({ streamer: defaultStreamer, timezone: 'Asia/Seoul', notice: '', events: [] }));
+  }
 
   const daemonCols = new Set(
     sqlite.prepare('PRAGMA table_info(cva_dayline_daemon_state)').all().map((r) => r.name),

@@ -177,8 +177,8 @@ export async function exportCurationCorpus(workspaceDir, {
         title: r.title || '',
         curationSource: cur?.curation_source || '',
         displayTitle: cur?.display_title || '',
-        managerLocked: cur?.manager_locked === 1,
-        withdrawn: cur?.withdrawn === 1,
+        managerLocked: cur?.manager_locked === 1 || details?.managerLocked === true,
+        withdrawn: cur?.withdrawn === 1 || details?.withdrawn === true,
         hasRichCuration: Boolean(
           cur
           && ['llm_blind', 'hybrid', 'manager'].includes(cur.curation_source)
@@ -217,7 +217,7 @@ export async function exportCurationCorpus(workspaceDir, {
               .slice()
               .sort((a, b) => String(b.date).localeCompare(String(a.date)))
               .slice(0, maxBroadcasts)
-          : allBroadcasts.filter((b) => !excludedBroadcastSet.has(b.broadcastKey)));
+          : allBroadcasts.filter((b) => !b.withdrawn && !b.managerLocked && !excludedBroadcastSet.has(b.broadcastKey)));
 
     const relDatesByVideo = new Map();
     const hasEditLinkSet = new Set();
@@ -562,6 +562,12 @@ export async function applyCuratedActivities(workspaceDir, {
     const recordsByDate = new Map();
     for (const r of recordRows || []) {
       const broadcastKey = resolveRecordBroadcastKey(r);
+      let rDetails = {};
+      try { rDetails = JSON.parse(r.details_json || '{}'); } catch {}
+      if (rDetails?.managerLocked === true || rDetails?.withdrawn === true) {
+        lockedOrWithdrawnBroadcasts.add(broadcastKey);
+        lockedOrWithdrawnBroadcasts.add(`record:${r.source}:${r.record_id}`);
+      }
       const item = { broadcastKey, date: r.local_date };
       recordByKey.set(broadcastKey, item);
       if (!recordsByDate.has(r.local_date)) recordsByDate.set(r.local_date, []);
@@ -575,7 +581,11 @@ export async function applyCuratedActivities(workspaceDir, {
       let sources = [];
       try { sources = JSON.parse(row.source_ids_json || '[]'); } catch { sources = []; }
       if (row.withdrawn === 1) withdrawnExisting.add(row.activity_id);
-      if (sources.includes('auto_extracted')) existingAutoIds.push(row.activity_id);
+      if (sources.includes('manager_locked') || sources.includes('manager')) {
+        // Manager-locked activities stay untouched by automated culling.
+      } else if (sources.includes('auto_extracted')) {
+        existingAutoIds.push(row.activity_id);
+      }
       existingActById.set(row.activity_id, row);
     }
 
@@ -731,7 +741,9 @@ export async function applyCuratedActivities(workspaceDir, {
       ));
 
       if (replaceAuto || !existingAct) {
-        statements.push(store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(act.id));
+        statements.push(store.DB.prepare(
+          `DELETE FROM dayline_activity_memberships WHERE activity_id = ? AND COALESCE(evidence, '') NOT LIKE '%manager_locked%'`,
+        ).bind(act.id));
       }
       for (const m of act.members) {
         statements.push(store.DB.prepare(`

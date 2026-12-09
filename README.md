@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.1.6 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·기간 탐색·타임라인 도구" />
+  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.2.0 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·Dayline Studio·합방 탐색·바탕화면 위젯 도구" />
 </p>
 
-<h1 align="center">CVA-Dayline 1.1.6</h1>
-<p align="center"><strong>치지직·유튜브 12개월 방송 이력을 달력·검색·기간 탐색·타임라인으로 엮고, 매일 12:00 4대 AI 자동화 및 무과금 데몬으로 자동 유지하는 멀티 AI 플러그인·독립 실행 도구</strong></p>
+<h1 align="center">CVA-Dayline 1.2.0</h1>
+<p align="center"><strong>치지직·유튜브 12개월 방송 이력을 달력·검색·기간 탐색·타임라인으로 엮고, 로컬 Dayline Studio 편집 · 합방 빈 시간 탐색(.ics) · Windows 바탕화면 달력 위젯까지 제공하는 멀티 AI 플러그인·독립 실행 도구</strong></p>
 
 <p align="center">
   <a href="https://ttaem.com"><img src="docs/assets/cva-logo.svg" width="220" alt="TTaem CVA 원본 로고" /></a><br />
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="plugin.json"><img alt="버전 1.1.6" src="https://img.shields.io/badge/버전-1.1.6-EF9638?style=flat-square" /></a>
+  <a href="plugin.json"><img alt="버전 1.2.0" src="https://img.shields.io/badge/버전-1.2.0-EF9638?style=flat-square" /></a>
   <a href="#requirements"><img alt="Node.js 22.13+" src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" /></a>
   <a href="#quickstart"><img alt="npm 설치 불필요" src="https://img.shields.io/badge/npm%20설치-불필요(내장%20SQLite)-2563EB?style=flat-square" /></a>
   <a href="#cli-plugins"><img alt="4대 AI CLI 지원" src="https://img.shields.io/badge/AI%20CLI-Codex%20·%20Claude%20·%20Antigravity%20·%20Gemini-8B5CF6?style=flat-square" /></a>
@@ -38,7 +38,7 @@
     <td align="center"><strong>YouTube 편집본 · 쇼츠 · 다시보기</strong></td>
   </tr>
 </table>
-<p align="center"><strong>치지직·유튜브 대상 비공식 오픈 도구</strong><br />네이버·치지직, Google·YouTube가 제작·운영하는 공식 서비스가 아니며 제휴·후원·보증 관계가 없습니다.</p>
+<p align="center"><strong>치지직·유튜브 대상 비공식 소스 공개(Source-Available) 도구</strong><br />네이버·치지직, Google·YouTube가 제작·운영하는 공식 서비스가 아니며 제휴·후원·보증 관계가 없습니다.</p>
 
 > **실제 운영 중인 레퍼런스 미리보기:** [`https://ttaem.com/schedule/chamcham2/`](https://ttaem.com/schedule/chamcham2/) 에서 달력·검색, 기간 탐색(`/period/`), 연간 타임라인(`/timeline/`)의 실제 동작을 바로 확인하실 수 있습니다.
 
@@ -56,6 +56,9 @@
 | **0MB VTT 구간 매칭** | 영상 다운로드 없이 공개 자막(`.vtt`) 8-gram 정렬로 유튜브 편집본의 원본 방송과 실제 구간(초 단위) 자동 연결 |
 | **CVA-Loki AI 요약 연동** | 기존 [CVA-Loki](https://github.com/ttaem00/CVA-Loki) 보고서 디렉터리를 지정하면 방송 카드에 AI 요약 링크를 자동 결합 |
 | **0-LLM 무과금 자동 갱신** | 초기 1회 온보딩이 끝나면 AI 토큰을 전혀 쓰지 않고 로컬 데몬 또는 GitHub/Cloudflare Pages가 자동 최신화 |
+| **Dayline Studio 직접 편집 (`/studio/`)** | 내 PC(`127.0.0.1:18791`)에서만 열리는 4-레이어 보호 편집 화면에서 예정 일정, 방송기록 1·2·3부 구간, AI 큐레이션·그루핑·편집본 연결·아트워크 관리 (정적 배포 제외 0건) |
+| **합방 빈 시간 탐색 · `.ics` 구독** | 중앙 서버 없이 `public-schedule.json` 및 RFC 5545 `schedule.ics`를 발행하고, 상대 스트리머 주소와 대조해 전원 비는 시간대 및 디스코드·카톡 제안 문구 자동 생성(`collab-find`) |
+| **Windows 바탕화면 달력 위젯** | `cva-dayline widget`으로 반투명 다크 글래스 달력을 바탕화면 레이어에 고정하고 트레이·클릭 통과 잠금(`Ctrl+Alt+D`)·빠른 `Studio` 편집 연동 지원 |
 
 ---
 
@@ -83,7 +86,7 @@ node -v        # v22.13.0 이상인지 확인
 python verify_release.py
 ```
 
-`"status": "PASS"`가 출력되면 배포 파일의 SHA-256 해시, 버전 일치(`1.1.6`), 보안/누출 검사까지 이상이 없는 정품 번들입니다.
+`"status": "PASS"`가 출력되면 배포 파일의 SHA-256 해시, 버전 일치(`1.2.0`), 보안/누출 검사까지 이상이 없는 정품 번들입니다.
 
 ### 2) 채널 연결 & 초기화 (예: `./my-channel`)
 
@@ -227,6 +230,60 @@ node runtime/bin/cva-dayline.mjs auto-curate --workspace ./my-channel --llm auto
 
 ---
 
+## Dayline Studio · CLI 직접 편집 · 합방 탐색 · 바탕화면 위젯 (`studio-and-widget`)
+
+<a id="studio-and-widget"></a>
+
+### 1) 내 PC 전용 편집 화면 `Dayline Studio` (`/studio/`) 및 CLI 관리
+
+로컬 서버(`127.0.0.1:18791`) 상단 **`Studio 편집`** 링크(또는 `http://127.0.0.1:18791/studio/`)를 열면 **예정 일정 · 방송기록 구간 · AI 큐레이션/활동 그룹/편집본 연결 · 게임 아트워크**를 브라우저에서 클릭만으로 수정·잠금(`managerLocked`)·숨김(`withdrawn`)할 수 있습니다. 공개 정적 빌드(`dist-static`/`dist-pages`)에는 Studio 파일과 쓰기 경로가 **0건**으로 완전히 제외됩니다.
+
+AI 대화나 터미널에서 직접 수정할 수도 있습니다:
+
+```bash
+# 예정 일정 / 휴방 등록·삭제, 시청 안내 수정
+node runtime/bin/cva-dayline.mjs plan-upsert --workspace ./my-channel --date 2026-12-20 --time 20:00 --title "연말 합방" --status confirmed
+node runtime/bin/cva-dayline.mjs plan-upsert --workspace ./my-channel --date 2026-12-21 --kind off --title "휴방"
+node runtime/bin/cva-dayline.mjs schedule-meta --workspace ./my-channel --notice "이번 주 방송 시간 안내"
+
+# 과거 방송기록 · AI 큐레이션 · 활동 그룹 · 아트워크 직접 보정 (시드 복원에서도 보존)
+node runtime/bin/cva-dayline.mjs curation-edit --workspace ./my-channel --broadcast "chzzk:12345" --display-title "마크 합방 1일차" --what-happened "생존 서버 첫날" --locked true
+node runtime/bin/cva-dayline.mjs activity-upsert --workspace ./my-channel --title "겨울 합방 서버" --type server --broadcasts "chzzk:12345"
+node runtime/bin/cva-dayline.mjs artwork-set --workspace ./my-channel --game "마인크래프트" --file ./cover.webp
+
+# 선택형 네이버 카페 공지 일정 후보 추출(쿠키/스토리지 비접근, 확인 후 반영)
+node runtime/bin/cva-dayline.mjs cafe-scan --workspace ./my-channel --enabled --url "https://cafe.naver.com/..."
+node runtime/bin/cva-dayline.mjs cafe-apply --workspace ./my-channel --ids <candidateId> --confirm
+```
+
+### 2) `.ics` 달력 구독 & 무서버 합방 빈 시간 탐색 (`collab-find`)
+
+뷰어의 **`달력 구독`** 버튼으로 Google·Apple·Windows 캘린더에 `schedule.ics`를 구독하거나 `public-schedule.json` 주소를 공유할 수 있습니다. 여러 스트리머의 공개 Dayline 주소나 `.ics` 주소를 넣어 전원 비는 시간대와 디스코드·카톡 전달 문구를 바로 뽑아 보세요:
+
+```bash
+node runtime/bin/cva-dayline.mjs collab-find \
+  --workspace ./my-channel \
+  --peer "https://peer-a.github.io/dayline/" \
+  --peer "https://peer-b.pages.dev/schedule.ics" \
+  --days 14 \
+  --min-minutes 120 \
+  --window 18:00-24:00
+```
+
+### 3) Windows 바탕화면 달력 위젯 (`cva-dayline widget`)
+
+GitHub Releases의 `CVA-Dayline-Widget-win-x64-1.2.0.zip`을 사용하거나 내장 위젯 소스를 바로 빌드·실행해 Windows 바탕화면에 반투명 다크 글래스 달력을 띄울 수 있습니다(작업표시줄 숨김, `Ctrl+Alt+D` 마우스 클릭 통과 잠금, 투명도 조절, 시스템 트레이, Windows 시작 시 자동 실행).
+
+```bash
+# Windows: 위젯 빌드 후 바탕화면에 띄우기 (로컬 데몬 자동 연결)
+node runtime/bin/cva-dayline.mjs widget --workspace ./my-channel --build --port 18791
+
+# Windows 시작 시 자동 실행 등록 / 해제
+node runtime/bin/cva-dayline.mjs widget --workspace ./my-channel --startup enable --no-launch
+```
+
+---
+
 ## CVA-Loki AI 요약 연동 (선택)
 
 이미 [`CVA-Loki`](https://github.com/ttaem00/CVA-Loki)로 만든 방송 요약 보고서가 있다면, 초기 설정이나 `sync` 시 `--loki-dir` 옵션으로 보고서 폴더를 지정할 수 있습니다. 승인된 요약과 타임라인·하이라이트 링크가 Dayline 방송 카드와 기간 탐색에 자동으로 연결되며, 비공개 초안(`draft`)은 공개 정적 빌드에 포함되지 않습니다.
@@ -237,9 +294,9 @@ node runtime/bin/cva-dayline.mjs auto-curate --workspace ./my-channel --llm auto
 
 <a id="verification"></a>
 
-- **번들 무결성 확인**: 언제든 `python verify_release.py` 를 실행해 모든 파일의 SHA-256 일치, 버전(`1.1.6`), 출처 푸터, 비밀키 부재를 검증할 수 있습니다.
+- **번들 무결성 확인**: 언제든 `python verify_release.py` 를 실행해 모든 파일의 SHA-256 일치, 버전(`1.2.0`), 출처 푸터, 비밀키 부재를 검증할 수 있습니다.
 - **웹 루트 격리**: `.env.local`(YouTube API 키), `.tools/`(`yt-dlp`), `state/dayline.sqlite`는 모두 웹 루트(`web/`) 밖에 저장되며 `.gitignore`로 Git 커밋이 차단됩니다.
-- **루프백 전용 바인딩**: 로컬 HTTP 서버는 `127.0.0.1`에만 바인딩되고 외부 Host 헤더 요청을 차단(`403`)합니다.
+- **루프백 전용 바인딩 및 Studio 4-레이어 보호**: 로컬 HTTP 서버는 `127.0.0.1`에만 바인딩되고, `/studio/` 및 `/api/studio/*` 쓰기 요청은 루프백 소켓·`Host`·`Origin`/`Sec-Fetch-Site`·세션별 CSPRNG CSRF 토큰(`X-Dayline-Studio-Token`)을 모두 검증합니다. `export-static` 정적 배포본에는 Studio 파일이 0건입니다.
 - **세부 정책 문서**: [SECURITY.md](SECURITY.md) · [PRIVACY.md](PRIVACY.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ---

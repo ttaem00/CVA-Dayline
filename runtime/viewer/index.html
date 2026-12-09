@@ -13,12 +13,12 @@
   <link rel="stylesheet" href="./polish.css?v=6821c4f916">
   <link rel="stylesheet" href="./editorial.css?v=bcbf47f131">
   <link rel="stylesheet" href="./visual-props.css?v=aa92f26302">
-  <link rel="stylesheet" href="./dayline.css?v=139a00e4fe">
+  <link rel="stylesheet" href="./dayline.css?v=dee36537c6">
   <link rel="stylesheet" href="./dayline-light.css?v=235f1b60c1">
   <link rel="stylesheet" href="./dayline-install.css?v=4324c0e651">
-  <script src="./theme.js?v=52def5aa00" data-calendar-shell></script>
+  <script src="./theme.js?v=c5078af2c4" data-calendar-shell></script>
   <script src="./channel-pack/browser-pack.js?v=9dd0c80ff9" defer></script>
-  <script src="./calendar.bundle.min.js?v=956f824edf" type="module"></script>
+  <script src="./calendar.bundle.min.js?v=f3134cabc0" type="module"></script>
   </head>
 <body>
   <a class="skip-link" href="#main">일정으로 건너뛰기</a>
@@ -29,6 +29,13 @@
   </header>
   <main id="main" tabindex="-1">
     <div class="calendar-stage">
+    <header id="widget-topbar" class="widget-topbar" hidden aria-label="바탕화면 달력 위젯 도구">
+      <div class="widget-brand"><strong id="widget-streamer-name">DAYLINE</strong><span class="quiet">바탕화면 달력</span></div>
+      <div class="widget-actions">
+        <a id="widget-edit-studio" class="period-report-link" href="./studio/" target="_blank" rel="noopener noreferrer" hidden>Studio 편집 ↗</a>
+        <a id="widget-open-full" class="period-report-link" href="./" target="_blank" rel="noopener noreferrer">전체 보기 ↗</a>
+      </div>
+    </header>
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
         <p class="eyebrow">dayline</p>
@@ -78,6 +85,7 @@
           <div class="month-shortcuts">
           <button id="today-month" type="button">오늘</button>
           <a id="calendar-period-link" class="period-report-link" href="./period/">기간 탐색</a>
+          <button id="calendar-subscribe-open" class="period-report-link subscribe-open-btn" type="button" aria-haspopup="dialog">달력 구독</button>
         <a class="calendar-live" href="#" target="_blank" rel="noopener noreferrer" aria-label="치지직 라이브 바로가기 (새 창)"><span aria-hidden="true">▶</span><span class="live-label">라이브 바로가기</span><span class="live-label-compact" aria-hidden="true">라이브</span><span aria-hidden="true">↗</span></a>
           </div>
         </div>
@@ -191,6 +199,25 @@
       <p>카페나 메신저에서 열었다면 Safari 또는 Chrome에서 이 페이지를 다시 열어 보세요. 웹에서도 달력과 기록을 볼 수 있어요.</p>
     </details>
     <button id="app-install-continue" type="button" class="primary" hidden>앱 설치</button>
+  </dialog>
+  <dialog id="calendar-subscribe-dialog" class="editor-dialog subscribe-dialog" aria-labelledby="calendar-subscribe-title">
+    <div class="dialog-heading">
+      <h2 id="calendar-subscribe-title">내 캘린더에 방송 일정 구독</h2>
+      <button id="calendar-subscribe-close" type="button" class="dialog-close" aria-label="달력 구독 닫기">×</button>
+    </div>
+    <p class="quiet">Google 캘린더, Apple 캘린더, Windows 일정 앱에 확정·미확정·휴방 일정을 자동 구독하거나 합방 조율용 공개 피드를 복사합니다.</p>
+    <p id="subscribe-loopback-note" class="quiet" hidden>현재 로컬(127.0.0.1) 주소입니다. 외부 캘린더 자동 동기화를 쓰려면 GitHub/Cloudflare Pages 공개 주소에서 구독하거나 아래 .ics 파일을 직접 가져오세요.</p>
+    <div class="subscribe-actions-grid">
+      <a id="subscribe-webcal-link" class="primary subscribe-link-btn" href="./schedule.ics">기본 캘린더 앱으로 구독</a>
+      <a id="subscribe-download-ics" class="secondary subscribe-link-btn" href="./schedule.ics" download="schedule.ics">.ics 달력 파일 내려받기</a>
+      <button id="subscribe-copy-ics" class="secondary" type="button">Google 캘린더용 .ics URL 복사</button>
+      <a class="secondary subscribe-link-btn" href="https://calendar.google.com/calendar/r/settings/addbyurl" target="_blank" rel="noopener noreferrer">Google 캘린더 URL 추가 ↗</a>
+    </div>
+    <label class="subscribe-url-field">합방 빈 시간 탐색용 공개 일정 (public-schedule.json)<input id="subscribe-feed-url" type="text" readonly></label>
+    <div class="subscribe-copy-row">
+      <button id="subscribe-copy-feed" class="secondary" type="button">공개 일정 URL 복사</button>
+      <span id="calendar-subscribe-status" class="quiet" role="status" aria-live="polite"></span>
+    </div>
   </dialog>
 </body>
 </html>

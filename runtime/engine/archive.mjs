@@ -9,6 +9,8 @@ const MAX_PACK_CACHE = 8;
 const archivePackCache = new Map();
 const MAX_CTX_CACHE = 6;
 const discoveryContextCache = new Map();
+const RECORD_NOT_WITHDRAWN_JSON_SQL = `COALESCE(json_extract(details_json,'$.withdrawn'),0)<>1`;
+const RECORD_NOT_WITHDRAWN_CURATION_SQL = `NOT EXISTS (SELECT 1 FROM dayline_curations dcw WHERE dcw.withdrawn=1 AND dcw.broadcast_key IN ('chzzk:'||broadcast_records.record_id,'record:'||broadcast_records.source||':'||broadcast_records.record_id,COALESCE(json_extract(broadcast_records.details_json,'$.broadcastId'),'')))`;
 const dbCachedFingerprints = new WeakMap();
 const dbInstanceIds = new WeakMap();
 let nextDbInstanceId = 1;
@@ -1040,7 +1042,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
       ...(includeRecords
         ? [db.prepare(`SELECT rowid AS _rowid, source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
             title, category, visual_json AS visualJson, details_json AS detailsJson
-            FROM broadcast_records WHERE ended_ms<=? ORDER BY rowid ASC LIMIT 1000`).bind(now)]
+            FROM broadcast_records WHERE ended_ms<=? AND ${RECORD_NOT_WITHDRAWN_JSON_SQL} AND ${RECORD_NOT_WITHDRAWN_CURATION_SQL} ORDER BY rowid ASC LIMIT 1000`).bind(now)]
         : [])
     ]);
 
@@ -1087,7 +1089,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
         while (lastRowid > 0) {
           const nextPage = await db.prepare(`SELECT rowid AS _rowid, source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
             title, category, visual_json AS visualJson, details_json AS detailsJson
-            FROM broadcast_records WHERE ended_ms<=? AND rowid > ? ORDER BY rowid ASC LIMIT 1000`).bind(now, lastRowid).all();
+            FROM broadcast_records WHERE ended_ms<=? AND ${RECORD_NOT_WITHDRAWN_JSON_SQL} AND ${RECORD_NOT_WITHDRAWN_CURATION_SQL} AND rowid > ? ORDER BY rowid ASC LIMIT 1000`).bind(now, lastRowid).all();
           const batch = nextPage.results || [];
           if (!batch.length) break;
           recordRows.push(...batch);
@@ -1118,7 +1120,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
       ...(includeRecords
         ? [db.prepare(`SELECT rowid AS _rowid, source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
             title, category, visual_json AS visualJson, details_json AS detailsJson
-            FROM broadcast_records WHERE ended_ms<=? ORDER BY start_at, record_id`).bind(now)]
+            FROM broadcast_records WHERE ended_ms<=? AND ${RECORD_NOT_WITHDRAWN_JSON_SQL} ORDER BY start_at, record_id`).bind(now)]
         : [])
     ]);
     metaRow = { ...(metaRes.results?.[0] || {}), c_n: 0, c_u: '' };
@@ -2354,7 +2356,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
           start_at AS startAt,end_at AS endAt,visual_json AS visualJson,details_json AS detailsJson,
           NULL AS searchFieldsJson,
           ${sort === 'views' ? RECORD_FLAT_VIEW_COUNT_SQL : '0'} AS viewCount
-          FROM broadcast_records WHERE ended_ms<=? AND local_date>=? AND local_date<=?`);
+          FROM broadcast_records WHERE ended_ms<=? AND local_date>=? AND local_date<=? AND ${RECORD_NOT_WITHDRAWN_JSON_SQL} AND ${RECORD_NOT_WITHDRAWN_CURATION_SQL}`);
         binds.push(now, from, to);
       } else if (includeRecs && (videoKind || playableOnly)) {
         // Defer videoKind/playableOnly record filtering to full path only when needed
@@ -2409,7 +2411,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
           db.prepare(`${fastCte} SELECT date, COUNT(*) AS count, SUM(CASE WHEN kind='record' THEN 1 ELSE 0 END) AS recordCount,
             MIN(CASE WHEN kind='record' THEN '0:'||title ELSE '1:'||title END) AS sampleTagged
             FROM archive ${fastWhere} AND date<>'' GROUP BY date ORDER BY date ASC`).bind(...allBinds),
-          db.prepare(`SELECT category, details_json, visual_json FROM broadcast_records WHERE ended_ms<=? AND local_date>=? AND local_date<=?`).bind(now, from, to),
+          db.prepare(`SELECT category, details_json, visual_json FROM broadcast_records WHERE ended_ms<=? AND local_date>=? AND local_date<=? AND ${RECORD_NOT_WITHDRAWN_JSON_SQL} AND ${RECORD_NOT_WITHDRAWN_CURATION_SQL}`).bind(now, from, to),
         );
       }
       const batchOut = await runBatchStatements(db, batchStmts);
@@ -2628,6 +2630,8 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
       NULL AS rawSearchText,NULL AS searchFieldsJson,
       ${sort === 'views' ? RECORD_FLAT_VIEW_COUNT_SQL : '0'} AS viewCount
       FROM broadcast_records WHERE ended_ms<=?
+        AND ${RECORD_NOT_WITHDRAWN_JSON_SQL}
+        ${ctx.hasDiscovery0017 ? `AND ${RECORD_NOT_WITHDRAWN_CURATION_SQL}` : ''}
         AND (?=0 OR ('record:'||source||':'||record_id) IN (SELECT value FROM json_each(?)))
     UNION ALL
     SELECT 'video','video:'||v.platform||':'||v.video_id,
