@@ -279,14 +279,53 @@
       && Number.isFinite(s.offsetSeconds) && s.offsetSeconds >= 0 && s.sourceIds?.length
       && Array.isArray(s.source_spans) && s.source_spans.length);
   }
+  function isYoutubeCdnThumbUrl(url) {
+    if (typeof url !== "string" || !url) return false;
+    try {
+      const parsed = new URL(url);
+      return /^(?:(?:i|img)\d*\.ytimg\.com)$/i.test(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+  function hasNonYoutubeBroadcastThumbnail(b, imageContext = {}) {
+    if (!b) return false;
+    const candidates = [
+      b.vodThumbnail,
+      b.thumbnail,
+      ...scenes(b).filter(s => s && s.kind !== "vodmatch-segment").map(s => s.thumbnail)
+    ];
+    for (const t of candidates) {
+      if (!t) continue;
+      const resolved = imagePath(t, imageContext);
+      if (
+        resolved && !isYoutubeCdnThumbUrl(resolved)
+        && (!t.originalVodId || !b.originalVodId || String(t.originalVodId) === String(b.originalVodId) || String(t.originalVodId).startsWith("youtube:"))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
   function thumbnailFor(b, scene, context = {}) {
     const scThumb = (scene && scene.kind !== "vodmatch-segment") ? scene.thumbnail : null;
+    const ytReplayIds = new Set((b?.links?.youtubeReplays || []).map(r => r?.videoId).filter(Boolean));
+    const scSrc = String(scThumb?.sourceUrl || scThumb?.url || "");
+    const scIsYtReplayThumb = Boolean(
+      scThumb && isYoutubeCdnThumbUrl(scSrc)
+      && ([...ytReplayIds].some(id => scSrc.includes(`/${id}/`))
+        || (scThumb.sourceIds || []).some(sid => typeof sid === "string" && sid.startsWith("youtube-replay:")))
+    );
+    const hasChzzkBaseThumb = Boolean(
+      (b?.vodThumbnail && imagePath(b.vodThumbnail, context) && !isYoutubeCdnThumbUrl(imagePath(b.vodThumbnail, context)))
+      || (b?.thumbnail && imagePath(b.thumbnail, context) && !isYoutubeCdnThumbUrl(imagePath(b.thumbnail, context)))
+    );
     const isUncroppedEarlyFrame = Boolean(
       scThumb && !scThumb.displayCrop && Number.isFinite(scene?.offsetSeconds) && scene.offsetSeconds < 600
       && b?.vodThumbnail && imagePath(b.vodThumbnail, context)
     );
-    const candidates = isUncroppedEarlyFrame
-      ? [b.vodThumbnail, scThumb, b.thumbnail].filter(Boolean)
+    const candidates = (scIsYtReplayThumb && hasChzzkBaseThumb) || isUncroppedEarlyFrame
+      ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean)
       : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean);
     for (const t of candidates) {
       if (imagePath(t, context) && (!t.originalVodId || !b.originalVodId || String(t.originalVodId) === String(b.originalVodId) || String(t.originalVodId).startsWith("youtube:"))) {
@@ -1245,9 +1284,15 @@
     return interpPiecewise(w, [[0, 0], [25, 20], [35, 38], [50, 56], [58, 65], [62, 69], [66, 73], [70, 78], [82, 86.5], [90, 91.5], [95, 94.5]]);
   }
   function hasCustomReplayWeight(state = {}) {
+    if (typeof state?.customReplayWeight === "boolean") {
+      return state.customReplayWeight && Number.isFinite(state.replayWeight);
+    }
     return Number.isFinite(state.replayWeight) && normalizeKeyWeight(state.replayWeight, DEFAULT_REPLAY_KEY_WEIGHT) !== DEFAULT_REPLAY_KEY_WEIGHT;
   }
   function hasCustomEditWeight(state = {}) {
+    if (typeof state?.customYoutubeWeight === "boolean") {
+      return state.customYoutubeWeight && Number.isFinite(state.youtubeWeight);
+    }
     return Number.isFinite(state.youtubeWeight) && normalizeKeyWeight(state.youtubeWeight, DEFAULT_EDIT_KEY_WEIGHT) !== DEFAULT_EDIT_KEY_WEIGHT;
   }
   function effectiveReplayWeight(state = {}, viewportDays = 365) {
@@ -2011,7 +2056,9 @@
       event:p.get("event") || p.get("activity") || "", category, search:p.get("q") || "", sceneOnly:p.get("scenes")==="1",
       allRecords:false, videoKind:initialVideoKind, playableOnly:p.get("playable")==="1",
       replayWeight: p.has("rw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("rw"), DEFAULT_REPLAY_KEY_WEIGHT)) : DEFAULT_REPLAY_KEY_WEIGHT,
+      customReplayWeight: p.has("rw"),
       youtubeWeight: p.has("yw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("yw"), DEFAULT_EDIT_KEY_WEIGHT)) : DEFAULT_EDIT_KEY_WEIGHT,
+      customYoutubeWeight: p.has("yw"),
       archiveKind:p.get("kind")||"", sourceRev:p.get("rev")||"",
       monthScope:/^\d{4}-(?:0[1-9]|1[0-2])$/.test(p.get("month")||"")?p.get("month"):"",
       sort:["date","score","signal","views"].includes(p.get("sort"))?p.get("sort"):"recommended", dataset:"report",
@@ -2281,7 +2328,7 @@
   }
   function clearFilters(data,input) {
     const state=input.monthScope?selectMonth(data,input,""):{...input};
-    return {...state,event:"",category:"",monthScope:"",sceneOnly:false,allRecords:false,search:"",videoKind:"",playableOnly:false,replayWeight:DEFAULT_REPLAY_KEY_WEIGHT,youtubeWeight:DEFAULT_EDIT_KEY_WEIGHT};
+    return {...state,event:"",category:"",monthScope:"",sceneOnly:false,allRecords:false,search:"",videoKind:"",playableOnly:false,replayWeight:DEFAULT_REPLAY_KEY_WEIGHT,customReplayWeight:false,youtubeWeight:DEFAULT_EDIT_KEY_WEIGHT,customYoutubeWeight:false};
   }
   function isLinklessRecordOnly(b) {
     if (!b || !String(b.id || "").startsWith("record:")) return false;
@@ -2474,7 +2521,9 @@
       const vodViews = bs.reduce((s, b) => s + broadcastPureViews(b), 0);
       const ytViews = es.reduce((s, e) => s + (Number.isFinite(e.metrics?.views?.matureValue) ? e.metrics.views.matureValue : (Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0)), 0);
       const keyCount = bs.filter(b => isSurfacedKeyBroadcast(b)).length;
-      const isMinor = (bs.length + es.length <= 1 && ytViews < editMed * 0.85) || (keyCount === 0 && es.length === 0 && vodViews < pvMed * 3.5);
+      const isPinnedActivity = ev.activityType === "server"
+        || (ev.activityType === "tournament" && Array.isArray(ev.ranges) && ev.ranges.some(r => Number.isFinite(r?.start) && Number.isFinite(r?.end) && (r.end - r.start) >= D.DAY));
+      const isMinor = !isPinnedActivity && ((bs.length + es.length <= 1 && ytViews < editMed * 0.85) || (keyCount === 0 && es.length === 0 && vodViews < pvMed * 3.5));
       const popScore = ytViews + vodViews * vodToEditScale + bs.length * (pvMed * 2.4) + es.length * (editMed * 0.35) + keyCount * (pvMed * 2.2);
       return { ev, bCount, eCount, totalCount, vodViews, ytViews, keyCount, isMinor, popScore };
     }).sort((a, b) =>
@@ -2731,14 +2780,8 @@
   }
   const YT_EDIT_SINGLE_SCOPES = new Set(["exact_start", "verified_source_vod", "inferred_episode", "vodmatch_interval", "single_day_broadcast", "record_link"]);
   const REPLAY_SHARED_SCOPES = new Set(["same_day_shared", "combined_day_broadcast", "date_only"]);
-  function preferredBroadcastMedia(b, imageContext = {}) {
+  function fallbackYoutubeReplayThumbUrl(b, imageContext = {}) {
     if (!b) return null;
-    const allowEditThumb = imageContext?.allowEditThumb === true;
-    const activeCategory = String(imageContext?.activeCategory || "").trim();
-    const allowedYtUrl = v => {
-      const u = youtubeThumbUrl(v);
-      return u && isAllowedPublicImageUrl(u) && !imageContext?.failedImageUrls?.has(u) ? u : null;
-    };
     const isPrimarySingleDayCombinedReplay = r =>
       r.relationScope === "combined_day_broadcast"
       && (!Array.isArray(r.broadcastDates) || r.broadcastDates.length <= 1)
@@ -2753,8 +2796,27 @@
       .sort((a, c) => (Number(Boolean(c.exactClockVerified)) - Number(Boolean(a.exactClockVerified)))
         || ((c.metrics?.views?.value || 0) - (a.metrics?.views?.value || 0)));
     for (const r of replays) {
-      const u = allowedYtUrl(r);
-      if (u) return { thumbUrl: u, thumbSource: "youtube", sourceKind: "youtube_full_replay", video: r };
+      const u = youtubeThumbUrl(r);
+      if (u && isAllowedPublicImageUrl(u) && !imageContext?.failedImageUrls?.has(u)) return u;
+    }
+    return null;
+  }
+  function preferredBroadcastMedia(b, imageContext = {}) {
+    if (!b) return null;
+    const allowEditThumb = imageContext?.allowEditThumb === true;
+    const activeCategory = String(imageContext?.activeCategory || "").trim();
+    const allowedYtUrl = v => {
+      const u = youtubeThumbUrl(v);
+      return u && isAllowedPublicImageUrl(u) && !imageContext?.failedImageUrls?.has(u) ? u : null;
+    };
+    // Prefer native CHZZK/Loki broadcast thumbnails over YouTube full replay covers
+    // whenever a non-YouTube broadcast thumbnail exists.
+    if (!hasNonYoutubeBroadcastThumbnail(b, imageContext)) {
+      const fallbackYt = fallbackYoutubeReplayThumbUrl(b, imageContext);
+      if (fallbackYt) {
+        const replays = (b.links?.youtubeReplays || []).filter(r => youtubeThumbUrl(r) === fallbackYt);
+        return { thumbUrl: fallbackYt, thumbSource: "youtube", sourceKind: "youtube_full_replay", video: replays[0] || null };
+      }
     }
     if (!allowEditThumb) return null;
     const isMultiGame = (b.categories || []).filter(c => c !== "talk").length > 1;
@@ -2776,13 +2838,14 @@
     if (!(scene && imageContext?.explicitScene)) {
       const pref = preferredBroadcastMedia(b, imageContext);
       if (pref?.thumbUrl) {
-        return { thumbObj: null, thumbUrl: pref.thumbUrl, thumbSource: "youtube", sourceKind: pref.sourceKind };
+        return { thumbObj: null, thumbUrl: pref.thumbUrl, fallbackUrl: null, thumbSource: "youtube", sourceKind: pref.sourceKind };
       }
     }
+    const ytFallbackUrl = fallbackYoutubeReplayThumbUrl(b, imageContext);
     const thumbObj = thumbnailFor(b, scene, imageContext);
     if (thumbObj) {
       const p = imagePath(thumbObj, imageContext);
-      if (p) return { thumbObj, thumbUrl: p, thumbSource: "chzzk" };
+      if (p) return { thumbObj, thumbUrl: p, fallbackUrl: ytFallbackUrl, thumbSource: "chzzk" };
     }
     const chzzkPlayable = b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted";
     const activeReplays = !chzzkPlayable
@@ -2795,10 +2858,11 @@
     ];
     for (const u of urls) {
       if (u && isAllowedPublicImageUrl(u) && !imageContext.failedImageUrls?.has(u)) {
-        return { thumbObj: null, thumbUrl: u, thumbSource: u === youtubeThumbUrl(activeReplays[0]) ? "youtube" : "chzzk" };
+        const isYt = u === youtubeThumbUrl(activeReplays[0]);
+        return { thumbObj: null, thumbUrl: u, fallbackUrl: isYt ? null : ytFallbackUrl, thumbSource: isYt ? "youtube" : "chzzk" };
       }
     }
-    return { thumbObj: null, thumbUrl: null, thumbSource: null };
+    return { thumbObj: null, thumbUrl: null, fallbackUrl: null, thumbSource: null };
   }
   function broadcastReplayViewBreakdown(b) {
     const chzzkVals = [
@@ -3012,6 +3076,7 @@
         scene,
         thumbObj: media.thumbObj,
         thumbUrl: media.thumbUrl,
+        fallbackUrl: media.fallbackUrl || null,
         maxViews: broadcastPureViews(b),
         _weight: replayKeyWeight(b),
         x: position(b.time, period, true) * safeWidth / 100
@@ -3056,6 +3121,7 @@
         selected: members.some(c => c.broadcast.id === selectedId),
         thumbnail: featured.thumbObj,
         thumbUrl: featured.thumbUrl,
+        fallbackUrl: featured.fallbackUrl || null,
         anchors: members.map(c => ({ id: c.broadcast.id, sceneId: c.scene?.id || "", x: c.x }))
       };
     });
@@ -3179,6 +3245,7 @@
         scene,
         thumbObj: media.thumbObj,
         thumbUrl: media.thumbUrl,
+        fallbackUrl: media.fallbackUrl || null,
         hasYoutubeThumb: media.thumbSource === "youtube",
         time: b.time,
         plotTime: b.time,
@@ -3315,6 +3382,7 @@
         selected: members.some(isItemSelected),
         thumbnail: featured.thumbObj || null,
         thumbUrl: featured.thumbUrl,
+        fallbackUrl: featured.fallbackUrl || null,
         anchors: members.map(c => ({
           id: c.entryKind === "youtube" ? (c.primaryBroadcast?.id || "") : c.broadcast.id,
           videoId: c.entryKind === "youtube" ? (c.edit.videoId || "") : "",
@@ -3729,6 +3797,6 @@
     DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, useAllReplaysInScope, useAllEditsInScope,
     resolveWatchpartyFlag, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, resolveEditDisplayMap,
     isCanonicalCollabEvent, classifyTopicGroup, broadcastSegments, contextualBroadcastCopy,
-    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, selectMonth, clearFilters, includeAllMatching, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents };
+    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, selectMonth, clearFilters, includeAllMatching, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents };
   return apiRef;
 });

@@ -1,6 +1,6 @@
 {
   "name": "cva-dayline",
-  "version": "1.1.4",
-  "description": "CVA-Dayline Source-Available 1.1.4 Gemini CLI extension for streamer broadcast calendar, archive search, period explorer, timeline, loopback daemon, daily 12:00 auto-curate, CVA-Loki bridge, and static Pages export.",
+  "version": "1.1.5",
+  "description": "CVA-Dayline Source-Available 1.1.5 Gemini CLI extension for streamer broadcast calendar, archive search, period explorer, timeline, loopback daemon, daily 12:00 auto-curate, CVA-Loki bridge, and static Pages export.",
   "contextFileName": "rules/GEMINI.md"
 }

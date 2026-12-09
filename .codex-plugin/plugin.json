@@ -1,6 +1,6 @@
 {
   "name": "cva-dayline",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "스트리머 이름·치지직·유튜브 채널만으로 127.0.0.1:18791 방송 달력·검색·기간탐색·타임라인 로컬 서버와 CVA-Loki 연계·GitHub/Cloudflare Pages 정적 배포를 구축하는 Source-Available 도구입니다.",
   "author": {
     "name": "TTaem CVA contributors"

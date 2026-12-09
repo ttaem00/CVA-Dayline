@@ -119,12 +119,16 @@
     const path = V.imagePath(thumbnail, mediaContext);
     const activeThumb = path ? thumbnail : (fallbackThumbnail && V.imagePath(fallbackThumbnail, mediaContext) ? fallbackThumbnail : null);
     const activePath = activeThumb ? V.imagePath(activeThumb, mediaContext) : null;
-    if (!activePath) return null;
-    const compactPath = V.compactThumbUrl ? V.compactThumbUrl(activePath, opts?.variant || "card") : activePath;
-    const srcset = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(activePath) : "";
+    const initialFbUrl = !activePath && opts?.fallbackUrl && !mediaContext.failedImageUrls.has(opts.fallbackUrl)
+      ? opts.fallbackUrl
+      : null;
+    if (!activePath && !initialFbUrl) return null;
+    const basePath = activePath || initialFbUrl;
+    const compactPath = V.compactThumbUrl ? V.compactThumbUrl(basePath, opts?.variant || "card") : basePath;
+    const srcset = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(basePath) : "";
     const sizes = opts?.sizes || "136px";
     const frame = el("span", "mt-img-frame"), img = el("img");
-    crop(frame, activeThumb);
+    if (activeThumb) crop(frame, activeThumb);
     img.alt = alt; img.decoding = "async"; img.width = 320; img.height = 180; img.referrerPolicy = "no-referrer";
     if (opts?.defer) {
       img.dataset.deferSrc = compactPath;
@@ -135,16 +139,18 @@
       img.src = compactPath;
       if (srcset) { img.srcset = srcset; img.sizes = sizes; }
     }
+    let fbUrlTried = Boolean(initialFbUrl);
+    let fbUrlRawTried = false;
     img.addEventListener("error", () => {
       const failed = img.getAttribute("src");
-      if (failed === compactPath && compactPath !== activePath) {
+      if (!fbUrlTried && failed === compactPath && compactPath !== activePath) {
         img.removeAttribute("srcset");
         img.src = activePath;
         return;
       }
       if (failed) mediaContext.failedImageUrls.add(failed);
-      if (compactPath !== activePath) mediaContext.failedImageUrls.add(activePath);
-      const fbPath = fallbackThumbnail ? V.imagePath(fallbackThumbnail, mediaContext) : null;
+      if (!fbUrlTried && compactPath !== activePath) mediaContext.failedImageUrls.add(activePath);
+      const fbPath = !fbUrlTried && fallbackThumbnail ? V.imagePath(fallbackThumbnail, mediaContext) : null;
       if (fbPath && fbPath !== failed) {
         const fbCompact = V.compactThumbUrl ? V.compactThumbUrl(fbPath, opts?.variant || "card") : fbPath;
         crop(frame, fallbackThumbnail);
@@ -152,7 +158,26 @@
         img.src = fbCompact;
         return;
       }
+      const fallbackUrl = opts?.fallbackUrl || "";
+      if (fallbackUrl && !fbUrlTried && !mediaContext.failedImageUrls.has(fallbackUrl)) {
+        fbUrlTried = true;
+        const fbUrlCompact = V.compactThumbUrl ? V.compactThumbUrl(fallbackUrl, opts?.variant || "card") : fallbackUrl;
+        frame.style.removeProperty("--frame-width");
+        frame.style.removeProperty("--frame-left");
+        frame.style.removeProperty("--frame-top");
+        img.removeAttribute("srcset");
+        img.src = fbUrlCompact;
+        return;
+      }
+      if (fbUrlTried && fallbackUrl && !fbUrlRawTried && failed !== fallbackUrl && !mediaContext.failedImageUrls.has(fallbackUrl)) {
+        fbUrlRawTried = true;
+        img.removeAttribute("srcset");
+        img.src = fallbackUrl;
+        return;
+      }
+      if (fbUrlTried && fallbackUrl) mediaContext.failedImageUrls.add(fallbackUrl);
       frame.remove();
+      opts?.onExhausted?.();
     });
     frame.append(img); return frame;
   }
@@ -204,7 +229,7 @@
     if (kind === "server_tournament") return isServerEvent(evId, ev) || isTournamentEvent(evId, ev);
     return true;
   };
-  const PALETTE = ["#F1AC95", "#FFB44B", "#84CC99", "#7FB7FF", "#5EC9D6", "#D9A7F0", "#E96A6A", "#E8C568"];
+  const PALETTE = ["#84CC99", "#7FB7FF", "#F1AC95", "#D9A7F0", "#68D3B8", "#E8C568", "#A7B5FF", "#F09CC4"];
   const CLASS_LABELS = {
     story: "스토리",
     server: "서버",
@@ -424,7 +449,9 @@
     let state = {
       ...V.stateFromQuery(dataForQuery, location.search),
       replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT,
-      youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT
+      customReplayWeight: false,
+      youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT,
+      customYoutubeWeight: false
     };
     if (!initParams.has("months") && !initParams.has("viewStart") && !initParams.has("from") && !initParams.has("month")) {
       state = V.presetViewport(dataForQuery, state, 12);
@@ -468,7 +495,7 @@
       const effectiveVideoKind = (kindFilter === "youtube_edit" || kindFilter === "youtube_short") ? kindFilter : "";
       const explicitSelected = state.explicitSelected ? state.selected : "";
       const explicitScene = state.explicitSelected ? state.scene : "";
-      const periodQueryState = { ...state, selected: explicitSelected, scene: explicitScene, allRecords: false, replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT, youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT, videoKind: effectiveVideoKind };
+      const periodQueryState = { ...state, selected: explicitSelected, scene: explicitScene, allRecords: false, replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT, customReplayWeight: false, youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT, customYoutubeWeight: false, videoKind: effectiveVideoKind };
       const isDefaultAnnualViewport = Boolean(
         model?.domain &&
         Math.abs((state.viewStart ?? 0) - model.domain.start) < D.DAY &&
@@ -1109,7 +1136,7 @@
       const thumbWrap = el("span", "mt-modal-thumb-wrap");
       let hasImg = false;
       if (thumbObj) {
-        const imgFr = imageFrame(thumbObj, "", fallbackThumb);
+        const imgFr = imageFrame(thumbObj, "", fallbackThumb, { fallbackUrl: thumbUrl });
         if (imgFr) { thumbWrap.append(imgFr); hasImg = true; }
       }
       if (!hasImg && thumbUrl) {
@@ -1271,6 +1298,10 @@
         const activeReplay = targetInfo.activeReplays.find(r => r.playbackStatus !== "restricted" && r.relationScope !== "same_day_shared")
           || targetInfo.activeReplays.find(r => r.playbackStatus !== "restricted")
           || null;
+        const hasChzzkThumb = Boolean(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(sb, mediaContext));
+        const sbChzzkSc = hasChzzkThumb ? V.representativeScene(sb, "") : null;
+        const sbChzzkThumb = hasChzzkThumb ? (displayThumbnail(sb, sbChzzkSc) || sb.vodThumbnail || sb.thumbnail) : null;
+        const sbChzzkFallback = hasChzzkThumb ? (sb.vodThumbnail || sb.thumbnail || null) : null;
         if (targetInfo.kind === "youtube_full_replay" && targetInfo.primary?.playbackStatus !== "restricted" && targetInfo.primary?.url) {
           pushUniqueVod({
             target: targetInfo.primary.url,
@@ -1278,6 +1309,8 @@
             sourceText: ["YouTube 풀 다시보기", formatViews(targetInfo.primary.metrics?.views?.value)].filter(Boolean).join(" · "),
             iconName: "youtube",
             cls: "is-yt-replay",
+            thumbObj: sbChzzkThumb,
+            fallbackThumb: sbChzzkFallback,
             thumbUrl: V.youtubeThumbUrl(targetInfo.primary),
             durationSec: targetInfo.primary.durationSeconds || sb.durationSeconds
           });
@@ -1311,12 +1344,16 @@
           });
         });
         if (activeReplay && activeReplay.playbackStatus !== "restricted") {
+          const hasChzzkThumb = Boolean(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(sb, mediaContext));
+          const sbSc = hasChzzkThumb ? V.representativeScene(sb, "") : null;
           pushUniqueVod({
             target: activeReplay,
             label: `${datePrefix}${stripChannelPrefix(activeReplay.title || `${sbTitle} (YouTube 풀 다시보기)`)}`,
             sourceText: [activeReplay.relationScope === "same_day_shared" ? "YouTube 풀 다시보기 (같은 날)" : "YouTube 풀 다시보기", formatViews(activeReplay.metrics?.views?.value)].filter(Boolean).join(" · "),
             iconName: "youtube",
             cls: "is-yt-replay",
+            thumbObj: hasChzzkThumb ? (displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail) : null,
+            fallbackThumb: hasChzzkThumb ? (sb.vodThumbnail || sb.thumbnail || null) : null,
             thumbUrl: V.youtubeThumbUrl(activeReplay),
             durationSec: activeReplay.durationSeconds || sb.durationSeconds
           });
@@ -1330,12 +1367,19 @@
         const srShort = sr.broadcastDate ? sr.broadcastDate.slice(5).replace("-", ".").replace(/^0/, "").replace(/\.0/, ".") : "";
         const srPrefix = multiPreReplay && srShort ? `${srShort} · ` : "";
         const srThumb = sr.thumbnailUrl || (sr.videoId ? `https://i.ytimg.com/vi/${sr.videoId}/mqdefault.jpg` : null);
+        const srDateMatches = sr.broadcastDate ? model.catalog.filter(cb => cb.broadcastDate === sr.broadcastDate) : [];
+        const srBroadcast = (sr.broadcastId && model.broadcastMap.get(sr.broadcastId))
+          || (srDateMatches.length === 1 ? srDateMatches[0] : null);
+        const srHasChzzkThumb = Boolean(srBroadcast && V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(srBroadcast, mediaContext));
+        const srSc = srHasChzzkThumb ? V.representativeScene(srBroadcast, "") : null;
         pushUniqueVod({
           target: sr.url,
           label: `${srPrefix}${stripChannelPrefix(sr.title || "YouTube 풀 다시보기")}`,
           sourceText: ["YouTube 풀 다시보기", sr.broadcastDate ? `방송 ${sr.broadcastDate.replaceAll("-", ".")}` : "", formatViews(sr.viewCount)].filter(Boolean).join(" · "),
           iconName: "youtube",
           cls: "is-yt-replay",
+          thumbObj: srHasChzzkThumb ? (displayThumbnail(srBroadcast, srSc) || srBroadcast.vodThumbnail || srBroadcast.thumbnail) : null,
+          fallbackThumb: srHasChzzkThumb ? (srBroadcast.vodThumbnail || srBroadcast.thumbnail || null) : null,
           thumbUrl: srThumb,
           durationSec: sr.durationSeconds
         });
@@ -1700,7 +1744,9 @@
         {
           ...state,
           replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT,
+          customReplayWeight: false,
           youtubeWeight: hasCustomYtHit ? Math.max(25, Math.min(95, youtubeHitWeight + 10)) : V.DEFAULT_EDIT_KEY_WEIGHT,
+          customYoutubeWeight: hasCustomYtHit,
           allRecords: Boolean((state.search || "").trim()),
           videoKind: isShortsFilter ? "youtube_short" : (kindFilter === "youtube_edit" ? "youtube_edit" : "")
         },
@@ -1717,7 +1763,9 @@
         {
           ...state,
           replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT,
+          customReplayWeight: false,
           youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT,
+          customYoutubeWeight: false,
           allRecords: true,
           videoKind: isShortsFilter ? "youtube_short" : (kindFilter === "youtube_edit" ? "youtube_edit" : "")
         },
@@ -1836,8 +1884,9 @@
               arcColor: preferWuwaLane ? storyLaneColor : (evId ? (eventColorMap.get(evId) || "#F1AC95") : (classification === "collab" ? "#e88ca5" : (classification === "tournament" ? "#FFB44B" : "#9CAAB8"))),
               thumbObj: displayThumbnail(b, sc) || b.vodThumbnail || b.thumbnail,
               fallbackThumb: b.vodThumbnail || b.thumbnail || null,
+              fallbackYtUrl: (V.fallbackYoutubeReplayThumbUrl ? V.fallbackYoutubeReplayThumbUrl(b, mediaContext) : null) || activeReplay?.thumbnailUrl || null,
               thumbUrl: (V.preferredBroadcastMedia ? V.preferredBroadcastMedia(b, { ...mediaContext, allowEditThumb: false })?.thumbUrl : null)
-                || ((!verifiedVod || verifiedVod.playbackStatus === "restricted") ? (activeReplay?.thumbnailUrl || null) : null)
+                || ((!(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(b, mediaContext)) && (!verifiedVod || verifiedVod.playbackStatus === "restricted")) ? (activeReplay?.thumbnailUrl || null) : null)
             });
           }
         }
@@ -2309,7 +2358,8 @@
       const arcBuckets = new Map(), wuwaItems = [], mainItems = [], editLaneItems = [];
       for (const st of items) {
         const evMeta = st.eventId ? evPopRankMap.get(st.eventId) : null;
-        const foldMinorToMain = !state.event && st.eventId && evMeta?.isMinor && (eventItemCounts.get(st.eventId) || 0) <= 1;
+        const isPinnedArc = st.arcType === "server" || st.arcType === "tournament";
+        const foldMinorToMain = !state.event && st.eventId && !isPinnedArc && evMeta?.isMinor && (eventItemCounts.get(st.eventId) || 0) <= 1;
         if (st.isEditCard) editLaneItems.push(st);
         else if (st.isWutheringStory && (!state.event || st.eventId !== state.event)) wuwaItems.push(st);
         else if (st.eventId && !foldMinorToMain) {
@@ -2558,18 +2608,26 @@
               const t0 = Math.min(...seg.items.map(s => s.time));
               const t1 = Math.max(...seg.items.map(s => s.time));
               const sx0 = xOfTime(t0), sx1 = Math.max(sx0 + 18, xOfTime(t1));
+              const canvasRight = ovPadLeft + spanW;
+              const barW = Math.max(18, Math.round(sx1 - sx0));
+              const barLeft = Math.min(Math.round(sx0), Math.max(ovPadLeft, Math.round(canvasRight - barW)));
               const bar = el("span", "mt-ov-arc-bar");
-              bar.style.left = Math.round(sx0) + "px";
-              bar.style.width = Math.round(sx1 - sx0) + "px";
+              bar.style.left = barLeft + "px";
+              bar.style.width = barW + "px";
               bar.style.top = (row0Y - 2) + "px";
               bar.style.setProperty("--lane-color", seg.color);
               lane.append(bar);
-              if (spec.segs.length > 1 || sx1 - sx0 >= 44) {
-                const segPill = button("mt-ov-arc-label", seg.title, () => {
+              if (spec.segs.length > 1 || sx1 - sx0 >= 44 || seg.arcType === "server") {
+                const pillText = seg.arcType === "server" && !/서버/.test(seg.title) ? `${seg.title} · 서버` : seg.title;
+                const segPill = button("mt-ov-arc-label", pillText, () => {
                   state.event = state.event === seg.eventId ? "" : seg.eventId;
                   render({ refit: true });
                 });
-                segPill.style.left = Math.round(sx0) + "px";
+                if (sx0 > canvasRight - 130) {
+                  segPill.style.right = Math.max(6, Math.round(vw - canvasRight)) + "px";
+                } else {
+                  segPill.style.left = Math.round(clamp(sx0, ovPadLeft + 4, Math.max(ovPadLeft + 4, canvasRight - 130))) + "px";
+                }
                 segPill.style.top = "3px";
                 segPill.style.setProperty("--lane-color", seg.color);
                 lane.append(segPill);
@@ -2724,13 +2782,23 @@
             }
             mediaContext.failedImageUrls.add(activeYtUrl);
             img.remove();
-            const imgFr = st.thumbObj ? imageFrame(st.thumbObj, "", st.fallbackThumb, { defer: false, sizes: `${st.cardW || 154}px` }) : null;
+            const imgFr = st.thumbObj ? imageFrame(st.thumbObj, "", st.fallbackThumb, {
+              defer: false,
+              sizes: `${st.cardW || 154}px`,
+              fallbackUrl: st.fallbackYtUrl || null,
+              onExhausted: () => { if (!frame.querySelector(".mt-card-fallback")) frame.prepend(el("span", "mt-card-fallback", st.title)); }
+            }) : null;
             if (imgFr) frame.prepend(imgFr);
             else frame.prepend(el("span", "mt-card-fallback", st.title));
           });
           frame.append(img);
         } else if (st.thumbObj) {
-          const imgFr = imageFrame(st.thumbObj, "", st.fallbackThumb, { defer: true, sizes: `${st.cardW || 154}px` });
+          const imgFr = imageFrame(st.thumbObj, "", st.fallbackThumb, {
+            defer: true,
+            sizes: `${st.cardW || 154}px`,
+            fallbackUrl: st.fallbackYtUrl || null,
+            onExhausted: () => { if (!frame.querySelector(".mt-card-fallback")) frame.prepend(el("span", "mt-card-fallback", st.title)); }
+          });
           if (imgFr) {
             const innerImg = imgFr.querySelector("img");
             if (innerImg?.dataset?.deferSrc) {
@@ -3540,7 +3608,9 @@
       state = {
         ...V.stateFromQuery(dataForQuery, location.search),
         replayWeight: V.DEFAULT_REPLAY_KEY_WEIGHT,
-        youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT
+        customReplayWeight: false,
+        youtubeWeight: V.DEFAULT_EDIT_KEY_WEIGHT,
+        customYoutubeWeight: false
       };
       if (!popParams.has("months") && !popParams.has("viewStart") && !popParams.has("from") && !popParams.has("month")) {
         state = V.presetViewport(dataForQuery, state, 12);

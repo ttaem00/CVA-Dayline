@@ -1,6 +1,11 @@
 # CVA-Dayline 변경 이력 (Changelog)
 
-이 저장소의 공식 배포 버전은 **v1.1.4** 입니다.
+이 저장소의 공식 배포 버전은 **v1.1.5** 입니다.
+
+## v1.1.5
+
+- **비마인크래프트 · 비서버 활동 범용 덮어쓰기 & 토크(`talk`) 구간 이미지 분리**: `content.js`가 임의 샌드박스 게임 서버·`오픈`/`시즌`/`대회`(`자낳대`·`봉봉팜 오픈`·`쫑쬐컵` 등) 접두어 활동과 3단계 우선순위를 범용 지원하고 `talk` 구간으로 서버 포스터가 번지지 않도록 차단했으며, `records.js` 멀티세그먼트 병합 및 `#content-legend` 개별 게임 분리를 적용했습니다.
+- **타임라인 Day-1 서버 레인 고정 & 독립 서버/정적 내보내기 동기화**: `timeline.js`/`view-model.js`가 1회차 `server` 활동도 전용 레인으로 분리·고정해 우측 배지 클리핑을 방지하고, `server.mjs`·`export-static.mjs`·`sync.mjs`가 `activityTitle`/`activityType` 조인, `viewerTemplateDir/content.js` 동적 임포트, `<workspace>/content_cards.json` 자동 탐지를 지원합니다(`CVA-Loki 3.0.9.4`와 양방향 연동).
 
 ## v1.1.4
 

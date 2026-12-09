@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { extractAndSaveActivities } from './activity-extractor.mjs';
 import { recoverDeletedChzzkBroadcastsFromOfficialReplays, syncChzzkChannel } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
@@ -847,7 +848,15 @@ export async function runSyncOnce(workspaceDir, options = {}) {
     }
 
     const lokiDir = options.lokiReportsDir || collectorCfg.lokiReportsDir || envVars.CVA_LOKI_REPORTS_DIR || '';
-    const lokiResult = await importLokiReports(store, lokiDir, { nowMs });
+    const lokiResult = await importLokiReports(store, lokiDir, {
+      nowMs,
+      channelId: streamer.channelId || '',
+      contentCardsPath:
+        options.contentCardsPath
+        || collectorCfg.contentCardsPath
+        || envVars.CVA_CONTENT_CARDS_PATH
+        || join(paths.root, 'content_cards.json'),
+    });
 
     const liveStatsSync = options.skipLiveStatsSync
       ? { ok: false, skipped: true, status: 'skipped_by_option', importedRows: 0, matchedBroadcasts: 0, providerResults: [], fallbackReason: 'skipLiveStatsSync' }

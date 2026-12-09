@@ -63,6 +63,12 @@ async function collectJsonFilesRecursive(rootDir) {
   return found.sort();
 }
 
+function cleanCardText(value = '', maxLen = 450) {
+  const clean = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
 function normCardText(value) {
   return String(value || '')
     .normalize('NFKC')
@@ -132,6 +138,7 @@ function extractCardsFromDoc(rawDoc, collector, receiptHint = null) {
     const activeFrom = String(entry.active_from || entry.activeFrom || '').trim();
     const activeUntil = String(entry.active_until || entry.activeUntil || '').trim();
     const participants = Array.isArray(entry.participants) ? entry.participants : [];
+    const description = cleanCardText(entry.description || entry.summary || '', 450);
     const key = activityId || normCardText(displayName || cname);
     if (!key) return;
     const existing = collector.get(key);
@@ -151,11 +158,13 @@ function extractCardsFromDoc(rawDoc, collector, receiptHint = null) {
         aliases: existing ? [...new Set([...existing.aliases, ...aliases])] : aliases,
         activeFrom: activeFrom || existing?.activeFrom || '',
         activeUntil: activeUntil || existing?.activeUntil || '',
+        description: description || existing?.description || '',
         participants: participants.length ? participants : (existing?.participants || []),
         receipts: receiptSet,
       });
-    } else if (aliases.length) {
-      existing.aliases = [...new Set([...existing.aliases, ...aliases])];
+    } else {
+      if (aliases.length) existing.aliases = [...new Set([...existing.aliases, ...aliases])];
+      if (!existing.description && description) existing.description = description;
     }
   };
 
@@ -351,9 +360,10 @@ async function syncContentCardsIntoDayline(store, discoveredCards, { nowIso, cha
     const kindKo = kind === 'server' ? '스트리머 서버' : (kind === 'tournament' ? '대회' : '합방');
     const title = isProtectedCurated && existing?.title ? existing.title : card.displayName;
     const activityType = isProtectedCurated && existing?.activity_type ? existing.activity_type : kind;
+    const cardSummary = cleanCardText(card.description || '', 450);
     const summary = isProtectedCurated && existing?.summary
       ? existing.summary
-      : `${matchedDates[0]} ~ ${matchedDates.at(-1)} (${matchedDates.length}회 · 카드 확인 ${kindKo})`;
+      : (cardSummary || `${matchedDates[0]} ~ ${matchedDates.at(-1)} (${matchedDates.length}회 · 카드 확인 ${kindKo})`);
 
     await store.DB.prepare(`
       INSERT INTO dayline_activities
