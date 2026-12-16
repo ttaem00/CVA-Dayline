@@ -82,6 +82,10 @@ export function normalizeSchedule(input) {
       result.decorations[month] = {title:string(d.title || '',80,'DECORATION_TITLE'),theme,imageId};
     }
   }
+  if (input.inferredRestMode !== undefined) {
+    if (input.inferredRestMode !== 'rest' && input.inferredRestMode !== 'likely_rest') throw new Error('INVALID_INFERRED_REST_MODE');
+    result.inferredRestMode = input.inferredRestMode;
+  }
   return result;
 }
 

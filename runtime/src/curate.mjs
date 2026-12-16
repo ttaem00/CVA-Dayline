@@ -1,14 +1,48 @@
+import { gameEvidence, isReviewableKey, isVerifiedGame, reviewedCover, reviewedGames, supportedType } from './game-evidence.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { exportDaylineContentCards, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock } from './activity-extractor.mjs';
+import {
+  LOCKED_ACTIVITY_MEMBER, allowsCampaignPart, broadcastChanges, campaignGames, exportDaylineContentCards, isStoryActivity, readActivityBuckets,
+  resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock,
+} from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow, parseVttCues } from './vodmatch-vtt.mjs';
 
 const VALID_INPUT_TYPES = new Set(['tournament', 'server', 'collab', 'story', 'event', 'watchparty']);
 const VALID_ROLES = new Set(['actual_participation', 'practice', 'spectating', 'prep', 'recap', 'mention']);
+
+function storedChapters(row) {
+  try {
+    const chapters = JSON.parse(row?.game_chapters_json || '[]');
+    return Array.isArray(chapters) ? chapters : [];
+  } catch { return []; }
+}
+
+function activityInfo(row) {
+  let tags = [];
+  try {
+    const parsed = JSON.parse(row.source_ids_json);
+    if (Array.isArray(parsed)) tags = parsed;
+  } catch { /* Unrecognized ownership stays read-only. */ }
+  const managerLocked = tags.includes('manager') || tags.includes('manager_locked') || Boolean(row.has_locked_member);
+  const source = managerLocked ? 'manager'
+    : ['loki_content_card', 'agent_curated', 'auto_extracted'].find((s) => tags.includes(s)) || 'unknown';
+  let type = row.activity_type;
+  if (type === 'event') {
+    if (tags.includes('watchparty')) type = 'watchparty';
+    else if (isStoryActivity(row.activity_id, tags)) type = 'story';
+  }
+  return { source, managerLocked, canReclassify: source === 'auto_extracted', type };
+}
+
+function validDay(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(value);
+}
 
 async function readCachedVttExcerptLocal(vttCacheDir, videoId, maxChars = 480, { multiScene = false, sceneWindows = 16 } = {}) {
   if (!vttCacheDir || !/^[A-Za-z0-9_-]{11}$/.test(String(videoId || '')) || !existsSync(vttCacheDir)) {
@@ -74,15 +108,53 @@ function sanitizeActivityId(rawId, title, type) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
   if (/^[a-z0-9][a-z0-9_-]{1,63}$/.test(clean)) return clean;
-  const prefix = type === 'tournament' ? 'trn' : (type === 'server' ? 'srv' : (type === 'collab' ? 'col' : (type === 'watchparty' ? 'wp' : 'story')));
+  const prefix = type === 'tournament' ? 'trn' : (type === 'server' ? 'srv' : (type === 'collab' ? 'col' : (type === 'watchparty' ? 'wp' : type)));
   const hash = createHash('sha1').update(`${type}:${title}`, 'utf8').digest('hex').slice(0, 8);
   return `${prefix}-${hash}`;
+}
+
+const EDIT_PAGE_SIZE = 400;
+
+// A continuation is scoped to the previous export. No database flags are changed
+// for an undecided item, so a fresh pass can reconsider it with new evidence.
+async function readBatch({ after, from, to, streamer, excludedBroadcastSet, excludedEditSet }) {
+  if (after) {
+    if (typeof after !== 'string') throw new Error('CURATION_BATCH_FILE_REQUIRED');
+    const prior = JSON.parse((await readFile(after, 'utf8')).replace(/^\uFEFF/, ''));
+    if (prior?.schema !== 'cva-dayline.curation-corpus.v2' || prior.incrementalOnly !== true ||
+        prior.packOverviewOnly || !Array.isArray(prior.broadcasts) || !Array.isArray(prior.youtubeEdits) ||
+        !prior.streamer || ['channelId', 'youtubeChannelId', 'youtubeVodChannelId'].some(k =>
+          prior.streamer[k] !== (streamer?.[k] || '')) ||
+        (!streamer?.channelId && prior.streamer.name !== streamer?.name)) {
+      throw new Error('CURATION_BATCH_SOURCE_MISMATCH');
+    }
+    const range = prior.reviewRange;
+    if ((from || to) && (range?.from !== from || range?.to !== to)) throw new Error('CURATION_BATCH_RANGE_MISMATCH');
+    from = range?.from;
+    to = range?.to;
+    const include = (set, ids) => {
+      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id)) throw new Error('CURATION_BATCH_INVALID_IDS');
+      for (const id of ids) set.add(id);
+    };
+    include(excludedBroadcastSet, prior.previous?.broadcastKeys ?? []);
+    include(excludedEditSet, prior.previous?.videoIds ?? []);
+    include(excludedBroadcastSet, prior.broadcasts.map(row => row?.broadcastKey));
+    include(excludedEditSet, prior.youtubeEdits.map(row => row?.videoId));
+  }
+  if (!from && !to) return null;
+  const valid = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)) &&
+    new Date(d).toISOString().startsWith(d);
+  if (!valid(from) || !valid(to) || from > to) throw new Error('CURATION_BATCH_INVALID_RANGE');
+  return { from, to };
 }
 
 export async function exportCurationCorpus(workspaceDir, {
   outPath = '',
   incrementalOnly = false,
   packOverviewOnly = false,
+  after = '',
+  from = '',
+  to = '',
   excludeBroadcastKeys = [],
   excludeEditIds = [],
   maxBroadcasts = 25,
@@ -92,32 +164,35 @@ export async function exportCurationCorpus(workspaceDir, {
 } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
   const vttCacheDir = join(paths.stateDir, 'vtt-cache');
-  const excludedBroadcastSet = new Set(Array.isArray(excludeBroadcastKeys) ? excludeBroadcastKeys : [...(excludeBroadcastKeys || [])]);
-  const excludedEditSet = new Set(Array.isArray(excludeEditIds) ? excludeEditIds : [...(excludeEditIds || [])]);
+  const excludedBroadcastSet = new Set(excludeBroadcastKeys || []);
+  const excludedEditSet = new Set(excludeEditIds || []);
   const wsCfg = existsSync(paths.configPath)
     ? JSON.parse(await readFile(paths.configPath, 'utf8'))
     : {};
+  const incremental = incrementalOnly && !packOverviewOnly;
+  if ((after || from || to) && !incremental) throw new Error('CURATION_BATCH_REQUIRES_INCREMENTAL');
+  if (incremental && [maxEdits, maxBroadcasts].some(n => !Number.isSafeInteger(n) || n < 0)) {
+    throw new Error('CURATION_BATCH_INVALID_LIMIT');
+  }
+  const range = await readBatch({ after, from, to, streamer: wsCfg.streamer, excludedBroadcastSet, excludedEditSet });
+  const inRange = date => !range || (date >= range.from && date <= range.to);
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
-    const [{ results: recordRows }, { results: editRows }, { results: relRows }, { results: actRows }, { results: memRows }, { results: curRows }, { results: summaryRows }] = await Promise.all([
+    const [{ results: recordRows }, { results: relRows }, { results: actRows }, { results: memRows }, { results: curRows }, { results: summaryRows }] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
          FROM broadcast_records WHERE local_date IS NOT NULL ORDER BY local_date ASC, start_at ASC`
       ).all(),
       store.DB.prepare(
-        `SELECT video_id, title, published_on, video_kind, match_status, metadata_json
-         FROM dayline_archive_videos
-         WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_full_replay')
-           AND COALESCE(playback_status, '') <> 'withdrawn'
-           AND COALESCE(match_status, '') <> 'held'
-           AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
-         ORDER BY published_on DESC LIMIT 400`
+        `SELECT r.video_id, r.local_date, r.relation, r.evidence,
+                v.title AS video_title, v.published_on AS video_published_on,
+                v.video_kind AS video_kind, v.match_status AS video_match_status,
+                v.playback_status AS video_playback_status, v.metadata_json AS video_metadata_json
+         FROM dayline_archive_relations r JOIN dayline_archive_videos v USING (platform, video_id)
+         WHERE r.platform = 'youtube' AND r.relation IN ('broadcast_edit', 'broadcast_replay')`
       ).all(),
       store.DB.prepare(
-        `SELECT video_id, local_date, relation FROM dayline_archive_relations WHERE platform = 'youtube'`
-      ).all().catch(() => ({ results: [] })),
-      store.DB.prepare(
-        `SELECT activity_id, title, activity_type, aliases_json, summary, source_ids_json
+        `SELECT activity_id, title, activity_type, aliases_json, summary, source_ids_json, ${LOCKED_ACTIVITY_MEMBER}
          FROM dayline_activities WHERE withdrawn = 0 ORDER BY activity_id ASC`
       ).all(),
       store.DB.prepare(
@@ -125,7 +200,7 @@ export async function exportCurationCorpus(workspaceDir, {
          FROM dayline_activity_memberships ORDER BY local_date ASC`
       ).all(),
       store.DB.prepare(
-        `SELECT broadcast_key, curation_source, display_title, role_label, what_happened, why_watch, manager_locked, withdrawn
+        `SELECT broadcast_key, curation_source, display_title, role_label, what_happened, why_watch, game_chapters_json, llm_proposal_json, manager_locked, withdrawn
          FROM dayline_curations`
       ).all(),
       store.DB.prepare(
@@ -149,30 +224,115 @@ export async function exportCurationCorpus(workspaceDir, {
       });
     }
 
+    // Project both verified and Wave 1 inferred/reconstructed replays onto their broadcasts,
+    // keeping explicit relationStatus & replay clockKnown provenance intact.
+    const verifiedReplayByKey = new Map();
+    const hostReplayByKey = new Map();
+    const linkedReplayByKey = new Map();
+    const extractUniqueClue = (desc) => {
+      const lines = String(desc || '').normalize('NFKC').split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length >= 6 && !/^https?:\/\//i.test(l) && !/^(?:#|▶|◆|▼|■|※|구독|좋아요|팬카페|트위터|인스타|유튜브|치지직|문의|메일)/i.test(l));
+      return lines[0] ? lines[0].slice(0, 120) : '';
+    };
+    const recordByKeyDraft = new Map();
+    for (const r of recordRows || []) {
+      const k = resolveRecordBroadcastKey(r);
+      if (!recordByKeyDraft.has(k)) recordByKeyDraft.set(k, r);
+    }
+    const singleBroadcastKeyByDate = new Map();
+    for (const r of recordRows || []) {
+      if (!r?.local_date) continue;
+      let d = {};
+      try { d = JSON.parse(r.details_json || '{}'); } catch { d = {}; }
+      if (d?.withdrawn) continue;
+      const k = resolveRecordBroadcastKey(r);
+      if (!singleBroadcastKeyByDate.has(r.local_date)) singleBroadcastKeyByDate.set(r.local_date, k);
+      else singleBroadcastKeyByDate.set(r.local_date, null);
+    }
+    for (const row of relRows) {
+      if (row.relation !== 'broadcast_replay' || row.video_kind !== 'youtube_full_replay') continue;
+      if (!row.video_title || ['held', 'withdrawn', 'restricted', 'unavailable', 'private', 'deleted'].includes(String(row.video_playback_status || ''))) continue;
+      if (!['verified', 'verified_broadcast', 'multi_broadcast', 'inferred'].includes(String(row.video_match_status || ''))) continue;
+      let vMeta = {};
+      try { vMeta = JSON.parse(row.video_metadata_json || '{}'); } catch { vMeta = {}; }
+      if (vMeta.withdrawn || vMeta.isPrivate || vMeta.isUnlisted) continue;
+
+      const targetTokens = [...String(row.evidence || '').matchAll(/(?:^|\s)target:(\S+)/g)].map((m) => m[1]).filter(Boolean);
+      const keys = [];
+      for (const tk of targetTokens) {
+        if (recordByKeyDraft.has(tk)) keys.push(tk);
+      }
+      if (!keys.length) {
+        const reconKey = `record:youtube_replay:${row.video_id}`;
+        if (recordByKeyDraft.has(reconKey)) keys.push(reconKey);
+        else if (['verified', 'verified_broadcast'].includes(String(row.video_match_status || ''))) {
+          const singleKey = singleBroadcastKeyByDate.get(row.local_date);
+          if (singleKey) keys.push(singleKey);
+        }
+      }
+      if (!keys.length) continue;
+
+      const replayClockKnown = Boolean(vMeta.actualStartTime && Number.isFinite(Date.parse(vMeta.actualStartTime)));
+      const uniqueClue = extractUniqueClue(vMeta.description);
+      for (const key of new Set(keys)) {
+        const isReconstructed = key.startsWith('record:youtube_replay:') || /llm_reconstructed/i.test(String(row.evidence || ''));
+        const isVerified = !isReconstructed && ['verified', 'verified_broadcast', 'multi_broadcast'].includes(String(row.video_match_status || ''));
+        const relationStatus = isReconstructed ? 'reconstructed' : (isVerified ? 'verified' : 'inferred');
+        const entry = {
+          videoId: row.video_id,
+          title: String(row.video_title).slice(0, 180),
+          publishedOn: row.video_published_on || vMeta.publishedOn || '',
+          broadcastDate: row.local_date || '',
+          clockKnown: replayClockKnown,
+          relationStatus,
+          ...(uniqueClue ? { uniqueClue } : {}),
+        };
+        if (!linkedReplayByKey.has(key)) linkedReplayByKey.set(key, new Map());
+        linkedReplayByKey.get(key).set(row.video_id, entry);
+        if (isVerified) {
+          if (!verifiedReplayByKey.has(key)) verifiedReplayByKey.set(key, new Map());
+          verifiedReplayByKey.get(key).set(row.video_id, entry);
+        } else {
+          if (!hostReplayByKey.has(key)) hostReplayByKey.set(key, new Map());
+          hostReplayByKey.get(key).set(row.video_id, entry);
+        }
+      }
+    }
     const allBroadcasts = (recordRows || []).map((r) => {
       let details = {};
       try { details = JSON.parse(r.details_json || '{}'); } catch { details = {}; }
       const sMs = Date.parse(r.start_at);
       const eMs = Date.parse(r.end_at);
-      const durationHours = (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs)
+      const clockKnown = Boolean(
+        r.start_at && r.end_at && Number.isFinite(sMs) && Number.isFinite(eMs)
+        && details?.clockKnown !== false && details?.startApproximate !== true && details?.startAtApproximate !== true,
+      );
+      const durationKnown = details?.durationKnown !== false && (clockKnown || Number(details?.knownDurationSeconds) > 0 || eMs > sMs);
+      const durationHours = durationKnown && Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs
         ? Math.round(((eMs - sMs) / 3_600_000) * 10) / 10
-        : null;
-      const changes = Array.isArray(details.changes)
-        ? details.changes.slice(0, 8).map((c) => ({
-            category: c?.category || '',
-            title: String(c?.title || '').slice(0, 90),
-            startOffsetSec: c?.startOffsetSec ?? null,
-            durationSec: c?.durationSec ?? null,
-          }))
-        : [];
+        : (durationKnown && Number(details?.knownDurationSeconds) > 0 ? Math.round((Number(details.knownDurationSeconds) / 3600) * 10) / 10 : null);
+      const changes = broadcastChanges(r, details);
       const bKey = resolveRecordBroadcastKey(r);
       const cur = curationByKey.get(bKey) || null;
+      const gameChapters = storedChapters(cur);
       const vodId = String(bKey).startsWith('chzzk:') ? String(bKey).slice(6) : '';
       const lokiSummary = vodId ? (summaryByVodNo.get(vodId) || null) : null;
+      const recordStatus = (r.source === 'youtube_replay' || details?.reconstructedFrom === 'youtube_replay')
+        ? 'reconstructed'
+        : (details?.verificationStatus === 'inferred' ? 'inferred' : 'verified');
+      const verifiedReplays = verifiedReplayByKey.has(bKey) ? [...verifiedReplayByKey.get(bKey).values()] : [];
+      const hostReplays = hostReplayByKey.has(bKey) ? [...hostReplayByKey.get(bKey).values()] : [];
+      const linkedReplays = linkedReplayByKey.has(bKey) ? [...linkedReplayByKey.get(bKey).values()] : [];
       return {
         broadcastKey: bKey,
         date: r.local_date,
         durationHours,
+        startAt: clockKnown ? r.start_at : null,
+        endAt: clockKnown ? r.end_at : null,
+        clockKnown,
+        ...(durationKnown === false ? { durationKnown: false } : {}),
+        recordStatus,
         category: r.category || '',
         title: r.title || '',
         curationSource: cur?.curation_source || '',
@@ -187,11 +347,29 @@ export async function exportCurationCorpus(workspaceDir, {
         ),
         peakViewers: details?.metrics?.peakViewers?.value ?? null,
         vodViews: details?.metrics?.vodViews?.value ?? null,
-        ...(changes.length ? { changes } : {}),
+        ...(changes.length ? { changes: changes.slice(0, 32) } : {}),
+        ...(changes.length > 32 ? { omittedChanges: changes.length - 32 } : {}),
+        ...(gameChapters.length ? { gameChapters } : {}),
+        ...(verifiedReplays.length ? { verifiedReplays } : {}),
+        ...(hostReplays.length ? { hostReplays } : {}),
+        ...(linkedReplays.length ? { linkedReplays } : {}),
         ...(lokiSummary ? { lokiSummary } : {}),
       };
     });
 
+    const evidence = await gameEvidence(store, paths, wsCfg.streamer, allBroadcasts);
+    for (const broadcast of allBroadcasts) {
+      const sources = evidence.byKey.get(broadcast.broadcastKey);
+      if (!sources) continue;
+      broadcast.gameEvidence = [...sources.values()];
+      const prior = curationByKey.get(broadcast.broadcastKey)?.llm_proposal_json;
+      const proposal = JSON.parse(prior || '{}');
+      const reviewed = reviewedGames([...(proposal?.reviewedGames || []), ...(proposal?.gameHints || [])], sources, wsCfg.streamer?.name);
+      if (reviewed.length) broadcast.reviewedGames = reviewed;
+      if (!broadcast.category && !reviewed.length && broadcast.gameEvidence.some(isVerifiedGame)) {
+        broadcast.hasRichCuration = false;
+      }
+    }
     const sameDayCounts = new Map();
     for (const b of allBroadcasts) {
       if (!b.date || b.withdrawn) continue;
@@ -206,14 +384,27 @@ export async function exportCurationCorpus(workspaceDir, {
           .slice(0, Math.max(maxBroadcasts, 40))
           .map((b) => ({
             broadcastKey: b.broadcastKey,
+            startAt: b.startAt, endAt: b.endAt, managerLocked: b.managerLocked,
+            clockKnown: b.clockKnown === true,
+            ...(b.durationKnown === false ? { durationKnown: false } : {}),
+            ...(b.durationHours != null ? { durationHours: b.durationHours } : {}),
+            recordStatus: b.recordStatus || 'verified',
             date: b.date,
             category: b.category,
             title: b.title,
+            ...(b.displayTitle ? { displayTitle: b.displayTitle } : {}),
+            ...(b.changes?.length ? { changes: b.changes, omittedChanges: b.omittedChanges } : {}),
+            ...(b.gameChapters?.length ? { gameChapters: b.gameChapters } : {}),
+            ...(b.gameEvidence ? { gameEvidence: b.gameEvidence, reviewedGames: b.reviewedGames } : {}),
+            ...(b.verifiedReplays?.length ? { verifiedReplays: b.verifiedReplays } : {}),
+            ...(b.hostReplays?.length ? { hostReplays: b.hostReplays } : {}),
+            ...(b.linkedReplays?.length ? { linkedReplays: b.linkedReplays } : {}),
             ...(b.lokiSummary ? { lokiHeadline: b.lokiSummary.headline || b.lokiSummary.title || '' } : {}),
           }))
       : (incrementalOnly
           ? allBroadcasts
-              .filter((b) => !b.withdrawn && !b.managerLocked && !b.hasRichCuration && !excludedBroadcastSet.has(b.broadcastKey))
+              .filter((b) => !b.withdrawn && !b.managerLocked && !b.hasRichCuration && !excludedBroadcastSet.has(b.broadcastKey)
+                && inRange(b.date))
               .slice()
               .sort((a, b) => String(b.date).localeCompare(String(a.date)))
               .slice(0, maxBroadcasts)
@@ -230,7 +421,7 @@ export async function exportCurationCorpus(workspaceDir, {
       }
     }
 
-    const allYoutubeEdits = (editRows || []).map((v) => {
+    const toEdit = (v) => {
       let meta = {};
       try { meta = JSON.parse(v.metadata_json || '{}'); } catch { meta = {}; }
       const bDates = relDatesByVideo.get(v.video_id) || (Array.isArray(meta.broadcastDates) ? meta.broadcastDates : []);
@@ -263,8 +454,8 @@ export async function exportCurationCorpus(workspaceDir, {
         curationSource: meta.curationSource || '',
         managerLocked: meta.managerLocked === true,
       };
-    });
-    const uncuratedEditOnly = allYoutubeEdits.filter((v) => (
+    };
+    const needsReview = (v) => (
       v.videoKind === 'youtube_edit'
       && !v.managerLocked
       && !excludedEditSet.has(v.videoId)
@@ -272,12 +463,34 @@ export async function exportCurationCorpus(workspaceDir, {
         ((!String(v.topicHint || '').trim() || !v.explicitCategories.length) && v.curationSource !== 'llm' && !v.agentStandaloneLocked)
         || v.needsBroadcastMatch
       )
-    ));
-    const selectedRawEdits = packOverviewOnly
-      ? []
-      : (incrementalOnly
-          ? uncuratedEditOnly.slice(0, maxEdits)
-          : allYoutubeEdits.filter((v) => !excludedEditSet.has(v.videoId)));
+    );
+
+    // Limit each read and the output, not the search for pending edits. A recent
+    // page can consist entirely of replays, reviewed rows or manager locks.
+    const allYoutubeEdits = [];
+    const limit = incremental ? Math.min(EDIT_PAGE_SIZE, maxEdits) : EDIT_PAGE_SIZE;
+    const query = store.DB.prepare(
+      `SELECT video_id, title, published_on, video_kind, match_status, metadata_json
+       FROM dayline_archive_videos
+       WHERE platform = 'youtube' AND ${incremental ? "video_kind = 'youtube_edit'" : "video_kind IN ('youtube_edit', 'youtube_full_replay')"}
+         AND COALESCE(playback_status, '') <> 'withdrawn'
+         AND COALESCE(match_status, '') <> 'held'
+         AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
+         ${range ? 'AND published_on BETWEEN ? AND ?' : ''}
+       ORDER BY published_on DESC, video_id LIMIT ? OFFSET ?`
+    );
+    const dates = range ? [range.from, range.to] : [];
+    for (let offset = 0; allYoutubeEdits.length < limit; offset += EDIT_PAGE_SIZE) {
+      const { results } = await query.bind(...dates, EDIT_PAGE_SIZE, offset).all();
+      for (const row of results) {
+        if (excludedEditSet.has(row.video_id)) continue;
+        const edit = toEdit(row);
+        if (!incremental || needsReview(edit)) allYoutubeEdits.push(edit);
+        if (allYoutubeEdits.length === limit) break;
+      }
+      if (!incremental || results.length < EDIT_PAGE_SIZE) break;
+    }
+    const selectedRawEdits = packOverviewOnly ? [] : allYoutubeEdits;
     const youtubeEdits = await Promise.all(selectedRawEdits.map(async (ed) => {
       if (!ed.needsBroadcastMatch) return ed;
       const pubOn = String(ed.publishedOn || '').trim();
@@ -286,7 +499,7 @@ export async function exportCurationCorpus(workspaceDir, {
       const pubMs = pubOn ? Date.parse(`${pubOn}T23:59:59+09:00`) : NaN;
       const candidateBroadcasts = allBroadcasts
         .filter((b) => {
-          if (b.withdrawn || isScheduleOrFragmentBroadcast(b)) return false;
+          if (!inRange(b.date) || b.withdrawn || isScheduleOrFragmentBroadcast(b)) return false;
           if (pubOn && b.date > pubOn) return false;
           if (useCompWin) {
             return b.date >= compWin.startDate && b.date <= compWin.endDate;
@@ -324,8 +537,10 @@ export async function exportCurationCorpus(workspaceDir, {
       };
     }));
 
+    const visibleByKey = new Map(allBroadcasts.filter(b => !b.withdrawn).map(b => [b.broadcastKey,b]));
     const membersByAct = new Map();
     for (const m of memRows || []) {
+      if (!visibleByKey.has(m.broadcast_key)) continue;
       if (!membersByAct.has(m.activity_id)) membersByAct.set(m.activity_id, []);
       membersByAct.get(m.activity_id).push({
         broadcastKey: m.broadcast_key,
@@ -335,19 +550,30 @@ export async function exportCurationCorpus(workspaceDir, {
     }
 
     const currentActivities = (actRows || []).map((a) => {
-      let srcIds = [];
-      try { srcIds = JSON.parse(a.source_ids_json || '[]'); } catch { srcIds = []; }
+      let aliases = [];
+      try { aliases = JSON.parse(a.aliases_json || '[]'); } catch { /* Older packs may not have aliases. */ }
+      const members = membersByAct.get(a.activity_id) || [];
+      // A recent export may have no titles at all for an older season.
+      const unique = [...new Map(members.map((m) => [m.broadcastKey, m])).values()];
+      const sample = packOverviewOnly || unique.length <= 3
+        ? unique : [unique[0], unique[Math.floor(unique.length / 2)], unique.at(-1)];
+      const examples = sample.map(({ broadcastKey, date }) => {
+        const { title, category } = visibleByKey.get(broadcastKey);
+        return { broadcastKey, date, title, category };
+      });
       return {
         id: a.activity_id,
         title: a.title,
-        type: a.activity_type === 'event' ? (srcIds.includes('watchparty') ? 'watchparty' : 'story') : a.activity_type,
+        aliases: Array.isArray(aliases) ? aliases.filter(v => typeof v === 'string' && v !== a.title) : [],
+        examples,
+        ...activityInfo(a),
         summary: a.summary || '',
-        members: membersByAct.get(a.activity_id) || [],
+        members,
       };
     });
 
     const signalBroadcasts = packOverviewOnly ? allBroadcasts.filter((b) => !b.withdrawn) : broadcasts;
-    const signalEdits = packOverviewOnly ? allYoutubeEdits.filter((v) => !excludedEditSet.has(v.videoId)) : youtubeEdits;
+    const signalEdits = packOverviewOnly ? allYoutubeEdits : youtubeEdits;
     const bracketClusters = new Map();
     const worldcupMentions = [];
     const cupMentions = [];
@@ -380,7 +606,31 @@ export async function exportCurationCorpus(workspaceDir, {
         collabMentions.push({ broadcastKey: b.broadcastKey, date: b.date, title: b.title });
       }
     }
+    // Keep older, ungrouped episodes discoverable across batch boundaries.
+    // Use title evidence only here. Full transcripts remain in the current batch.
+    const known = new Set(broadcasts.map(b => b.broadcastKey));
+    for (const a of currentActivities) for (const m of a.examples) known.add(m.broadcastKey);
+    const categories = new Set(broadcasts.map(b => b.category).filter(Boolean));
+    const relatedBroadcasts = [];
+    if (packOverviewOnly || incrementalOnly) {
+      for (let i = allBroadcasts.length - 1; i >= 0; i--) {
+        const b = allBroadcasts[i];
+        if (!inRange(b.date) || b.withdrawn || b.managerLocked || known.has(b.broadcastKey)) continue;
+        if (!packOverviewOnly && !categories.has(b.category)) continue;
+        relatedBroadcasts.push({
+          broadcastKey: b.broadcastKey, date: b.date, category: b.category, title: b.title,
+          ...(b.changes?.length ? { changes: b.changes, omittedChanges: b.omittedChanges } : {}),
+          ...(b.gameChapters?.length ? { gameChapters: b.gameChapters } : {}),
+          ...(b.gameEvidence ? { gameEvidence: b.gameEvidence, reviewedGames: b.reviewedGames } : {}),
+          ...(b.verifiedReplays ? { verifiedReplays: b.verifiedReplays } : {}),
+        });
+        if (!packOverviewOnly && relatedBroadcasts.length === 20) break;
+      }
+    }
     const candidateSignals = {
+      ...(packOverviewOnly && evidence.series.length ? { channelEpisodes: evidence.series } : {}),
+      // Do not let a batch boundary hide a prior game segment or an excluded session.
+      relatedBroadcasts,
       bracketTags: [...bracketClusters.values()]
         .map((c) => ({ tag: c.tag, dates: [...c.dates].sort(), count: c.count }))
         .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
@@ -392,22 +642,21 @@ export async function exportCurationCorpus(workspaceDir, {
       collabMentions: collabMentions.slice(0, 80),
     };
 
-    const hasWork = packOverviewOnly
-      ? Boolean(broadcasts.length || allYoutubeEdits.length)
-      : (incrementalOnly
-          ? Boolean(broadcasts.length || uncuratedEditOnly.length)
-          : Boolean(broadcasts.length || allYoutubeEdits.length));
+    const hasWork = Boolean(broadcasts.length || allYoutubeEdits.length);
 
     const corpus = {
       schema: 'cva-dayline.curation-corpus.v2',
       exportedAt: new Date(nowMs).toISOString(),
       incrementalOnly: Boolean(incrementalOnly),
       packOverviewOnly: Boolean(packOverviewOnly),
+      ...(range ? { reviewRange: range } : {}),
+      ...(after ? { previous: { broadcastKeys: [...excludedBroadcastSet], videoIds: [...excludedEditSet] } } : {}),
       hasWork,
       streamer: {
         name: wsCfg?.streamer?.name || '',
         channelId: wsCfg?.streamer?.channelId || '',
         youtubeChannelId: wsCfg?.streamer?.youtubeChannelId || '',
+        youtubeVodChannelId: wsCfg?.streamer?.youtubeVodChannelId || '',
       },
       candidateSignals,
       llmOptimizationSignals: await (async () => {
@@ -541,16 +790,17 @@ export async function applyCuratedActivities(workspaceDir, {
   try {
     const [{ results: recordRows }, { results: existingActs }, { results: existingCurs }] = await Promise.all([
       store.DB.prepare(
-        `SELECT source, record_id, local_date, details_json FROM broadcast_records WHERE local_date IS NOT NULL`
+        `SELECT source, record_id, local_date, title, category, start_at, end_at, details_json FROM broadcast_records WHERE local_date IS NOT NULL`
       ).all(),
       store.DB.prepare(
-        `SELECT activity_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn FROM dayline_activities`
+        `SELECT activity_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn, ${LOCKED_ACTIVITY_MEMBER} FROM dayline_activities`
       ).all(),
       store.DB.prepare(
-        `SELECT broadcast_key, manager_locked, withdrawn FROM dayline_curations`
+        `SELECT broadcast_key, manager_locked, withdrawn, game_chapters_json FROM dayline_curations`
       ).all(),
     ]);
 
+    const chaptersByKey = new Map((existingCurs || []).map(c => [c.broadcast_key, storedChapters(c)]));
     const lockedOrWithdrawnBroadcasts = new Set();
     for (const c of existingCurs || []) {
       if (c?.broadcast_key && (c.manager_locked === 1 || c.withdrawn === 1)) {
@@ -568,7 +818,12 @@ export async function applyCuratedActivities(workspaceDir, {
         lockedOrWithdrawnBroadcasts.add(broadcastKey);
         lockedOrWithdrawnBroadcasts.add(`record:${r.source}:${r.record_id}`);
       }
-      const item = { broadcastKey, date: r.local_date };
+      const titleChanges = broadcastChanges(r, rDetails);
+      const item = {
+        broadcastKey, date: r.local_date, title: r.title, category: r.category, titleChanges,
+        durationSec: (Date.parse(r.end_at) - Date.parse(r.start_at)) / 1000,
+        changes: [...titleChanges, ...(chaptersByKey.get(broadcastKey) || [])],
+      };
       recordByKey.set(broadcastKey, item);
       if (!recordsByDate.has(r.local_date)) recordsByDate.set(r.local_date, []);
       recordsByDate.get(r.local_date).push(item);
@@ -578,19 +833,19 @@ export async function applyCuratedActivities(workspaceDir, {
     const existingActById = new Map();
     const existingAutoIds = [];
     for (const row of existingActs || []) {
-      let sources = [];
-      try { sources = JSON.parse(row.source_ids_json || '[]'); } catch { sources = []; }
       if (row.withdrawn === 1) withdrawnExisting.add(row.activity_id);
-      if (sources.includes('manager_locked') || sources.includes('manager')) {
-        // Manager-locked activities stay untouched by automated culling.
-      } else if (sources.includes('auto_extracted')) {
-        existingAutoIds.push(row.activity_id);
-      }
-      existingActById.set(row.activity_id, row);
+      const info = activityInfo(row);
+      if (info.canReclassify) existingAutoIds.push(row.activity_id);
+      existingActById.set(row.activity_id, { ...row, ...info });
     }
 
+    // Only explicit full replacement can revise a previously agent-curated decision.
+    const canReplace = (prev) => prev?.canReclassify || (replaceAuto && prev?.source === 'agent_curated');
     const statements = [];
+    let withdrawnCount = 0;
     for (const wid of withdrawnIds) {
+      if (withdrawnExisting.has(wid) || !canReplace(existingActById.get(wid))) continue;
+      withdrawnCount += 1;
       statements.push(store.DB.prepare(
         `UPDATE dayline_activities SET withdrawn = 1, updated_at = ? WHERE activity_id = ?`
       ).bind(nowIso, wid));
@@ -598,7 +853,15 @@ export async function applyCuratedActivities(workspaceDir, {
     }
 
     const normalized = [];
-    for (const item of activitiesIn) {
+    const { results: memberships } = await store.DB.prepare(
+      'SELECT activity_id, broadcast_key FROM dayline_activity_memberships'
+    ).all();
+    const sharedTypes = new Set(['server', 'tournament', 'watchparty', 'collab']);
+    const sharedKeys = new Set(memberships.filter(m => !withdrawnExisting.has(m.activity_id)
+      && sharedTypes.has(existingActById.get(m.activity_id)?.type)).map(m => m.broadcast_key));
+    // Resolve shared activities before story games, independent of JSON order.
+    const isStory = a => String(a?.type || a?.activityType || '').trim().toLowerCase() === 'story';
+    for (const item of [...activitiesIn].sort((a, b) => Number(isStory(a)) - Number(isStory(b)))) {
       if (!item || typeof item !== 'object') throw new Error('INVALID_CURATED_ACTIVITY_ENTRY');
       const title = String(item.title || '').trim();
       if (!title) throw new Error('CURATED_ACTIVITY_TITLE_REQUIRED');
@@ -609,51 +872,93 @@ export async function applyCuratedActivities(workspaceDir, {
       const id = sanitizeActivityId(item.id || item.activityId, title, rawType);
       if (withdrawnExisting.has(id)) continue;
 
+      const previous = existingActById.get(id);
+      const sameType = previous?.type === rawType;
+      if (previous && !canReplace(previous) && !(sameType && previous.source === 'agent_curated')) continue;
+
       const resolvedMembers = new Map();
-      const addResolved = (broadcastKey, date, roleRaw = 'actual_participation', evidence = '') => {
-        if (!broadcastKey || !date) return;
-        const role = VALID_ROLES.has(roleRaw) ? roleRaw : 'actual_participation';
-        const isActual = role === 'actual_participation' ? 1 : 0;
-        const uniq = `${broadcastKey}|${date}|${role}`;
-        if (!resolvedMembers.has(uniq)) {
-          resolvedMembers.set(uniq, {
-            broadcastKey,
-            date,
-            role,
-            isActual,
-            evidence: String(evidence || title).slice(0, 120),
-          });
-        }
+      const defaultRole = rawType === 'watchparty' ? 'spectating' : 'actual_participation';
+      const addResolved = (record, role = defaultRole, evidence = '') => {
+        if (!record || !VALID_ROLES.has(role) || lockedOrWithdrawnBroadcasts.has(record.broadcastKey)) return;
+        const { broadcastKey, date } = record;
+        resolvedMembers.set(`${broadcastKey}|${date}`, {
+          broadcastKey, date, role, isActual: role === 'actual_participation' ? 1 : 0,
+          evidence: typeof evidence === 'string' ? evidence.trim().slice(0, 120) : '',
+        });
       };
 
-      for (const m of Array.isArray(item.members) ? item.members : []) {
-        if (!m || typeof m !== 'object') continue;
-        const rec = recordByKey.get(String(m.broadcastKey || ''));
-        const date = String(m.date || rec?.date || '').trim();
-        const bk = rec?.broadcastKey || String(m.broadcastKey || '').trim();
-        addResolved(bk, date, String(m.role || 'actual_participation'), String(m.evidence || title));
-      }
-      for (const bkRaw of Array.isArray(item.broadcastKeys) ? item.broadcastKeys : []) {
-        const rec = recordByKey.get(String(bkRaw || ''));
-        if (rec) addResolved(rec.broadcastKey, rec.date, 'actual_participation', title);
-      }
-      const defaultRole = rawType === 'watchparty' ? 'spectating' : 'actual_participation';
-      for (const dRaw of Array.isArray(item.dates) ? item.dates : []) {
-        const dStr = String(dRaw || '').trim();
-        for (const rec of recordsByDate.get(dStr) || []) {
-          addResolved(rec.broadcastKey, rec.date, defaultRole, title);
+      // Explicit references take precedence. Never broaden a failed lookup to the whole day.
+      if (Object.hasOwn(item, 'members')) {
+        if (!Array.isArray(item.members)) continue;
+        for (const m of item.members) {
+          const rec = recordByKey.get(String(m?.broadcastKey || ''));
+          if (!rec || (m.date != null && m.date !== rec.date)) continue;
+          if (m.isActualParticipation === false && (!m.role || m.role === 'actual_participation')) continue;
+          addResolved(rec, m.role, m.evidence);
+        }
+      } else if (Object.hasOwn(item, 'broadcastKeys')) {
+        if (!Array.isArray(item.broadcastKeys)) continue;
+        for (const key of item.broadcastKeys) addResolved(recordByKey.get(String(key)));
+      } else if (Array.isArray(item.dates)) {
+        for (const date of item.dates) {
+          const matches = recordsByDate.get(date);
+          if (matches?.length === 1) addResolved(matches[0]);
         }
       }
 
       if (!resolvedMembers.size) continue;
+      if (rawType === 'story') {
+        // A game shared by all episodes must survive the per-segment check.
+        let common;
+        const played = new Set();
+        for (const m of resolvedMembers.values()) {
+          const b = recordByKey.get(m.broadcastKey);
+          const games = campaignGames(b, sharedKeys.has(m.broadcastKey), m.evidence);
+          if (!m.isActual || !games.size) { common = null; break; }
+          common = common ? new Set([...common].filter(game => games.has(game))) : games;
+          played.add(m.date);
+        }
+        if (!common?.size || ((replaceAuto || !sameType || previous.canReclassify) && played.size < 2)) continue;
+        if (sameType && !replaceAuto && !previous.canReclassify) {
+          const priorGames = new Set();
+          for (const m of memberships) {
+            if (m.activity_id !== id) continue;
+            const b = recordByKey.get(m.broadcast_key);
+            if (b) for (const game of campaignGames(b, sharedKeys.has(m.broadcast_key), previous.title)) priorGames.add(game);
+          }
+          if (priorGames.size && ![...common].some(game => priorGames.has(game))) continue;
+        }
+      }
+      if (!replaceAuto && previous) {
+        const { results } = await store.DB.prepare(
+          'SELECT broadcast_key, local_date FROM dayline_activity_memberships WHERE activity_id = ?'
+        ).bind(id).all();
+        const existingKeys = results.map((m) => `${m.broadcast_key}|${m.local_date}`);
+        // Promote an automatic guess only after every original episode has a decision.
+        if (previous.canReclassify) {
+          const excluded = new Set(sameType && Array.isArray(item.excludedBroadcastKeys) ? item.excludedBroadcastKeys : []);
+          // Exactly one decision per existing member. Reject both omission and contradiction.
+          if (results.some(m => resolvedMembers.has(`${m.broadcast_key}|${m.local_date}`) === excluded.has(m.broadcast_key))) continue;
+        } else {
+          for (const key of existingKeys) resolvedMembers.delete(key);
+          if (!resolvedMembers.size) continue;
+        }
+      }
 
       const dates = [...new Set([...resolvedMembers.values()].map((m) => m.date))].sort();
-      const officialRanges = Array.isArray(item.officialRanges) && item.officialRanges.length
-        ? item.officialRanges
-        : dates.map((d) => ({ startDate: d, endDate: d }));
+      // Participation dates are not evidence of official opening or closing dates.
+      const officialRanges = item.officialRanges ?? [];
+      if (!Array.isArray(officialRanges) || officialRanges.some((r) =>
+        !validDay(r?.startDate) || !validDay(r?.endDate) || r.startDate > r.endDate
+        || (r.stage != null && typeof r.stage !== 'string'))) {
+        throw new Error(`INVALID_OFFICIAL_RANGES:${id}`);
+      }
       const aliases = [...new Set([title, ...(Array.isArray(item.aliases) ? item.aliases.map((a) => String(a || '').trim()).filter(Boolean) : [])])];
 
-      const semanticType = (rawType === 'story' || rawType === 'event') ? 'story' : rawType;
+      if (sharedTypes.has(rawType)) {
+        for (const m of resolvedMembers.values()) sharedKeys.add(m.broadcastKey);
+      }
+      const semanticType = rawType;
       normalized.push({
         id,
         title,
@@ -672,9 +977,28 @@ export async function applyCuratedActivities(workspaceDir, {
 
     const appliedIds = new Set(normalized.map((a) => a.id));
     const deletedAutoIds = [];
-    if (hasActivitiesArray && replaceAuto) {
+    if (normalized.length) {
+      // A reviewer may split one false automatic campaign into a shared world
+      // and a different campaign. Retire only the fully superseded guess.
+      const reviewed = new Set();
+      for (const act of normalized) {
+        if (act.semanticType !== 'story' && act.semanticType !== 'server') continue;
+        for (const m of act.members) {
+          if (!m.isActual) continue;
+          const b = recordByKey.get(m.broadcastKey);
+          if (act.semanticType === 'server' && b.changes.some(part => allowsCampaignPart(b, part, true))) continue;
+          reviewed.add(m.broadcastKey);
+        }
+      }
       for (const autoId of existingAutoIds) {
         if (appliedIds.has(autoId) || withdrawnExisting.has(autoId)) continue;
+        if (!replaceAuto) {
+          if (!reviewed.size || existingActById.get(autoId)?.type !== 'story') continue;
+          const { results } = await store.DB.prepare(
+            'SELECT broadcast_key FROM dayline_activity_memberships WHERE activity_id = ?'
+          ).bind(autoId).all();
+          if (!results.length || !results.every(m => reviewed.has(m.broadcast_key))) continue;
+        }
         statements.push(store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(autoId));
         statements.push(store.DB.prepare('DELETE FROM dayline_activities WHERE activity_id = ?').bind(autoId));
         deletedAutoIds.push(autoId);
@@ -682,7 +1006,8 @@ export async function applyCuratedActivities(workspaceDir, {
     }
 
     for (const act of normalized) {
-      const existingAct = !replaceAuto ? existingActById.get(act.id) : null;
+      const previous = existingActById.get(act.id);
+      const existingAct = !replaceAuto && previous?.type === act.semanticType ? previous : null;
       let mergedRanges = act.officialRanges;
       let mergedAliases = act.aliases;
       let mergedTitle = act.title;
@@ -708,9 +1033,10 @@ export async function applyCuratedActivities(workspaceDir, {
             return true;
           })
           .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate));
-        mergedAliases = [...new Set([...(Array.isArray(prevAliases) ? prevAliases : []), ...act.aliases])];
-        if (String(existingAct.title || '').trim()) mergedTitle = existingAct.title;
-        if (String(existingAct.summary || '').trim()) mergedSummary = existingAct.summary;
+        mergedAliases = [...new Set([...(Array.isArray(prevAliases) ? prevAliases : []),
+          ...(existingAct.canReclassify ? act.aliases : [])])];
+        if (!existingAct.canReclassify && String(existingAct.title || '').trim()) mergedTitle = existingAct.title;
+        if (!existingAct.canReclassify && String(existingAct.summary || '').trim()) mergedSummary = existingAct.summary;
         mergedSources = [...new Set([...(Array.isArray(prevSources) ? prevSources : []), ...mergedSources])];
         if (existingAct.activity_type) mergedDbType = existingAct.activity_type;
       }
@@ -740,7 +1066,7 @@ export async function applyCuratedActivities(workspaceDir, {
         nowIso,
       ));
 
-      if (replaceAuto || !existingAct) {
+      if (replaceAuto || !existingAct || previous.canReclassify) {
         statements.push(store.DB.prepare(
           `DELETE FROM dayline_activity_memberships WHERE activity_id = ? AND COALESCE(evidence, '') NOT LIKE '%manager_locked%'`,
         ).bind(act.id));
@@ -760,18 +1086,46 @@ export async function applyCuratedActivities(workspaceDir, {
           m.date,
           m.role,
           m.isActual,
-          m.evidence,
+          m.evidence || act.title,
           JSON.stringify(['agent_curated']),
           nowIso,
         ));
       }
     }
 
+    let gameEvidenceApplied = 0;
     let broadcastCurationsApplied = 0;
+    const gameSources = broadcastCurations.some(bc => Array.isArray(bc?.games) || bc?.contentType)
+      ? await gameEvidence(store, paths, wsCfg.streamer, [...recordByKey.values()]) : null;
     const broadcastDisplayOverrides = {};
     for (const bc of broadcastCurations) {
       const bKey = String(bc?.broadcastKey || '').trim();
-      if (!bKey || lockedOrWithdrawnBroadcasts.has(bKey)) continue;
+      if (!bKey || !recordByKey.has(bKey) || lockedOrWithdrawnBroadcasts.has(bKey)) continue;
+      if ((Array.isArray(bc.games) || bc.clearGames === true || bc.contentType || bc.coverCategory) && isReviewableKey(bKey)) {
+        const games = bc.clearGames === true ? []
+          : reviewedGames(bc.games, gameSources?.byKey.get(bKey), wsCfg.streamer?.name);
+        const patch = {};
+        const cover = reviewedCover(bc.coverCategory, recordByKey.get(bKey).titleChanges);
+        if (cover) patch.coverCategory = cover;
+        const verified = games.filter(isVerifiedGame);
+        if (verified.length || bc.clearGames === true) patch.reviewedGames = verified;
+        if (games.length || bc.clearGames === true) patch.gameHints = games.filter(g => !isVerifiedGame(g));
+        if (bc.contentType && !games.length && supportedType(bc.contentType, recordByKey.get(bKey).title, gameSources.byKey.get(bKey))) {
+          patch.contentType = bc.contentType;
+        }
+        if (Object.keys(patch).length) {
+          statements.push(store.DB.prepare(`
+            INSERT INTO dayline_curations (broadcast_key, channel_id, llm_proposal_json, updated_at)
+            VALUES (?, ?, json(?), ?)
+            ON CONFLICT(broadcast_key) DO UPDATE SET
+              llm_proposal_json = json_patch(dayline_curations.llm_proposal_json, excluded.llm_proposal_json),
+              updated_at = excluded.updated_at
+            WHERE dayline_curations.manager_locked = 0 AND dayline_curations.withdrawn = 0
+          `).bind(bKey, channelId, JSON.stringify(patch), nowIso));
+          gameEvidenceApplied++;
+        }
+        if (Object.keys(bc).every(k => ['broadcastKey', 'games', 'clearGames', 'contentType', 'coverCategory'].includes(k))) continue;
+      }
       const isKeyFlag = bc?.isKey === true ? 1 : (bc?.isKey === false ? 0 : null);
       const roleLabel = bc?.roleLabel != null ? String(bc.roleLabel).trim() : '';
       const displayTitle = bc?.displayTitle != null ? String(bc.displayTitle).trim() : '';
@@ -853,9 +1207,13 @@ export async function applyCuratedActivities(workspaceDir, {
           continue;
         }
         const topicHint = typeof ec?.topicHint === 'string' ? ec.topicHint.trim().replace(/\s+/g, ' ').slice(0, 220) : '';
+        const roleLabel = typeof ec?.roleLabel === 'string' ? ec.roleLabel.trim().slice(0, 60) : '';
+        const whyWatch = typeof ec?.whyWatch === 'string' ? ec.whyWatch.trim().slice(0, 240) : '';
+        const hasIsKeyFlag = typeof ec?.isKey === 'boolean';
         const explicitCats = cleanStrList(ec?.explicitCategories, 6);
         const excludedCats = cleanStrList(ec?.excludedCategories, 6);
-        const explicitActs = cleanStrList(ec?.explicitActivityIds, 8);
+        const explicitActs = cleanStrList(ec?.explicitActivityIds, 8)?.filter(id =>
+          !withdrawnExisting.has(id) && (appliedIds.has(id) || existingActById.has(id)));
         const excludedActs = cleanStrList(ec?.excludedActivityIds, 8);
         const matchConfidence = String(ec?.matchConfidence || '').trim().toLowerCase();
         const matchReason = typeof ec?.matchReason === 'string' ? ec.matchReason.trim().slice(0, 120) : '';
@@ -891,7 +1249,7 @@ export async function applyCuratedActivities(workspaceDir, {
         ));
         const clearStaleCompilationLock = isCalendarWindowCompilation && found.meta?.agentStandaloneLocked === true;
         const setStandaloneLock = matchConfidence === 'none' && !isCalendarWindowCompilation && !hasCompCandidatesInWindow && !isImmutableMatch;
-        if (!topicHint && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock && !clearStaleCompilationLock) {
+        if (!topicHint && !hasIsKeyFlag && !roleLabel && !whyWatch && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock && !clearStaleCompilationLock) {
           continue;
         }
         let nextMatchStatus = found.matchStatus;
@@ -924,9 +1282,19 @@ export async function applyCuratedActivities(workspaceDir, {
             `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
           ).bind(videoId));
         }
+        const nextCuration = (hasIsKeyFlag || roleLabel || whyWatch)
+          ? {
+              ...(found.meta?.curation && typeof found.meta.curation === 'object' ? found.meta.curation : {}),
+              ...(hasIsKeyFlag ? { isKey: ec.isKey } : {}),
+              ...(roleLabel ? { roleLabel } : {}),
+              ...(whyWatch ? { whyWatch } : {}),
+              curationSource: 'llm_blind',
+            }
+          : found.meta?.curation;
         const nextMeta = {
           ...found.meta,
           ...(topicHint ? { topicHint } : {}),
+          ...(nextCuration ? { curation: nextCuration } : {}),
           ...(explicitCats?.length ? { explicitCategories: explicitCats } : {}),
           ...(excludedCats?.length ? { excludedCategories: excludedCats } : {}),
           ...(explicitActs?.length ? { explicitActivityIds: explicitActs } : {}),
@@ -935,7 +1303,7 @@ export async function applyCuratedActivities(workspaceDir, {
             ? { broadcastDates: nextBroadcastDates, matchStatus: nextMatchStatus, agentStandaloneLocked: false }
             : (clearStaleCompilationLock ? { agentStandaloneLocked: false } : {})),
           ...(setStandaloneLock ? { broadcastDates: [], matchStatus: 'unmatched', agentStandaloneLocked: true } : {}),
-          curationSource: 'llm',
+          curationSource: nextCuration?.curationSource || 'llm',
         };
         statements.push(store.DB.prepare(
           `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
@@ -949,6 +1317,9 @@ export async function applyCuratedActivities(workspaceDir, {
       }
     }
 
+    if (gameEvidenceApplied) {
+      statements.push(store.DB.prepare('UPDATE dayline_archive_state SET version = version + 1 WHERE id = 1'));
+    }
     if (statements.length) {
       await store.DB.batch(statements);
     }
@@ -958,27 +1329,11 @@ export async function applyCuratedActivities(workspaceDir, {
       .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
       .sort()
       .at(-1) || '';
-    if (maxBroadcastDate && (normalized.length > 0 || withdrawnIds.length > 0)) {
+    if (maxBroadcastDate && (normalized.length > 0 || withdrawnCount > 0)) {
       await store.saveDaemonState({ activities_curated_through_date: maxBroadcastDate, updated_at: nowIso });
     }
 
-    const storyIds = [];
-    const collabIds = [];
-    const serverIds = [];
-    const tournamentIds = [];
-    const watchpartyIds = [];
-    const { results: liveActs } = await store.DB.prepare(
-      `SELECT activity_id, activity_type, source_ids_json FROM dayline_activities WHERE withdrawn = 0`
-    ).all();
-    for (const row of liveActs || []) {
-      let srcIds = [];
-      try { srcIds = JSON.parse(row.source_ids_json || '[]'); } catch { srcIds = []; }
-      if (srcIds.includes('watchparty')) watchpartyIds.push(row.activity_id);
-      else if (row.activity_type === 'event') storyIds.push(row.activity_id);
-      else if (row.activity_type === 'collab') collabIds.push(row.activity_id);
-      else if (row.activity_type === 'server') serverIds.push(row.activity_id);
-      else if (row.activity_type === 'tournament') tournamentIds.push(row.activity_id);
-    }
+    const buckets = await readActivityBuckets(store.DB);
 
     const mergedCurationPatch = {
       ...(channelPackPatch?.curation || {}),
@@ -1008,14 +1363,8 @@ export async function applyCuratedActivities(workspaceDir, {
     };
 
     const taxSync = await syncTaxonomyAndPackFiles(workspaceDir, {
-      storyIds,
-      collabIds,
-      serverIds,
-      tournamentIds,
-      watchpartyIds,
-      removeIds: [...withdrawnExisting],
-      replaceAutoManagedIds: hasActivitiesArray && replaceAuto,
-      previousManagedIds: deletedAutoIds,
+      ...buckets,
+      removeIds: [...withdrawnExisting, ...deletedAutoIds, ...buckets.removeIds],
       exclusiveBuckets: hasActivitiesArray,
       streamerPatch: channelPackPatch?.streamer || null,
       taxonomyPatch: channelPackPatch?.taxonomy || null,
@@ -1029,8 +1378,9 @@ export async function applyCuratedActivities(workspaceDir, {
       ok: true,
       appliedCount: normalized.length,
       deletedAutoCount: deletedAutoIds.length,
-      withdrawnCount: withdrawnIds.length,
+      withdrawnCount,
       broadcastCurationsApplied,
+      gameEvidenceApplied,
       editCurationsApplied,
       taxonomyUpdated: Boolean(taxSync.updated),
       packUpdated: Boolean(taxSync.updated),
@@ -1040,6 +1390,7 @@ export async function applyCuratedActivities(workspaceDir, {
         server: normalized.filter((a) => a.semanticType === 'server').length,
         collab: normalized.filter((a) => a.semanticType === 'collab').length,
         story: normalized.filter((a) => a.semanticType === 'story').length,
+        event: normalized.filter((a) => a.semanticType === 'event').length,
         watchparty: normalized.filter((a) => a.semanticType === 'watchparty').length,
       },
     };

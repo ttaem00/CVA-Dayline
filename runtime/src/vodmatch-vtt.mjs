@@ -1,9 +1,19 @@
-import { createHash } from 'node:crypto';
+import { setTimeout as pause } from 'node:timers/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile as nodeExecFile } from 'node:child_process';
-import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+import { installedYtDlp } from './youtube-archive.mjs';
+import { launchRecapBrowser } from './recap-tools.mjs';
+import { acquireKoreanCaption, readBrowserTranscript, readPublicCaption } from './recap-captions.mjs';
+import {
+  VALID_YT_ID_RE,
+  buildHostHintFromAudit,
+  hasIncrementalVttDelta,
+  normalizeHoldCandidateRoles,
+} from './vodmatch-candidates.mjs';
 import { ensureYtDlpBinary } from './ytdlp-bootstrap.mjs';
 
 const defaultExecFile = promisify(nodeExecFile);
@@ -14,6 +24,7 @@ const REPLAY_PAIR_EXPLICIT_LOOKBACK_DAYS = 730;
 const REPLAY_PAIR_WINDOW_LOOKBACK_DAYS = 90;
 
 export const DEFAULT_GRAM_SIZE = 8;
+const MIN_SEEK_DISTINCT_GRAMS = 8;
 export const DEFAULT_STEP = 1;
 export const DEFAULT_MAX_POSTINGS = 15;
 export const DEFAULT_BUCKET_SECONDS = 6;
@@ -48,13 +59,13 @@ function parseVttTimestamp(raw) {
   if (parts.length === 2) {
     const m = Number(parts[0]);
     const s = Number(parts[1]);
-    return Number.isFinite(m) && Number.isFinite(s) ? m * 60 + s : null;
+    return m < 60 && s < 60 ? m * 60 + s : null;
   }
   if (parts.length === 3) {
     const h = Number(parts[0]);
     const m = Number(parts[1]);
     const s = Number(parts[2]);
-    return Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s) ? h * 3600 + m * 60 + s : null;
+    return Number.isFinite(h) && m < 60 && s < 60 ? h * 3600 + m * 60 + s : null;
   }
   return null;
 }
@@ -154,7 +165,7 @@ export function parseVttCues(vttText) {
       continue;
     }
     const startSec = parseVttTimestamp(m[1]);
-    const endSecRaw = parseVttTimestamp(m[2]);
+    const endSec = parseVttTimestamp(m[2]);
     i += 1;
     const textLines = [];
     while (i < lines.length && lines[i].trim() !== '') {
@@ -166,8 +177,7 @@ export function parseVttCues(vttText) {
     }
     const rawText = textLines.join(' ').replace(/<[^>]+>/g, '').trim();
     let norm = normalizeCaptionText(rawText);
-    if (!norm || startSec == null) continue;
-    const endSec = (endSecRaw != null && endSecRaw > startSec) ? endSecRaw : (startSec + 3.0);
+    if (!norm || startSec == null || !(endSec > startSec)) continue;
     if (lastNorm && norm.startsWith(lastNorm) && norm.length > lastNorm.length + 3) {
       norm = norm.slice(lastNorm.length);
     } else if (lastNorm && norm === lastNorm) {
@@ -192,43 +202,128 @@ function iterCharGrams(norm, gramSize = DEFAULT_GRAM_SIZE, step = 1) {
   return out;
 }
 
-/** Collect the unique character n-grams present across a list of target (edit) cues for filtered indexing. */
+function iterBridgedPairGrams(cues, index, gramSize = DEFAULT_GRAM_SIZE, step = 1, maxGapSec = 1.5) {
+  const c1 = cues[index];
+  const c2 = cues[index + 1];
+  if (!c1?.norm || !c2?.norm) return null;
+  const gap = Number(c2.startSec) - Number(c1.endSec);
+  if (!Number.isFinite(gap) || gap > maxGapSec || gap < -2) return null;
+  const n1 = String(c1.norm);
+  const n2 = String(c2.norm);
+  if (n1.length + n2.length < gramSize) return null;
+  const startPos = Math.max(0, n1.length - gramSize + 1);
+  const endPosExclusive = Math.min(n1.length, n1.length + n2.length - gramSize + 1);
+  if (endPosExclusive <= startPos) return null;
+  const combined = n1 + n2;
+  const s = Math.max(1, Number(step) || 1);
+  const grams = [];
+  for (let pos = startPos; pos < endPosExclusive; pos += s) {
+    grams.push(combined.slice(pos, pos + gramSize));
+  }
+  return {
+    grams,
+    startSec: Number(c1.startSec),
+    endSec: Math.max(Number(c1.startSec) + 0.5, Number(c2.endSec)),
+  };
+}
+
+/** Collect the unique character n-grams present across a list of target (edit) cues (including <=1.5s adjacent bridges) for filtered indexing. */
 export function collectTargetCueGrams(targetCues, gramSize = DEFAULT_GRAM_SIZE, { step = 1 } = {}) {
   const out = new Set();
   if (!Array.isArray(targetCues)) return out;
   for (let i = 0; i < targetCues.length; i += 1) {
     const c = targetCues[i];
-    if (!c?.norm || c.norm.length < gramSize) continue;
-    for (const g of iterCharGrams(c.norm, gramSize, step)) out.add(g);
+    if (c?.norm && c.norm.length >= gramSize) {
+      for (const g of iterCharGrams(c.norm, gramSize, step)) out.add(g);
+    }
+    const bridged = iterBridgedPairGrams(targetCues, i, gramSize, step);
+    if (bridged) {
+      for (const g of bridged.grams) out.add(g);
+    }
   }
   return out;
 }
 
-/** Build an inverted character 8-gram index over source caption cues (1:1 with index_source_caption_grams). */
+/** Build an inverted character 8-gram index over source caption cues (single cues + <=1.5s adjacent cue bridges). */
 export function indexSourceCaptionGrams(sourceCuesById, { gramSize = DEFAULT_GRAM_SIZE, allowedGrams = null } = {}) {
   const inverted = new Map();
   const filterSet = allowedGrams instanceof Set ? allowedGrams : null;
   const entries = sourceCuesById instanceof Map ? sourceCuesById.entries() : Object.entries(sourceCuesById || {});
+  const pushGram = (g, posting, seen) => {
+    if (filterSet && !filterSet.has(g)) return;
+    if (seen.has(g)) return;
+    seen.add(g);
+    let list = inverted.get(g);
+    if (!list) {
+      list = [];
+      inverted.set(g, list);
+    }
+    list.push(posting);
+  };
   for (const [sourceId, cues] of entries) {
     if (!Array.isArray(cues)) continue;
     for (let cueIdx = 0; cueIdx < cues.length; cueIdx += 1) {
       const c = cues[cueIdx];
-      if (!c?.norm || c.norm.length < gramSize) continue;
-      const seen = new Set();
-      for (const g of iterCharGrams(c.norm, gramSize, 1)) {
-        if (filterSet && !filterSet.has(g)) continue;
-        if (seen.has(g)) continue;
-        seen.add(g);
-        let list = inverted.get(g);
-        if (!list) {
-          list = [];
-          inverted.set(g, list);
-        }
-        list.push({ sourceId, startSec: Number(c.startSec), endSec: Math.max(Number(c.startSec) + 0.5, Number(c.endSec)) });
+      if (c?.norm && c.norm.length >= gramSize) {
+        const seen = new Set();
+        const posting = { sourceId, startSec: Number(c.startSec), endSec: Math.max(Number(c.startSec) + 0.5, Number(c.endSec)) };
+        for (const g of iterCharGrams(c.norm, gramSize, 1)) pushGram(g, posting, seen);
+      }
+      const bridged = iterBridgedPairGrams(cues, cueIdx, gramSize, 1);
+      if (bridged && bridged.grams.length) {
+        const seenBridge = new Set();
+        const bridgePosting = { sourceId, startSec: bridged.startSec, endSec: bridged.endSec };
+        for (const g of bridged.grams) pushGram(g, bridgePosting, seenBridge);
       }
     }
   }
   return inverted;
+}
+
+// Share the source scan across an edit batch. Keep the posting limit local to each
+// edit's eligible sources so an excluded day never suppresses evidence.
+function* indexedEdits(edits, sources, sourceInfo, recapWindow) {
+  if (!sources.size) return;
+  let next = 0;
+  while (next < edits.length) {
+    const batch = [];
+    const allowedGrams = new Set();
+    const batchSources = new Map();
+    while (next < edits.length && allowedGrams.size < 50_000) {
+      const item = edits[next++];
+      const primary = new Map(), older = new Map();
+      for (const [key, meta] of sourceInfo) {
+        const isNominatedSource = Boolean(
+          item.nominatedReplayIdSet?.has?.(meta.sourceVideoId)
+          || item.nominatedBroadcastKeySet?.has?.(meta.broadcast?.broadcastKey)
+          || item.controlReplayIdSet?.has?.(meta.sourceVideoId)
+          || item.controlBroadcastKeySet?.has?.(meta.broadcast?.broadcastKey)
+          || (Array.isArray(meta.candidateBroadcasts) && meta.candidateBroadcasts.some((cb) =>
+            item.nominatedBroadcastKeySet?.has?.(cb.broadcastKey) || item.controlBroadcastKeySet?.has?.(cb.broadcastKey))),
+        );
+        if ((item.previousComparedSet?.has?.(key) && !item.promotedSourceSet?.has?.(key)) || item.excludedSourceKeySet?.has?.(key)) continue;
+        if (meta.broadcast?.broadcastKey && item.excludedBroadcastKeySet?.has?.(meta.broadcast.broadcastKey)) continue;
+        if (meta.broadcast && (isScheduleOrFragmentBroadcast(meta.broadcast) ||
+            (!isNominatedSource && item.hasBroadcastCategoryConflict(meta.broadcast)) || startsAfterUpload(item.edit, meta.broadcast))) continue;
+        const { startDate, endDate } = item.calWin;
+        if (startDate && endDate && (meta.date < startDate || meta.date > endDate)) continue;
+        const diff = dateDiffDays(item.edit.publishedOn, meta.date);
+        if (diff == null || diff < 0 || diff > EXTENDED_STAGE_LOOKBACK_DAYS) continue;
+        // In a recap all eligible dates must compete, even across the ordinary 120-day cutoff.
+        const scope = recapWindow || diff <= PRIMARY_STAGE_LOOKBACK_DAYS ? primary : older;
+        scope.set(key, meta.date);
+        batchSources.set(key, sources.get(key));
+      }
+      if (!primary.size && !older.size) continue;
+      const grams = collectTargetCueGrams(item.editCues);
+      if (!grams.size) continue;
+      for (const gram of grams) allowedGrams.add(gram);
+      batch.push({ ...item, grams, primary, older });
+    }
+    if (!batch.length) continue;
+    const index = indexSourceCaptionGrams(batchSources, { allowedGrams });
+    for (const item of batch) yield { ...item, index };
+  }
 }
 
 function summarizeBucketCluster(cdict, distinctGramCount, { minCueGapSeconds = DEFAULT_MIN_CUE_GAP_SECONDS } = {}) {
@@ -256,7 +351,7 @@ function summarizeBucketCluster(cdict, distinctGramCount, { minCueGapSeconds = D
       prev.editEnd = Math.max(prev.editEnd, c.editEnd);
       prev.sourceEnd = Math.max(prev.sourceEnd, c.sourceEnd);
       prev.hits += 1;
-      prev.cueIndices.add(c.cidx);
+      if (prev.grams.size < MIN_SEEK_DISTINCT_GRAMS) for (const g of c.grams) prev.grams.add(g);
     } else {
       merged.push({
         editStart: c.editStart,
@@ -264,7 +359,7 @@ function summarizeBucketCluster(cdict, distinctGramCount, { minCueGapSeconds = D
         sourceStart: c.sourceStart,
         sourceEnd: c.sourceEnd,
         hits: 1,
-        cueIndices: new Set([c.cidx]),
+        grams: new Set(c.grams),
       });
     }
   }
@@ -289,6 +384,7 @@ function summarizeBucketCluster(cdict, distinctGramCount, { minCueGapSeconds = D
     sourceStartSec: Number(iv.sourceStart.toFixed(2)),
     sourceEndSec: Number(Math.max(iv.sourceStart + 1, iv.sourceEnd).toFixed(2)),
     hits: iv.hits,
+    supported: iv.grams.size >= MIN_SEEK_DISTINCT_GRAMS,
     spanSec: Number(Math.max(0.1, iv.editEnd - iv.editStart).toFixed(2)),
   }));
 
@@ -331,13 +427,17 @@ export function shortlistByOffsetBuckets(targetCues, invertedGrams, {
 
   for (let cidx = 0; cidx < targetCues.length; cidx += 1) {
     const ec = targetCues[cidx];
-    if (!ec?.norm || ec.norm.length < gramSize) continue;
-    const estF = Number(ec.startSec);
-    const eendF = Math.max(estF + 0.5, Number(ec.endSec));
-    if (isExcludedTime(estF, eendF)) continue;
-
-    const grams = iterCharGrams(ec.norm, gramSize, step);
-    for (const g of grams) {
+    const singleOk = Boolean(ec?.norm && ec.norm.length >= gramSize);
+    const estF = Number(ec?.startSec);
+    const eendF = Math.max(estF + 0.5, Number(ec?.endSec));
+    const singleGrams = (singleOk && !isExcludedTime(estF, eendF)) ? iterCharGrams(ec.norm, gramSize, step) : [];
+    const bridged = iterBridgedPairGrams(targetCues, cidx, gramSize, step);
+    const bridgedGrams = (bridged && !isExcludedTime(bridged.startSec, bridged.endSec)) ? bridged.grams : [];
+    const gramPairs = [
+      ...singleGrams.map((g) => [g, estF, eendF]),
+      ...bridgedGrams.map((g) => [g, bridged.startSec, bridged.endSec]),
+    ];
+    for (const [g, tStart, tEnd] of gramPairs) {
       const posts = invertedGrams.get(g);
       if (!posts || posts.length > maxPostings) continue;
       for (const p of posts) {
@@ -349,11 +449,11 @@ export function shortlistByOffsetBuckets(targetCues, invertedGrams, {
           if (isCompilation && windowStart && windowEnd && (sdate < windowStart || sdate > windowEnd)) continue;
         }
         totalGrams.set(p.sourceId, (totalGrams.get(p.sourceId) || 0) + 1);
-        const ob = Math.round((p.startSec - estF) / bucketSeconds);
+        const ob = Math.round((p.startSec - tStart) / bucketSeconds);
         const cueBox = {
           cidx,
-          editStart: estF,
-          editEnd: eendF,
+          editStart: tStart,
+          editEnd: tEnd,
           sourceStart: p.startSec,
           sourceEnd: p.endSec,
         };
@@ -364,7 +464,12 @@ export function shortlistByOffsetBuckets(targetCues, invertedGrams, {
             cdict = new Map();
             binCues.set(bKey, cdict);
           }
-          if (!cdict.has(cidx)) cdict.set(cidx, cueBox);
+          let hit = cdict.get(cidx);
+          if (!hit) {
+            hit = { ...cueBox, grams: new Set() };
+            cdict.set(cidx, hit);
+          }
+          if (hit.sourceStart === p.startSec && hit.grams.size < MIN_SEEK_DISTINCT_GRAMS) hit.grams.add(g);
           let gset = binGrams.get(bKey);
           if (!gset) {
             gset = new Set();
@@ -482,6 +587,8 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
   title = '',
   maxMatches = 8,
   maxScenes = 16,
+  rejectTies = false,
+  broadcastKeys = null,
   maxIntervalsPerSource = 12,
 } = {}) {
   if (!Array.isArray(editCues) || !editCues.length || !invertedGrams?.size) return [];
@@ -512,6 +619,12 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     });
     const best = candidates[0];
     if (!best) break;
+    if (rejectTies && candidates.some(other =>
+      (broadcastKeys?.get(other.sourceId) || other.broadcastDate) !== (broadcastKeys?.get(best.sourceId) || best.broadcastDate) &&
+      other.clusterDistinctGrams === best.clusterDistinctGrams &&
+      other.nonOverlappingCues === best.nonOverlappingCues &&
+      other.intervals.some(a => best.intervals.some(b => a.editStartSec < b.editEndSec && a.editEndSec > b.editStartSec))
+    )) return [];
     let agg = bySource.get(best.sourceId);
     if (!agg) {
       agg = {
@@ -550,7 +663,8 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     )
     .map((agg) => {
       const { _strongestSceneGrams, ...rest } = agg;
-      let pickedIntervals = agg.intervals.slice();
+      // A strong video-level match can still contain an unrelated one-line seek target.
+      let pickedIntervals = agg.intervals.filter(iv => iv.hits >= 2 && iv.supported);
       if (maxIntervalsPerSource > 0 && pickedIntervals.length > maxIntervalsPerSource) {
         pickedIntervals.sort((a, b) =>
           (Number(b.hits || 0) - Number(a.hits || 0)) ||
@@ -569,6 +683,7 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
         ),
       };
     })
+    .filter(match => match.intervals.length)
     .sort((a, b) =>
       b.clusterDistinctGrams - a.clusterDistinctGrams ||
       b.nonOverlappingCues - a.nonOverlappingCues ||
@@ -630,7 +745,10 @@ export function extractTitleDateCandidates(title, fallbackYear, { maxYear = new 
     fullSpans.push([m.index, end]);
     for (let k = m.index; k < end; k += 1) maskChars[k] = ' ';
   }
-  for (const m of text.matchAll(/(?<![\d./-])(\d{2})([.\-])(\d{1,2})\2(\d{1,2})(?![\d./-])/g)) {
+  for (const m of text.matchAll(/(?<![\d./-])(\d{2})([./-])(\d{1,2})\2(\d{1,2})(?![\d./-])/g)) {
+    // Short slash dates are common at the start of archive titles. Do not
+    // treat a score or a fraction embedded in a title as a broadcast date.
+    if (m[2] === '/' && !/^[\s【[(]*$/.test(text.slice(0, m.index))) continue;
     const end = m.index + m[0].length;
     if (fullSpans.some(([s, e]) => m.index >= s && end <= e)) continue;
     const yr = 2000 + Number(m[1]);
@@ -706,7 +824,90 @@ function broadcastMatchesTopic(b, topicTokens) {
 
 const EXPLICIT_REPLAY_PART_RE = /(?:^|[\s([【_])(?:[1-9]\s*부|상편|하편|전편|후편|part\s*\d+|ep\.?\s*\d+)(?:$|[\s)\]】_])/i;
 
+// A date inside a long marathon can refer to one segment. For a regular
+// overnight stream the next date alone cannot identify the original.
+export function replayExceedsSource(replaySeconds, originalSeconds) {
+  return originalSeconds > 0 && replaySeconds > originalSeconds + Math.min(900, replaySeconds * 0.04);
+}
+
+export function fitsContinuationDate(replaySeconds, originalSeconds, title) {
+  if (!(originalSeconds > 0 && replaySeconds > 0)) return false;
+  const tolerance = Math.min(900, replaySeconds * 0.04);
+  if (originalSeconds >= 86400 || EXPLICIT_REPLAY_PART_RE.test(title)) {
+    return replaySeconds <= originalSeconds + tolerance;
+  }
+  return Math.abs(replaySeconds - originalSeconds) <= tolerance;
+}
+
+// Broadcasts occupy [start, end). An exact midnight belongs to neither a new segment nor a second date.
+export function lastBroadcastDay(endAt, startDate) {
+  const endMs = typeof endAt === 'number' ? endAt : Date.parse(endAt);
+  return toKstDate(endMs - 1) || startDate;
+}
+
+// Removed breaks shorten the archived video without changing when the live ended.
+export function recordingEnd(video, start) {
+  const end = video.actualEndTime || video.meta?.actualEndTime;
+  return end ? Date.parse(end) : start + Number(video.durationSeconds) * 1000;
+}
+
+// A recorder has its own time axis. This selects a session, never a seek offset.
+// undefined = no measured window, null = incompatible or ambiguous clocks.
+export function recordingSession(video, broadcasts) {
+  const stamp = video.actualStartTime || video.meta?.actualStartTime;
+  const finish = video.actualEndTime || video.meta?.actualEndTime;
+  if (!stamp && !finish) return;
+  const zoned = value => typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
+  const start = Date.parse(stamp);
+  if (!zoned(stamp) || !Number.isFinite(start) || (finish && !zoned(finish))) return null;
+  const end = recordingEnd(video, start);
+  const duration = end - start;
+  if (!Number.isFinite(duration) || duration <= 0) return null;
+  let session = null;
+  for (const b of broadcasts) {
+    if (b.clockKnown === false || b.details?.clockKnown === false || b.startApproximate || b.details?.startAtApproximate) continue;
+    const from = Date.parse(b.startAt);
+    const to = Date.parse(b.endAt);
+    if (!(to > from)) continue;
+    const common = Math.min(end, to) - Math.max(start, from);
+    if (common <= 0) continue;
+    if (session || b.protected || b.withdrawn || b.managerLocked || b.startApproximate ||
+        b.details?.startAtApproximate || b.details?.isApproximate ||
+        common < Math.min(to - from, duration) * 0.9) return null;
+    session = b;
+  }
+  return session;
+}
+
+export function publishedBeforeStart(stamp, startAt) {
+  // Legacy date-only feeds used UTC midnight as a placeholder.
+  return /T.*(?:Z|[+-][0-9]{2}:[0-9]{2})$/i.test(stamp) && !/T00:00:00(?:\.0+)?(?:Z|\+00:00)$/i.test(stamp)
+    && Date.parse(stamp) < Date.parse(startAt);
+}
+
+// A dated chapter title is a hint, not the timestamp or the recording date.
+const datedHeading = /^20\d\d(?:[./-]\d{1,2}[./-]\d{1,2}|년\s*\d{1,2}월\s*\d{1,2}일)[ \t]+(\p{L}[^\r\n]*)/u;
+export function replayDescriptionHeading(description, title) {
+  const text = String(description || '').normalize('NFKC').trim();
+  const match = text.match(datedHeading);
+  if (!match) return;
+  const [date] = extractTitleDateCandidates(match[0], null);
+  if (!date || /\n\s*(?:20\d\d[./년-]|(?:생)?방송\s*(?:일|날짜))/u.test(text)) return;
+  const topic = match[1].trim();
+  const subject = [title, topic].join(' ');
+  if (isOffStreamReplayTitle(subject) || /합본|모음집|총집편|하이라이트|몰아보기|편집본|업로드|공지|광고|이벤트 기간|공개일|출시|예정|협찬/u.test(subject) ||
+      [text, title].some(s => extractTitleDateCandidates(s, null).some(d => d !== date))) return;
+  const episodes = [...subject.matchAll(/(?:\b(?:ep|episode)\.?\s*(\d+)|(\d+)\s*(?:화|회차|일차))/giu)];
+  if (new Set(episodes.map(m => Number(m[1] || m[2]))).size > 1) return;
+  return {date, topic};
+}
+
 export function pairReplayToBroadcast(replayVideo, broadcastRecords) {
+  const session = recordingSession(replayVideo, broadcastRecords || []);
+  // A shifted recording needs corroboration in the context pass. Date and
+  // duration alone must not promote it to a verified caption source.
+  if (session === null || (session && Math.abs(Date.parse(session.startAt) -
+      Date.parse(replayVideo.actualStartTime || replayVideo.meta.actualStartTime)) > 60_000)) return null;
   const titleStr = String(replayVideo?.title || '');
   if (isOffStreamReplayTitle(titleStr)) {
     return null;
@@ -725,17 +926,29 @@ export function pairReplayToBroadcast(replayVideo, broadcastRecords) {
       })
     : [];
   const explicitDates = new Set(explicitFullDates.length > 0 ? explicitFullDates : yearlessDates);
+  // A dated heading may veto a different day's guess. It does not certify a pair.
+  const description = replayVideo.description ?? replayVideo.meta?.description;
+  const heading = replayDescriptionHeading(description, titleStr);
+  // Numbered installments may share the game and duration across days.
+  // Episode sequence and upload day alone cannot identify the recording.
+  if (!explicitDates.size && /(?:\d+\s*화|(?:episode|ep)\.?\s*\d+)(?![가-힣a-z0-9])/i.test(titleStr)) return null;
   const rDur = Number(replayVideo.durationSeconds || 0);
   const topicTokens = extractReplayTopicTokens(titleStr);
   const hasPartMarker = EXPLICIT_REPLAY_PART_RE.test(titleStr);
   const rStartMs = Date.parse(String(replayVideo?.startAt || ''));
+  const published = replayVideo.publishedAt || replayVideo.meta?.publishedAt;
+  const precise = !replayVideo.publishedAtApproximate && !replayVideo.meta?.publishedAtApproximate &&
+    !replayVideo.isApproximate && !replayVideo.meta?.isApproximate;
   const rPubMs = Date.parse(String(replayVideo?.publishedAt || ''));
 
   const candidates = [];
   for (const b of broadcastRecords || []) {
+    if (session && b !== session) continue;
+    if (heading && !session && b.date !== heading.date) continue;
+    if (!session && precise && publishedBeforeStart(published, b.startAt)) continue;
     if (!b.date || !pubOn) continue;
     const bStartDate = toKstDate(b.startAt) || b.date;
-    const bEndDate = toKstDate(b.endAt || b.startAt) || bStartDate;
+    const bEndDate = lastBroadcastDay(b.endAt, bStartDate);
     const isMultiDaySpan = Boolean(bStartDate && bEndDate && bEndDate > bStartDate);
     const matchedSpanDates = [...explicitDates].filter((d) => bStartDate && bEndDate && d >= bStartDate && d <= bEndDate);
     const hasExplicitDate = explicitDates.has(b.date) || matchedSpanDates.length > 0;
@@ -744,6 +957,9 @@ export function pairReplayToBroadcast(replayVideo, broadcastRecords) {
     if (hasExplicitDate ? diff > REPLAY_PAIR_EXPLICIT_LOOKBACK_DAYS : diff > REPLAY_PAIR_WINDOW_LOOKBACK_DAYS) continue;
     if (explicitDates.size > 0 && !hasExplicitDate) continue;
     const bDur = Number(b.durationSeconds || 0);
+    if (replayExceedsSource(rDur, bDur)) continue;
+    if (matchedSpanDates.length && !explicitDates.has(bStartDate) &&
+        !fitsContinuationDate(rDur, bDur, titleStr)) continue;
     const durRatio = (rDur > 0 && bDur > 0) ? (Math.min(rDur, bDur) / Math.max(rDur, bDur)) : 0;
     if (!isMultiDaySpan && bDur >= 28800 && !hasPartMarker && (rDur <= 0 || durRatio < 0.55)) {
       continue;
@@ -768,12 +984,14 @@ export function pairReplayToBroadcast(replayVideo, broadcastRecords) {
       (Number.isFinite(bEndMs) && Math.abs(rPubMs - bEndMs) <= 2 * 3_600_000)
       || (Number.isFinite(bStartMs) && Math.abs(rPubMs - bStartMs) <= 2 * 3_600_000)
     );
+    if (!hasExplicitDate && !withinStartWindow && !withinPubWindow && (diff > 1 || !hasPartMarker && durRatio < 0.95)) continue;
     if (withinStartWindow || withinPubWindow) score += 18;
     if (score >= 25) {
       candidates.push({ broadcast: b, score, explicitDate: hasExplicitDate });
     }
   }
   candidates.sort((a, b) => b.score - a.score || b.broadcast.date.localeCompare(a.broadcast.date));
+  if (candidates.length > 1 && candidates[0].score === candidates[1].score) return null;
   return candidates[0] || null;
 }
 
@@ -784,24 +1002,96 @@ export function isRunnerBlockedVttError(err) {
   return /Sign in to confirm|HTTP Error 429|HTTP Error 403|429 Too Many Requests|confirm you'?re not a bot/i.test(msg);
 }
 
-export async function buildVttDirIndex(vttCacheDir) {
+// VODMatch sidecars stay inside the workspace's vtt-cache. Never guess a
+// video from a title, or import arbitrary files from another application's workdir.
+function captionOwner(name, directoryId) {
+  const match = name.match(/^(.*?)(?:\.(ko(?:-orig|-kr)?))?\.(vtt|srt|json3|json)$/i);
+  if (!match) return;
+  // VODMatch writes <id>.native.ko.* or <id>.auto.ko.*.
+  const kind = match[1].match(/\.(native|auto)$/i)?.[1]?.toLowerCase();
+  const stem = match[1].replace(/\.(?:asr_segments|native|auto)$/i, '');
+  const bracket = stem.match(/(?:^| )\[([\w-]{11})\]$/);
+  const id = bracket?.[1] || (/^(?:[\w-]{11}|\d+)$/.test(stem) ? stem :
+    stem.match(/^(\d+)_./)?.[1] || (/^(?:audio|subtitles|track)$/i.test(stem) ? directoryId : ''));
+  if (!id || (directoryId && directoryId !== id)) return;
+  return { id, priority: (kind === 'native' ? 8 : 0) + (match[2] ? 4 : 0) + (/^(?:vtt|srt)$/i.test(match[3]) ? 2 : 1) };
+}
+
+function jsonCaptions(text, id, sidecar) {
+  const data = JSON.parse(text);
+  if (sidecar && (data?.schema_version !== 'asr_segments.v1' || String(data.video_no) !== id)) return '';
+  if ((data?.video_no != null && String(data.video_no) !== id) ||
+      (data?.videoId != null && data.videoId !== id) ||
+      (data?.video_id != null && data.video_id !== id)) return '';
+  const events = data?.events;
+  const rows = events ?? (Array.isArray(data) ? data : data?.cues ?? data?.segments ?? data?.items ?? data?.subtitles ?? data?.transcript);
+  if (!Array.isArray(rows) || rows.length > 100000) return '';
+  const clock = ms => [Math.floor(ms / 3600000), Math.floor(ms / 60000) % 60, Math.floor(ms / 1000) % 60]
+    .map(n => String(n).padStart(2,'0')).join(':') + '.' + String(ms % 1000).padStart(3,'0');
+  const cues = ['WEBVTT'];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    let start, end, body;
+    if (events) {
+      if (!Array.isArray(row.segs) || !Number.isSafeInteger(row.tStartMs) || !Number.isSafeInteger(row.dDurationMs)) continue;
+      start = row.tStartMs;
+      end = start + row.dDurationMs;
+      body = row.segs.map(s => typeof s?.utf8 === 'string' ? s.utf8 : '').join('');
+    } else {
+      const from = row.start_sec ?? row.start ?? row.from;
+      const to = row.end_sec ?? row.end ?? row.to;
+      const duration = row.duration_sec ?? row.duration;
+      if (!Number.isFinite(from) || !(Number.isFinite(to) || (to == null && Number.isFinite(duration)))) continue;
+      start = Math.round(from*1000);
+      end = Math.round((to ?? from+duration)*1000);
+      body = row.text ?? row.caption ?? row.line;
+    }
+    if (!(start >= 0 && end > start && end < 360000000) || typeof body !== 'string' || !body.trim()) continue;
+    cues.push(clock(start)+' --> '+clock(end)+'\n'+body.replace(/\s+/g,' ').trim());
+  }
+  return cues.join('\n\n');
+}
+
+async function cachedCaptions(dir, file, id) {
+  try {
+    const folder = dirname(file);
+    if (folder !== '.' && (folder !== id || !/^(?:\d+|[\w-]{11})$/.test(folder) ||
+        !(await lstat(join(dir,folder))).isDirectory())) return '';
+    if (captionOwner(basename(file),folder === '.' ? '' : folder)?.id !== id) return '';
+    const path = join(dir,file);
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 16*1024*1024) return '';
+    const text = (await readFile(path,'utf8')).replace(/^\uFEFF/, '');
+    return /\.json3?$/i.test(file) ? jsonCaptions(text,id,/\.asr_segments\.json$/i.test(file)) : text;
+  } catch { return ''; }
+}
+
+export async function buildVttDirIndex(vttCacheDir, onlyId, { includeFragments = true } = {}) {
   await mkdir(vttCacheDir, { recursive: true });
   const index = new Map();
-  let files = [];
-  try {
-    files = await readdir(vttCacheDir);
-  } catch {
-    return index;
-  }
-  for (const f of files) {
-    if (!f.endsWith('.vtt')) continue;
-    const dot = f.indexOf('.');
-    if (dot <= 0) continue;
-    const vid = f.slice(0, dot);
-    if (vid && !index.has(vid)) {
-      index.set(vid, f);
+  const files = [];
+  const collect = (entry, directoryId = '') => {
+    if (!entry.isFile()) return;
+    const source = captionOwner(entry.name, directoryId);
+    if (source && (!onlyId || source.id === onlyId)) files.push({...source,file:join(directoryId,entry.name)});
+  };
+  for (const entry of await readdir(vttCacheDir, { withFileTypes: true })) {
+    collect(entry);
+    if (entry.isDirectory() && /^(?:\d+|[\w-]{11})$/.test(entry.name) && (!onlyId || onlyId === entry.name)) {
+      const children = await readdir(join(vttCacheDir,entry.name),{withFileTypes:true}).catch(()=>[]);
+      for (const child of children) collect(child,entry.name);
     }
   }
+  files.sort((a,b) => b.priority-a.priority || a.file.localeCompare(b.file));
+  const fragments = new Map();
+  for (const {id,file} of files) {
+    if (index.has(id)) continue;
+    const text = await cachedCaptions(vttCacheDir,file,id);
+    const count = parseVttCues(text).length;
+    if (count >= MIN_COMPILATION_ALIGNED_CUES) index.set(id,file);
+    else if (includeFragments && count && !fragments.has(id)) fragments.set(id,file);
+  }
+  for (const [id,file] of fragments) if (!index.has(id)) index.set(id,file);
   return index;
 }
 
@@ -819,17 +1109,8 @@ export async function fetchVideoVttText(videoId, {
   if (vttByVideoId && vttByVideoId[videoId] !== undefined) {
     return metadataOnly ? '' : String(vttByVideoId[videoId] || '');
   }
-  const cachedFile = vttIndex ? vttIndex.get(videoId) : null;
-  if (cachedFile) {
-    return metadataOnly ? '' : readFile(join(vttCacheDir, cachedFile), 'utf8');
-  }
-  if (!vttIndex) {
-    await mkdir(vttCacheDir, { recursive: true });
-    const existingFiles = (await readdir(vttCacheDir)).filter((f) => f.startsWith(`${videoId}.`) && f.endsWith('.vtt'));
-    if (existingFiles.length > 0) {
-      return metadataOnly ? '' : readFile(join(vttCacheDir, existingFiles[0]), 'utf8');
-    }
-  }
+  const cachedFile = (vttIndex || await buildVttDirIndex(vttCacheDir, videoId)).get(videoId);
+  if (cachedFile) return metadataOnly ? '' : cachedCaptions(vttCacheDir, cachedFile, videoId);
   if (!ytDlpBin) return '';
   if (fetchBudget && fetchBudget.remaining <= 0) return '';
   if (fetchBudget) fetchBudget.remaining -= 1;
@@ -843,10 +1124,10 @@ export async function fetchVideoVttText(videoId, {
     }
     return '';
   }
-  const after = (await readdir(vttCacheDir)).filter((f) => f.startsWith(`${videoId}.`) && f.endsWith('.vtt'));
-  if (!after.length) return '';
-  if (vttIndex) vttIndex.set(videoId, after[0]);
-  return metadataOnly ? '' : readFile(join(vttCacheDir, after[0]), 'utf8');
+  const downloaded = (await buildVttDirIndex(vttCacheDir, videoId, {includeFragments:false})).get(videoId);
+  if (!downloaded) return '';
+  vttIndex?.set(videoId, downloaded);
+  return metadataOnly ? '' : cachedCaptions(vttCacheDir, downloaded, videoId);
 }
 
 const INCREMENTAL_RECENT_RETRY_MS = 3 * 3_600_000;
@@ -860,6 +1141,55 @@ async function readVttAttemptLedger(vttCacheDir) {
   }
 }
 
+// Channel folders keep their own history. Only the provider deadline is
+// shared between annual jobs for this OS user, never a channel or video ID.
+async function sharedPause(cacheDir, nowMs, deadline = 0, filename = 'youtube-until-ms') {
+  if (!cacheDir) return deadline;
+  const file = join(cacheDir, filename);
+  let saved;
+  try {
+    saved = Number(await readFile(file,'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const valid = t => Number.isSafeInteger(t) && t > nowMs && t <= 8640000000000000;
+  if (valid(saved) && saved >= deadline) return saved;
+  if (valid(deadline)) {
+    await mkdir(cacheDir,{recursive:true,mode:0o700});
+    const tmp = file + '.' + randomUUID();
+    await writeFile(tmp, String(deadline), {flag:'wx',mode:0o600});
+    await rename(tmp,file);
+  }
+  return deadline;
+}
+
+// Call under the user collection slot. Keep normal batch spacing separate from
+// an actual refusal so a waiting process can distinguish a busy slot from a ban.
+export async function reserveYoutubeBatch(cacheDir, nowMs) {
+  const filename = 'youtube-auto-after-ms';
+  if (await sharedPause(cacheDir, nowMs, 0, filename)) return false;
+  await sharedPause(cacheDir, nowMs, nowMs + 30 * 60_000, filename);
+  return true;
+}
+
+// The annual refresh and the caption-only command share the same pause.
+// Reading the deadline must never extend it.
+export async function youtubePauseUntil(stateDir, nowMs, denied = false, cacheDir, retryAfterMs = 0) {
+  const backoff = Math.max(RUNNER_BLOCK_BACKOFF_MS,retryAfterMs);
+  if (!stateDir) return sharedPause(cacheDir,nowMs,denied ? nowMs + backoff : 0);
+  const dir = join(stateDir, 'vtt-cache');
+  const ledger = await readVttAttemptLedger(dir);
+  const until = Number(ledger?._meta?.runnerBlockedUntilMs);
+  const local = Number.isSafeInteger(until) && until > nowMs ? until : 0;
+  // Publish the longest known deadline first. Other workspaces must still
+  // respect the refusal if the local attempt log cannot be updated.
+  const runnerBlockedUntilMs = await sharedPause(cacheDir,nowMs,Math.max(local, denied ? nowMs + backoff : 0));
+  if (denied && runnerBlockedUntilMs > local) {
+    await writeVttAttemptLedger(dir, { ...ledger, _meta: { runnerBlockedUntilMs, blockedAtIso: new Date(nowMs).toISOString() } });
+  }
+  return runnerBlockedUntilMs;
+}
+
 async function writeVttAttemptLedger(vttCacheDir, ledger) {
   await mkdir(vttCacheDir, { recursive: true });
   const target = join(vttCacheDir, '.vtt-attempts.json');
@@ -868,15 +1198,425 @@ async function writeVttAttemptLedger(vttCacheDir, ledger) {
   await rename(tmp, target);
 }
 
-function shouldSkipIncrementalVttDownload(ledger, videoId, publishedOn, nowMs) {
+function shouldSkipIncrementalVttDownload(ledger, videoId, publishedOn, nowMs, sweepStartedAt) {
   const rec = ledger?.[videoId];
-  if (!rec || rec.hasVtt !== false || !Number.isFinite(Number(rec.attemptedAtMs))) return false;
+  if (!rec || !Number.isFinite(Number(rec.attemptedAtMs))) return false;
+  // One annual sweep can outlast both cooldowns. Never requeue its first page
+  // ahead of unseen videos. A provider refusal records only a shared deadline.
+  if (Number.isSafeInteger(sweepStartedAt) && sweepStartedAt >= 0 && sweepStartedAt <= nowMs &&
+      Number(rec.attemptedAtMs) >= sweepStartedAt) return true;
+  if (rec.hasVtt !== false) return false;
   const pubMs = publishedOn && /^\d{4}-\d{2}-\d{2}$/.test(String(publishedOn))
     ? Date.parse(`${publishedOn}T00:00:00Z`)
     : NaN;
   const ageDays = Number.isFinite(pubMs) ? (nowMs - pubMs) / DAY_MS : 365;
-  const cooldownMs = ageDays <= 7 ? INCREMENTAL_RECENT_RETRY_MS : INCREMENTAL_ARCHIVE_RETRY_MS;
+  const transient = rec.status === 'unavailable' || rec.status === 'insufficient';
+  const cooldownMs = transient || ageDays <= 7 ? INCREMENTAL_RECENT_RETRY_MS : INCREMENTAL_ARCHIVE_RETRY_MS;
   return (nowMs - Number(rec.attemptedAtMs)) < cooldownMs;
+}
+
+// Strict matching can verify a replay date without preserving the collector
+// key. A same-day fallback only nominates a transcript, never a saved link.
+function uniqueHistorySource(replay, date, broadcasts) {
+  const seconds = replay.durationSeconds;
+  if (replay.playbackStatus !== 'playable' || replay.meta.verifiedBroadcastDate !== date ||
+      replay.meta.channelId !== replay.channelId || !replay.channelId || replay.publishedOn < date ||
+      !Number.isSafeInteger(seconds) || seconds < 1800 || isOffStreamReplayTitle(replay.title) ||
+      EXPLICIT_REPLAY_PART_RE.test(replay.title) || /합본|모음|총집편|편집본|하이라이트|몰아보기/u.test(replay.title)) return;
+  const dates = extractTitleDateCandidates(replay.title, null);
+  if (dates.length !== 1 || dates[0] !== date) return;
+
+  // A longer competing session might contain a trimmed replay. Do not
+  // break ties by nearest duration or the order the sessions were imported.
+  const possible = broadcasts.filter(b => !replayExceedsSource(seconds, b.durationSeconds));
+  if (possible.length !== 1) return;
+  const [source] = possible;
+  if (!source.publicHistory || toKstDate(source.startAt) !== date || source.durationSeconds >= 86400 ||
+      !fitsContinuationDate(seconds, source.durationSeconds, replay.title)) return;
+
+  const compact = text => String(text).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const title = compact(replay.title);
+  const mentioned = topic => topic.length >= 5 && /\p{L}/u.test(topic) &&
+    topic !== 'justchatting' && title.includes(topic);
+  const topics = source.categories.map(compact).filter(mentioned);
+  if (!topics.length || broadcasts.some(other => other !== source && (
+    other.categories.some(c => mentioned(compact(c))) || topics.some(topic => compact(other.title).includes(topic))
+  ))) return;
+  return source;
+}
+
+const CAPTION_PASSES = 4;
+
+// Bracketed titles can name a game or a series. Treat them as whole names,
+// not isolated words or substrings of a different edition.
+function bracketedTopics(title) {
+  const labels = [];
+  for (const match of title.normalize('NFKC').matchAll(/\[([^\[\]]{2,80})\]|【([^【】]{2,80})】/gu)) {
+    const text = (match[1] || match[2]).trim().toLowerCase();
+    const key = text.replace(/\s+/gu, '');
+    if (key.length < 2 || !/\p{L}/u.test(key) || GENERIC_REPLAY_TOKENS.has(key)) continue;
+    const literal = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/gu, '\\s*');
+    labels.push({key, phrase: new RegExp('(?<![\\p{L}\\p{N}])' + literal + '(?![\\p{L}\\p{N}])', 'iu')});
+  }
+  return labels;
+}
+
+// A same-day upload can come from an ongoing broadcast, but not a later one.
+// Older imports sometimes represented a date without a time as UTC midnight.
+function startsAfterUpload(edit, broadcast) {
+  if (edit.publishedOn !== broadcast.date || broadcast.startApproximate) return false;
+  const { publishedAt, publishedAtApproximate, isApproximate, publicationFromFeed } = edit.meta;
+  if (publishedAtApproximate || isApproximate ||
+      (!publicationFromFeed && /T00:00:00(?:\.0+)?(?:Z|\+00:00)$/i.test(publishedAt))) return false;
+  const clock = /T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+  return clock.test(publishedAt) && clock.test(broadcast.startAt) &&
+    toKstDate(publishedAt) === edit.publishedOn && toKstDate(broadcast.startAt) === broadcast.date &&
+    Date.parse(publishedAt) < Date.parse(broadcast.startAt);
+}
+
+function categoryConflictFor(edit, compilationEdit) {
+  const categories = Array.isArray(edit.meta?.categories)
+    ? edit.meta.categories.map(c => String(c || '').trim()).filter(c => c && c !== 'talk' && c !== '소통')
+    : [];
+  return b => !compilationEdit && categories.length > 0 && Array.isArray(b?.categories) &&
+    b.categories.length > 0 && !categories.some(c => b.categories.includes(c));
+}
+
+function formatShortCueSnippet(cues = [], startIdx = 0, endIdxExclusive = 0, maxChars = 160) {
+  const parts = [];
+  for (let idx = Math.max(0, startIdx); idx < Math.min(cues.length, endIdxExclusive); idx += 1) {
+    const t = String(cues[idx]?.text || cues[idx]?.norm || '').trim();
+    if (t) parts.push(t);
+  }
+  const joined = parts.join(' ').replace(/\s+/g, ' ').trim();
+  return joined.length > maxChars ? joined.slice(0, maxChars - 1) + '…' : joined;
+}
+
+function extractDialogueContextForIntervals(editCues = [], sourceCues = [], intervals = []) {
+  const findSpan = (cues, startSec, endSec, keyStart, keyEnd) => {
+    let lo = -1;
+    let hi = -1;
+    for (let i = 0; i < cues.length; i += 1) {
+      const c = cues[i];
+      if (!c) continue;
+      const cs = Number(c.startSec);
+      const ce = Number(c.endSec);
+      if (ce >= startSec - 1 && cs <= endSec + 1) {
+        if (lo < 0) lo = i;
+        hi = i;
+      }
+    }
+    if (lo < 0) return { before: '', matched: '', after: '' };
+    return {
+      before: formatShortCueSnippet(cues, Math.max(0, lo - 2), lo, 120),
+      matched: formatShortCueSnippet(cues, lo, hi + 1, 180),
+      after: formatShortCueSnippet(cues, hi + 1, hi + 3, 120),
+    };
+  };
+  const samples = [];
+  for (const iv of (intervals || []).slice(0, 3)) {
+    const ed = findSpan(editCues, iv.editStartSec, iv.editEndSec);
+    const sr = findSpan(sourceCues, iv.sourceStartSec, iv.sourceEndSec);
+    samples.push({
+      editStartSec: iv.editStartSec,
+      editEndSec: iv.editEndSec,
+      sourceStartSec: iv.sourceStartSec,
+      sourceEndSec: iv.sourceEndSec,
+      editBeforeText: ed.before,
+      editMatchedText: ed.matched,
+      editAfterText: ed.after,
+      sourceBeforeText: sr.before,
+      sourceMatchedText: sr.matched,
+      sourceAfterText: sr.after,
+    });
+  }
+  const freqMap = new Map();
+  for (const c of editCues || []) {
+    if (c?.norm && c.norm.length >= 6) freqMap.set(c.norm, (freqMap.get(c.norm) || 0) + 1);
+  }
+  const repeatedCueSignal = samples.some((s) => {
+    const n = String(s.editMatchedText || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    return n.length >= 8 && [...freqMap.entries()].some(([k, cnt]) => cnt >= 2 && n.includes(k));
+  });
+  return { samples, repeatedCueSignal };
+}
+
+function classifyMatchedSourceAttribution({
+  match,
+  editCues = [],
+  sourceCues = [],
+  editDurationSeconds = 0,
+  candidateRole = 'candidate',
+  hasPendingPrimary = false,
+  hostHint = null,
+} = {}) {
+  const sortedIvs = (match?.intervals || [])
+    .slice()
+    .sort((a, b) => a.editStartSec - b.editStartSec || a.sourceStartSec - b.sourceStartSec);
+  let alignedEditSec = 0;
+  let sourceInversionCount = 0;
+  for (let i = 0; i < sortedIvs.length; i += 1) {
+    const iv = sortedIvs[i];
+    alignedEditSec += Math.max(0, Number(iv.editEndSec || 0) - Number(iv.editStartSec || 0));
+    if (i > 0 && Number(sortedIvs[i - 1].sourceStartSec || 0) - Number(iv.sourceStartSec || 0) > 300) {
+      sourceInversionCount += 1;
+    }
+  }
+  alignedEditSec = Number(alignedEditSec.toFixed(2));
+  const dur = Number(editDurationSeconds || 0);
+  const coverageRatio = dur > 0 ? Number((alignedEditSec / dur).toFixed(4)) : null;
+
+  const isControlOrExcluded = candidateRole === 'comparison_control' || candidateRole === 'excluded';
+  const isInsufficientWhilePrimaryPending = candidateRole === 'insufficient_evidence' && Boolean(
+    hasPendingPrimary || hostHint?.nominatedBroadcastKeys?.length || hostHint?.nominatedReplayIds?.length,
+  );
+  const isInvertedFragment = sourceInversionCount > 0 && (
+    alignedEditSec < 180 || (coverageRatio != null && coverageRatio < 0.05)
+  );
+  const isTinyLongformFragment = dur >= 3600 && alignedEditSec < 120 && coverageRatio != null && coverageRatio < 0.01;
+  const intervalOnlyClip = Boolean(
+    isControlOrExcluded
+    || isInsufficientWhilePrimaryPending
+    || isInvertedFragment
+    || isTinyLongformFragment,
+  );
+  const { samples, repeatedCueSignal } = extractDialogueContextForIntervals(editCues, sourceCues, sortedIvs);
+  return {
+    intervalOnlyClip,
+    intervalOnlyReason: isControlOrExcluded
+      ? 'comparison_control_or_excluded_role'
+      : (isInsufficientWhilePrimaryPending
+          ? 'insufficient_candidate_while_primary_pending'
+          : (isInvertedFragment
+              ? 'non_monotonic_small_fragment'
+              : (isTinyLongformFragment ? 'tiny_longform_fragment' : null))),
+    alignedEditSec,
+    editDurationSec: dur || null,
+    coverageRatio,
+    sourceOrderMonotonic: sourceInversionCount === 0,
+    sourceInversionCount,
+    repeatedCueSignal,
+    samples,
+  };
+}
+
+// A hint prioritizes acquisition only. Subtitle proof and ambiguity checks stay independent.
+// 7-tier ranking:
+// 1) Explicit source link / filming date in description
+// 2) Host-LLM nominated replay IDs & broadcast keys
+// 3) Linked replay title / episode / bracketed series label
+// 4) Unique event / speech / cast / server / game clues
+// 5) Explicit title date / broadcast-vs-edit date proximity
+// 6) Category / recency fallback
+function captionCandidates(edit, replays, replayBroadcastMap, localOriginals, sourceList, {
+  replayBroadcastsMap = null,
+  hostHint = null,
+} = {}) {
+  const window = parseCompilationCalendarWindow(edit.title, edit.publishedOn);
+  const conflicts = categoryConflictFor(edit, window.isCompilation);
+  const normHint = normalizeHoldCandidateRoles(hostHint || {});
+  const nomBroadcastKeys = normHint.nominatedBroadcastKeys;
+  const nomBroadcastRank = new Map(nomBroadcastKeys.map((k, idx) => [k, idx]));
+  const secBroadcastKeys = normHint.secondaryBroadcastKeys;
+  const secBroadcastRank = new Map(secBroadcastKeys.map((k, idx) => [k, idx]));
+  const ctrlBroadcastSet = new Set(normHint.comparisonControlBroadcastKeys);
+  const exclBroadcastSet = new Set(normHint.excludedBroadcastKeys);
+  const insuffBroadcastSet = new Set(normHint.insufficientBroadcastKeys);
+
+  const nomReplayIds = normHint.nominatedReplayIds;
+  const nomReplayRank = new Map(nomReplayIds.map((id, idx) => [id, idx]));
+  const secReplayIds = normHint.secondaryReplayIds;
+  const secReplayRank = new Map(secReplayIds.map((id, idx) => [id, idx]));
+  const extractChzzkIds = (arr = []) => new Set(
+    arr
+      .map((x) => String(x || '').trim())
+      .map((s) => (s.startsWith('chzzk:') ? s.slice(6) : (/^\d{4,}$/.test(s) ? s : '')))
+      .filter(Boolean),
+  );
+  const ctrlChzzkVodSet = extractChzzkIds(normHint.comparisonControlIds);
+  const exclChzzkVodSet = extractChzzkIds(normHint.excludedCandidateIds);
+  const ctrlReplaySet = new Set(normHint.comparisonControlIds.filter((id) => VALID_YT_ID_RE.test(id)));
+  const exclReplaySet = new Set(normHint.excludedCandidateIds.filter((id) => VALID_YT_ID_RE.test(id)));
+  const insuffReplaySet = new Set(normHint.insufficientCandidateIds.filter((id) => VALID_YT_ID_RE.test(id)));
+
+  const eligibleForEdit = (b, allowCategoryOverride = false) => {
+    if (!b?.date) return false;
+    if (exclBroadcastSet.has(b.broadcastKey) || (b.vodId && exclChzzkVodSet.has(b.vodId))) return false;
+    const isPositiveOrControlB = nomBroadcastRank.has(b.broadcastKey) || secBroadcastRank.has(b.broadcastKey) || ctrlBroadcastSet.has(b.broadcastKey) || (b.vodId && ctrlChzzkVodSet.has(b.vodId));
+    if (!isPositiveOrControlB && !allowCategoryOverride && conflicts(b)) return false;
+    if (startsAfterUpload(edit, b)) return false;
+    const lag = dateDiffDays(edit.publishedOn, b.date);
+    return lag != null && lag >= 0 && lag <= EXTENDED_STAGE_LOOKBACK_DAYS &&
+      (!window.isCompilation || !window.startDate || !window.endDate ||
+       (b.date >= window.startDate && b.date <= window.endDate));
+  };
+
+  const hintClueText = [
+    edit.title,
+    edit.meta?.description || '',
+    ...(Array.isArray(hostHint?.observedClues) ? hostHint.observedClues : []),
+    hostHint?.matchingPoints || '',
+  ].filter(Boolean).join(' ');
+  const dates = extractTitleDateCandidates(edit.title, edit.publishedOn.slice(0, 4));
+  const topics = extractReplayTopicTokens(hintClueText);
+  const labels = bracketedTopics(edit.title);
+  const statedDates = sourceList && !sourceList.invalid ? sourceList.dates : [];
+  const sources = [];
+  for (const replay of replays) {
+    if (exclReplaySet.has(replay.videoId)) continue;
+    const candBroadcasts = replayBroadcastsMap?.get(replay.videoId)
+      || (replayBroadcastMap.get(replay.videoId) ? [replayBroadcastMap.get(replay.videoId)] : []);
+    const isHostNomRep = nomReplayRank.has(replay.videoId) || secReplayRank.has(replay.videoId);
+    const isHostCtrlRep = ctrlReplaySet.has(replay.videoId);
+    const matchedBroadcasts = candBroadcasts.filter((b) => eligibleForEdit(b, isHostNomRep || isHostCtrlRep));
+    if (!matchedBroadcasts.length) continue;
+
+    // Pick highest-relevance eligible broadcast (primary nominated, secondary nominated, then most recent).
+    const sortedMatched = matchedBroadcasts.slice().sort((a, b) => {
+      const aRank = nomBroadcastRank.has(a.broadcastKey)
+        ? nomBroadcastRank.get(a.broadcastKey)
+        : (secBroadcastRank.has(a.broadcastKey) ? 100 + secBroadcastRank.get(a.broadcastKey) : Infinity);
+      const bRank = nomBroadcastRank.has(b.broadcastKey)
+        ? nomBroadcastRank.get(b.broadcastKey)
+        : (secBroadcastRank.has(b.broadcastKey) ? 100 + secBroadcastRank.get(b.broadcastKey) : Infinity);
+      return (aRank - bRank) || String(b.date).localeCompare(String(a.date));
+    });
+    const bestB = sortedMatched[0];
+    const direct = Boolean(sourceList && !sourceList.invalid &&
+      (sourceList.youtube.has(replay.videoId) || matchedBroadcasts.some((b) => sourceList.ids.has(b.vodId))));
+    const stated = matchedBroadcasts.some((b) => statedDates.some((date) => date >= b.date && date <= lastBroadcastDay(b.endAt, b.date)));
+    const repIdx = nomReplayRank.has(replay.videoId) ? nomReplayRank.get(replay.videoId) : Infinity;
+    const secRepIdx = secReplayRank.has(replay.videoId) ? secReplayRank.get(replay.videoId) : Infinity;
+    const minBkIdx = sortedMatched.reduce((best, b) => Math.min(best, nomBroadcastRank.has(b.broadcastKey) ? nomBroadcastRank.get(b.broadcastKey) : Infinity), Infinity);
+    const minSecBkIdx = sortedMatched.reduce((best, b) => Math.min(best, secBroadcastRank.has(b.broadcastKey) ? secBroadcastRank.get(b.broadcastKey) : Infinity), Infinity);
+    const allMatchedAreControl = isHostCtrlRep || sortedMatched.every((b) =>
+      ctrlBroadcastSet.has(b.broadcastKey) || (b.vodId && ctrlChzzkVodSet.has(b.vodId)),
+    );
+    const hasInsuff = insuffReplaySet.has(replay.videoId) || sortedMatched.some((b) => insuffBroadcastSet.has(b.broadcastKey));
+    const isPrimaryNom = repIdx < Infinity || minBkIdx < Infinity;
+    const isSecondaryNom = !isPrimaryNom && (secRepIdx < Infinity || minSecBkIdx < Infinity);
+    const directLinkConflict = Boolean(direct && allMatchedAreControl);
+    // Precedence: excluded > comparison_control > primary/direct > secondary > insufficient_evidence > candidate
+    const candidateRole = allMatchedAreControl
+      ? 'comparison_control'
+      : (direct
+          ? 'primary'
+          : (isPrimaryNom
+              ? 'primary'
+              : (isSecondaryNom ? 'secondary' : (hasInsuff ? 'insufficient_evidence' : 'candidate'))));
+    const isNominated = Boolean(candidateRole === 'primary' || candidateRole === 'secondary');
+
+    const category = labels.some((label) => matchedBroadcasts.some((b) => b.categories.some((name) =>
+      name.normalize('NFKC').toLowerCase().replace(/\s+/gu, '') === label.key)));
+    const titleMatch = !category && labels.some(({ phrase }) =>
+      matchedBroadcasts.some((b) => [b.title, ...b.changeTitles, replay.title].some((text) => phrase.test(String(text || '').normalize('NFKC')))));
+    const clueHit = matchedBroadcasts.some((b) => broadcastMatchesTopic(b, topics)) || broadcastMatchesTopic(replay, topics);
+    const titleDateHit = matchedBroadcasts.some((b) => dates.includes(b.date));
+    const dayLag = dateDiffDays(edit.publishedOn, bestB.date);
+    const recencyScore = (dayLag != null && dayLag >= 0 && dayLag <= 14) ? Math.max(1, Math.ceil((14 - dayLag) / 3)) : 0;
+
+    let priority = 0;
+    const basis = [];
+    if (direct && !directLinkConflict) { priority += 160; basis.push('description_source_id'); }
+    else if (directLinkConflict) { basis.push('direct_link_conflicts_with_host_control'); }
+    if (stated && !allMatchedAreControl) { priority += 120; basis.push('description_stated_date'); }
+    if (repIdx < Infinity) { priority += 110 - Math.min(20, repIdx * 2); basis.push('host_nominated_replay'); }
+    else if (secRepIdx < Infinity) { priority += 85 - Math.min(15, secRepIdx * 2); basis.push('host_secondary_replay'); }
+    if (minBkIdx < Infinity) { priority += 96 - Math.min(20, minBkIdx * 2); basis.push('host_nominated_broadcast'); }
+    else if (minSecBkIdx < Infinity) { priority += 72 - Math.min(15, minSecBkIdx * 2); basis.push('host_secondary_broadcast'); }
+    if (category) { priority += 48; basis.push('label_category'); }
+    else if (titleMatch) { priority += 40; basis.push('replay_or_broadcast_title'); }
+    if (titleDateHit) { priority += 40; basis.push('edit_title_date'); }
+    if (clueHit) { priority += 12; basis.push('unique_clue_tokens'); }
+    if (candidateRole === 'comparison_control') {
+      priority = Math.max(1, Math.min(priority || 5, 10));
+      basis.push('host_comparison_control');
+    }
+    priority += recencyScore;
+    if (!priority && !conflicts(bestB)) priority = 1;
+
+    sources.push({
+      replay,
+      priority,
+      date: bestB.date,
+      broadcastKeys: matchedBroadcasts.map((b) => b.broadcastKey),
+      candidateRole,
+      isNominated,
+      ...(directLinkConflict ? { directLinkConflict: true } : {}),
+      basis,
+    });
+  }
+  sources.sort((a, b) => (Number(b.isNominated) - Number(a.isNominated)) || (b.priority - a.priority) || b.date.localeCompare(a.date));
+
+  const selectedSources = [];
+  const seenSrc = new Set();
+  for (const s of sources) {
+    if (!s.isNominated && s.candidateRole !== 'comparison_control' && selectedSources.length >= CAPTION_PASSES && s.priority < 30) continue;
+    if (s.isNominated && selectedSources.filter((x) => x.isNominated).length >= 12) continue;
+    if (seenSrc.has(s.replay.videoId)) continue;
+    seenSrc.add(s.replay.videoId);
+    selectedSources.push(s);
+  }
+  const eligibleLocalOriginals = localOriginals.filter((b) =>
+    !(b.vodId && exclChzzkVodSet.has(b.vodId))
+    && eligibleForEdit(b, nomBroadcastRank.has(b.broadcastKey) || secBroadcastRank.has(b.broadcastKey) || ctrlBroadcastSet.has(b.broadcastKey) || (b.vodId && ctrlChzzkVodSet.has(b.vodId))),
+  );
+  const isLocalCtrl = (b) => ctrlBroadcastSet.has(b.broadcastKey) || (b.vodId && ctrlChzzkVodSet.has(b.vodId));
+  const nominatedLocalIds = eligibleLocalOriginals
+    .filter((b) => (nomBroadcastRank.has(b.broadcastKey) || secBroadcastRank.has(b.broadcastKey)) && !isLocalCtrl(b) && b.vodId)
+    .map((b) => `chzzk:${b.vodId}`);
+  const nominatedSourceIds = [...new Set([
+    ...selectedSources.filter((s) => s.isNominated).map((s) => `youtube:${s.replay.videoId}`),
+    ...nominatedLocalIds,
+  ])];
+  const comparisonControlSourceIds = [...new Set([
+    ...selectedSources.filter((s) => s.candidateRole === 'comparison_control').map((s) => `youtube:${s.replay.videoId}`),
+    ...eligibleLocalOriginals.filter((b) => isLocalCtrl(b) && b.vodId).map((b) => `chzzk:${b.vodId}`),
+  ])];
+  const coveredBroadcastKeys = new Set([
+    ...selectedSources.flatMap((s) => s.broadcastKeys || []),
+    ...eligibleLocalOriginals.map((b) => b.broadcastKey),
+  ]);
+  const nominatedBroadcastsWithoutSource = [...new Set([...nomBroadcastKeys, ...secBroadcastKeys])].filter((k) => !coveredBroadcastKeys.has(k));
+
+  return {
+    edit,
+    sources: selectedSources,
+    local: eligibleLocalOriginals.length > 0,
+    nominatedBroadcastKeys: nomBroadcastKeys,
+    secondaryBroadcastKeys: secBroadcastKeys,
+    nominatedReplayIds: nomReplayIds,
+    secondaryReplayIds: secReplayIds,
+    comparisonControlBroadcastKeys: [...ctrlBroadcastSet],
+    comparisonControlIds: normHint.comparisonControlIds,
+    comparisonControlSourceIds,
+    excludedBroadcastKeys: [...exclBroadcastSet],
+    excludedCandidateIds: normHint.excludedCandidateIds,
+    insufficientBroadcastKeys: [...insuffBroadcastSet],
+    insufficientCandidateIds: normHint.insufficientCandidateIds,
+    nominatedSourceIds,
+    nominatedBroadcastsWithoutSource,
+  };
+}
+
+export async function runRecapCaptions(workspaceDir, {
+  from, end, nowMs, rootDir, fetchFn, runner, toolsDir, resume = false, automatic = false, sweepStartedAt,
+  includeReviewEdits = false, reviewedEditIds, hostHeldHintsByEditId = null, restrictedVideoIds = [], youtubeCacheDir,
+} = {}) {
+  const result = await runVodMatchVtt(workspaceDir, {
+    rootDir, nowMs, fetch: fetchFn,
+    recapWindow: { from, end, resume, automatic, sweepStartedAt, runner, toolsDir, includeReviewEdits, reviewedEditIds, hostHeldHintsByEditId, restrictedVideoIds, youtubeCacheDir },
+    skipDownload: true, incremental: true,
+  });
+  const warnings = [];
+  if (result.sourceChanged) warnings.push('자막을 대조하는 중에 기록이 변경되어 남은 연결을 보류했습니다.');
+  if (result.runnerBlocked && fetchFn !== null) warnings.push('공개 자막 요청이 제한되어 추가 조회를 멈췄습니다. 확보한 자막은 대조에 사용했습니다.');
+  if (result.editsWithoutOriginal) warnings.push(`원방송과 대조할 수 있는 다시보기나 저장된 원본 자막이 없는 편집본이 ${result.editsWithoutOriginal}편입니다.`);
+  if (result.editsAwaitingCaptions) warnings.push(`편집본 ${result.editsAwaitingCaptions}편의 자막 조회가 남았습니다. 다음 수집에서 저장된 자막을 재사용합니다.`);
+  if (result.editsEvaluated > result.alignedEdits) {
+    warnings.push(`대조 대상 편집본 ${result.editsEvaluated}편 중 자막 확보 ${result.editsWithCaptions}편, 원본 자막 대조 ${result.editsWithSources}편, 자막으로 확정 ${result.alignedEdits}편입니다.`);
+  }
+  return { ...result, warnings };
 }
 
 export async function runVodMatchVtt(workspaceDir, {
@@ -889,6 +1629,7 @@ export async function runVodMatchVtt(workspaceDir, {
   execFileFn = defaultExecFile,
   fetch = globalThis.fetch,
   skipDownload = false,
+  recapWindow = null,
   skipReplayDownload = skipDownload,
   skipEditDownload = skipDownload,
   incremental = false,
@@ -900,7 +1641,7 @@ export async function runVodMatchVtt(workspaceDir, {
   const nowIso = new Date(nowMs).toISOString();
   const lookbackMonths = Math.max(1, Number(months) || 12);
   const lookbackDays = lookbackMonths === 12 ? EXTENDED_STAGE_LOOKBACK_DAYS : Math.round(lookbackMonths * 30.5);
-  const minDate = new Date(nowMs + 9 * 3_600_000 - lookbackDays * DAY_MS).toISOString().slice(0, 10);
+  const minDate = recapWindow?.from || new Date(nowMs + 9 * 3_600_000 - lookbackDays * DAY_MS).toISOString().slice(0, 10);
   const attemptLedger = (incremental || !vttByVideoId) ? await readVttAttemptLedger(vttCacheDir) : {};
   let ledgerDirty = false;
   let runnerBlocked = Boolean(
@@ -943,7 +1684,7 @@ export async function runVodMatchVtt(workspaceDir, {
             ...(attemptLedger._meta && typeof attemptLedger._meta === 'object' ? attemptLedger._meta : {}),
             runnerBlockedUntilMs: nowMs + RUNNER_BLOCK_BACKOFF_MS,
             blockedAtIso: nowIso,
-            blockedReason: String(err?.message || 'runner_ip_blocked').slice(0, 180),
+            blockedReason: 'public_captions_restricted',
           };
           ledgerDirty = true;
         }
@@ -960,7 +1701,7 @@ export async function runVodMatchVtt(workspaceDir, {
   };
 
   let ytDlpBin = '';
-  if (!vttByVideoId && (!skipReplayDownload || !skipEditDownload)) {
+  if (!recapWindow && !vttByVideoId && (!skipReplayDownload || !skipEditDownload)) {
     try {
       const binRes = await ensureYtDlpBinary(workspaceDir, {
         provider: 'subtitle_vtt',
@@ -976,20 +1717,22 @@ export async function runVodMatchVtt(workspaceDir, {
 
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
+    const startVersion = recapWindow && store.sqlite.prepare('PRAGMA data_version').get().data_version;
     const [{ results: recordRows }, { results: videoRows }, { results: existingRelRows }] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
          FROM broadcast_records WHERE local_date >= ? AND ended_ms <= ? ORDER BY local_date DESC`
       ).bind(minDate, nowMs).all(),
       store.DB.prepare(
-        `SELECT platform, video_id, channel_id, title, published_on, metadata_json, video_kind, match_status
+        `SELECT platform, video_id, channel_id, title, published_on, metadata_json, video_kind, match_status, playback_status
          FROM dayline_archive_videos
          WHERE platform = 'youtube'
            AND COALESCE(playback_status, '') <> 'withdrawn'
            AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
            AND (published_on IS NULL OR published_on >= ?)
+           AND (? IS NULL OR published_on <= ?)
          ORDER BY published_on DESC`
-      ).bind(minDate).all(),
+      ).bind(minDate, recapWindow?.end ?? null, recapWindow?.end ?? null).all(),
       store.DB.prepare(
         `SELECT video_id, local_date, relation, evidence FROM dayline_archive_relations WHERE platform = 'youtube'`
       ).all(),
@@ -1005,19 +1748,28 @@ export async function runVodMatchVtt(workspaceDir, {
       const categories = [...new Set([r.category, ...changeCats].map((c) => String(c || '').trim()).filter((c) => c && c !== 'talk' && c !== '소통'))];
       return {
         recordId: String(r.record_id),
+        protected: Boolean(details.withdrawn || details.managerLocked),
+        publicHistory: r.source === 'collector' && details.historySource === 'chhez' &&
+          details.broadcastId === 'record:collector:history_' + sMs && r.record_id === 'history_' + sMs &&
+          !details.managerLocked && !details.withdrawn,
         broadcastKey: details.broadcastId || (vodId ? `chzzk:${vodId}` : `record:${r.source}:${r.record_id}`),
         vodId,
         date: r.local_date,
         startAt: r.start_at,
+        clockKnown: details.clockKnown !== false && details.startAtApproximate !== true,
+        startApproximate: Boolean(details.startAtApproximate || details.isApproximate || details.clockKnown === false),
         endAt: r.end_at,
-        durationSeconds: (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs) ? Math.round((eMs - sMs) / 1000) : 0,
+        durationSeconds: details.durationKnown === false ? 0 : ((Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs) ? Math.round((eMs - sMs) / 1000) : 0),
         title: r.title || '',
         category: r.category || '',
         categories,
+        changeTitles: recapWindow && details.historySource === 'chhez' && Array.isArray(details.changes)
+          ? details.changes.filter(c => typeof c?.title === 'string' && Date.parse(c.at) >= sMs && Date.parse(c.at) < eMs)
+              .map(c => c.title) : [],
       };
     });
-    const eligibleBroadcasts = broadcasts.filter((b) => !isScheduleOrFragmentBroadcast(b));
-    const eligibleVodIds = new Set(eligibleBroadcasts.map((b) => b.vodId).filter(Boolean));
+    const eligibleBroadcasts = broadcasts.filter((b) => !isScheduleOrFragmentBroadcast(b)
+      && (!recapWindow || b.date <= recapWindow.end));
 
     const relByVideo = new Map();
     for (const r of existingRelRows || []) {
@@ -1038,6 +1790,7 @@ export async function runVodMatchVtt(workspaceDir, {
         durationSeconds: meta.durationSeconds ?? null,
         videoKind: v.video_kind || (meta.isShort ? 'youtube_short' : 'youtube_edit'),
         matchStatus: v.match_status || 'unmatched',
+        playbackStatus: v.playback_status,
         meta,
       };
       if (item.videoKind === 'youtube_full_replay' || item.videoKind === 'full_replay') {
@@ -1047,18 +1800,308 @@ export async function runVodMatchVtt(workspaceDir, {
       }
     }
 
-    // Immutability guard: evaluate edits that do NOT already have verified/multi/inferred/existing broadcast_edit links.
+    // Load effective Host-LLM hints early so both incremental delta detection and
+    // candidate role routing (primary vs secondary vs comparison_control vs excluded) share one source.
+    let effectiveHostHints = (recapWindow?.hostHeldHintsByEditId && typeof recapWindow.hostHeldHintsByEditId === 'object')
+      ? recapWindow.hostHeldHintsByEditId
+      : null;
+    if (!effectiveHostHints && !vttByVideoId) {
+      try {
+        const receiptRaw = JSON.parse(await readFile(join(paths.stateDir, 'annual-review-receipt.json'), 'utf8'));
+        const reviewedEdits = receiptRaw?.reviewedEdits && typeof receiptRaw.reviewedEdits === 'object' ? receiptRaw.reviewedEdits : {};
+        const replayIdSetLocal = new Set(replays.map((r) => r.videoId));
+        const built = {};
+        for (const [eid, ent] of Object.entries(reviewedEdits)) {
+          if (ent?.outcome !== 'held') continue;
+          const audit = ent.reviewAudit && typeof ent.reviewAudit === 'object' ? ent.reviewAudit : {};
+          built[eid] = buildHostHintFromAudit(eid, audit, ent, replayIdSetLocal);
+        }
+        if (Object.keys(built).length > 0) effectiveHostHints = built;
+      } catch {
+        // Optional receipt not present.
+      }
+    }
+
+    // Keep fragments for transcript previews, but they cannot satisfy matching or
+    // prevent the next acquisition from supplying a complete track.
+    const vttIndex = !vttByVideoId ? await buildVttDirIndex(vttCacheDir, undefined, {includeFragments:false}) : null;
+    const hasCachedVtt = (vid) => (vttByVideoId ? Boolean(vttByVideoId[vid]) : Boolean(vttIndex?.has(vid)));
+
+    // Reconcile any previously auto-inferred VTT episode link that now conflicts with
+    // Host-LLM comparison_control/excluded roles or structural interval_only_clip criteria.
+    if (recapWindow && !reverify) {
+      for (const edit of edits) {
+        const { videoId, matchStatus, meta, durationSeconds } = edit;
+        if (meta.managerLocked || meta.withdrawn || meta.agentStandaloneLocked || meta.verifiedBroadcastDate || meta.verifiedBroadcastDates?.length) {
+          continue;
+        }
+        if (matchStatus !== 'inferred' || meta.matchProof !== 'vtt_8gram_replay_verified_session_inferred') continue;
+        const hint = effectiveHostHints?.[videoId] || null;
+        const ivRows = store.sqlite.prepare(
+          `SELECT interval_id, broadcast_id, source_platform, source_video_id, edit_start_sec, edit_end_sec, source_start_sec, source_end_sec, attribution_tier, assembly_revision
+             FROM dayline_vodmatch_intervals WHERE edit_platform = 'youtube' AND edit_video_id = ? AND status = 'verified'
+             ORDER BY edit_start_sec, source_start_sec`,
+        ).all(videoId);
+        if (!ivRows.length) continue;
+        const bySrc = new Map();
+        for (const r of ivRows) {
+          const sk = `${r.source_platform}:${r.source_video_id}`;
+          if (!bySrc.has(sk)) bySrc.set(sk, []);
+          bySrc.get(sk).push(r);
+        }
+        const ctrlSet = new Set([
+          ...(hint?.comparisonControlIds || []).map((id) => (VALID_YT_ID_RE.test(id) ? `youtube:${id}` : id)),
+          ...(hint?.comparisonControlBroadcastKeys || []),
+          ...(hint?.excludedCandidateIds || []).map((id) => (VALID_YT_ID_RE.test(id) ? `youtube:${id}` : id)),
+          ...(hint?.excludedBroadcastKeys || []),
+        ]);
+        const editCuesForCtx = hasCachedVtt(videoId)
+          ? parseVttCues(await fetchVideoVttText(videoId, { workspaceDir, vttCacheDir, vttByVideoId, vttIndex }).catch(() => ''))
+          : [];
+        const srcClasses = [];
+        for (const [sk, list] of bySrc.entries()) {
+          const bId = list[0]?.broadcast_id || '';
+          const role = (ctrlSet.has(sk) || (bId && ctrlSet.has(bId))) ? 'comparison_control' : 'candidate';
+          const srcCuesForCtx = hasCachedVtt(list[0]?.source_video_id)
+            ? parseVttCues(await fetchVideoVttText(list[0].source_video_id, { workspaceDir, vttCacheDir, vttByVideoId, vttIndex }).catch(() => ''))
+            : [];
+          const ev = classifyMatchedSourceAttribution({
+            match: {
+              intervals: list.map((iv) => ({
+                editStartSec: iv.edit_start_sec,
+                editEndSec: iv.edit_end_sec,
+                sourceStartSec: iv.source_start_sec,
+                sourceEndSec: iv.source_end_sec,
+              })),
+            },
+            editCues: editCuesForCtx,
+            sourceCues: srcCuesForCtx,
+            editDurationSeconds: durationSeconds,
+            candidateRole: role,
+            hostHint: hint,
+          });
+          srcClasses.push({ sk, bId, list, ev, role });
+        }
+        if (srcClasses.length > 0 && srcClasses.every((x) => x.ev.intervalOnlyClip)) {
+          await store.withTransaction(async () => {
+            for (const x of srcClasses) {
+              for (const iv of x.list) {
+                await store.DB.prepare(
+                  `UPDATE dayline_vodmatch_intervals SET attribution_tier = 'partial_interval_only', updated_at = ? WHERE interval_id = ?`,
+                ).bind(nowIso, iv.interval_id).run();
+              }
+            }
+            await store.DB.prepare(
+              `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit' AND evidence LIKE '%replay_vtt_verified:%'`,
+            ).bind(videoId).run();
+            const nextMeta = { ...meta };
+            delete nextMeta.broadcastDates;
+            delete nextMeta.broadcastKeys;
+            delete nextMeta.verifiedReplayVideoIds;
+            nextMeta.matchStatus = 'unmatched';
+            nextMeta.matchProof = 'vtt_interval_only_needs_episode_review';
+            nextMeta.vodmatchIntervalOnly = true;
+            await store.DB.prepare(
+              `UPDATE dayline_archive_videos SET match_status = 'unmatched', metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`,
+            ).bind(JSON.stringify(nextMeta), videoId).run();
+            edit.matchStatus = 'unmatched';
+            edit.meta = nextMeta;
+          });
+          relByVideo.set(
+            videoId,
+            (relByVideo.get(videoId) || []).filter((r) => !(r.relation === 'broadcast_edit' && String(r.evidence || '').includes('replay_vtt_verified:'))),
+          );
+          if (attemptLedger._comparisons?.[videoId]) {
+            const oldComp = attemptLedger._comparisons[videoId];
+            const nomBks = [...new Set([...(hint?.nominatedBroadcastKeys || []), ...(hint?.secondaryBroadcastKeys || [])])];
+            const nomRepIds = [...new Set([...(hint?.nominatedReplayIds || []), ...(hint?.secondaryReplayIds || [])])];
+            const nomSids = nomRepIds
+              .map((id) => `youtube:${id}`)
+              .filter((sid) => !ctrlSet.has(sid));
+            const ctrlSids = (hint?.comparisonControlIds || []).map((id) => (VALID_YT_ID_RE.test(id) ? `youtube:${id}` : id));
+            const prevCompared = new Set(Array.isArray(oldComp.comparedSourceIds) ? oldComp.comparedSourceIds : []);
+            const nextNomSids = nomSids.length
+              ? nomSids
+              : (Array.isArray(oldComp.nominatedSourceIds) ? oldComp.nominatedSourceIds.filter((sid) => !ctrlSet.has(sid)) : []);
+            const coveredRepBks = new Set();
+            for (const bKey of nomBks) {
+              for (const [vid, rList] of relByVideo.entries()) {
+                if (rList.some((r) => r.relation === 'broadcast_replay' && String(r.evidence || '').includes(`target:${bKey}`))) {
+                  if (!ctrlSet.has(`youtube:${vid}`)) {
+                    coveredRepBks.add(bKey);
+                    if (!nextNomSids.includes(`youtube:${vid}`)) nextNomSids.push(`youtube:${vid}`);
+                  }
+                }
+              }
+            }
+            const nextWithoutSrc = nomBks.length
+              ? nomBks.filter((k) => !coveredRepBks.has(k) && !ctrlSet.has(k))
+              : (Array.isArray(oldComp.nominatedBroadcastsWithoutSource) ? oldComp.nominatedBroadcastsWithoutSource.filter((k) => !ctrlSet.has(k)) : []);
+            attemptLedger._comparisons[videoId] = {
+              ...oldComp,
+              evaluatedAtMs: nowMs,
+              ...(nomBks.length ? { nominatedBroadcastKeys: nomBks } : {}),
+              nominatedSourceIds: nextNomSids,
+              ...(ctrlSids.length ? { comparisonControlSourceIds: ctrlSids } : {}),
+              nominatedBroadcastsWithoutSource: nextWithoutSrc,
+              comparedNominatedSourceIds: nextNomSids.filter((sid) => prevCompared.has(sid)),
+              pendingNominatedSourceIds: nextNomSids.filter((sid) => !prevCompared.has(sid)),
+              outcome: 'interval_only_clip',
+              sessionVerified: false,
+              alignedIntervalEvidence: srcClasses.map((x) => ({
+                sourceKey: x.sk,
+                broadcastKey: x.bId || null,
+                candidateRole: x.role,
+                attributionTier: 'partial_interval_only',
+                ...x.ev,
+              })),
+            };
+            ledgerDirty = true;
+          }
+        }
+      }
+    }
+
+    // Only recap checks ties across the entire window and rejects unverified replay pairs.
+    // A chapter guess is replaceable there, never a review, lock or existing alignment.
+    const protectedCuration = key => store.sqlite.prepare(
+      "SELECT 1 FROM dayline_curations WHERE broadcast_key=? AND (manager_locked=1 OR withdrawn=1 OR curation_source='manager')"
+    ).get(key);
+    // Revisit only our own automatic subtitle links when the edit is longer
+    // than all linked streams put together, or when incremental nominated sources arrive.
+    const partials = new Map();
+    const allowOnlineCaptionScan = Boolean(recapWindow && typeof fetch === 'function' && !skipReplayDownload);
+    const resolvedReplayIdsByBk = new Map();
+    for (const [vid, rList] of relByVideo.entries()) {
+      for (const r of rList) {
+        if (r.relation !== 'broadcast_replay') continue;
+        for (const m of String(r.evidence || '').matchAll(/(?:^|\s)target:(\S+)/g)) {
+          const bk = m[1];
+          if (!resolvedReplayIdsByBk.has(bk)) resolvedReplayIdsByBk.set(bk, []);
+          resolvedReplayIdsByBk.get(bk).push(vid);
+        }
+      }
+    }
+    function canExtend(edit, links) {
+      const {meta,videoId,durationSeconds,matchStatus} = edit;
+      if (!recapWindow || meta.managerLocked || meta.withdrawn || meta.agentStandaloneLocked ||
+          meta.verifiedIntervals?.length || meta.verifiedBroadcastDate || meta.verifiedBroadcastDates?.length ||
+          meta.videoId !== videoId || edit.playbackStatus !== 'playable') return false;
+
+      if (['verified_broadcast','multi_broadcast'].includes(matchStatus) &&
+          meta.matchProof === 'vtt_8gram_offset_shortlist' && meta.matchStatus === matchStatus && durationSeconds > 0) {
+        const prior = links.filter(l => l.relation !== 'upload');
+        if (prior.length && prior.length === meta.broadcastDates?.length &&
+            !prior.some(l => l.relation !== 'broadcast_edit' || !meta.broadcastDates.includes(l.local_date))) {
+          const rows = store.sqlite.prepare(`SELECT interval_id,broadcast_id,source_platform,source_video_id,edit_start_sec,edit_end_sec,source_start_sec,source_end_sec,
+            source_id,assembly_job_id,assembly_revision,attribution_tier,status FROM dayline_vodmatch_intervals
+            WHERE edit_platform='youtube' AND edit_video_id=?`).all(videoId);
+          const keys = new Set(rows.map(i => i.broadcast_id));
+          if (keys.size === prior.length && !rows.some(i => i.status !== 'verified' || i.source_id !== 'vtt-align' ||
+              i.assembly_job_id !== 'cva-dayline-vtt') &&
+              (!meta.broadcastKeys?.length || (keys.size === meta.broadcastKeys.length && !meta.broadcastKeys.some(k => !keys.has(k))))) {
+            let total = 0;
+            let okAll = true;
+            for (const key of keys) {
+              const b = eligibleBroadcasts.find(b => b.broadcastKey === key);
+              if (!b?.durationSeconds || b.protected || protectedCuration(key) ||
+                  !prior.some(l => l.local_date === b.date && l.evidence?.startsWith('target:'+key+' Cue-aligned transcript verified ('))) {
+                okAll = false;
+                break;
+              }
+              total += b.durationSeconds;
+            }
+            if (okAll && replayExceedsSource(durationSeconds,total)) {
+              partials.set(videoId, {mode:'full_verify_extend', rows, keys, priorComp: null, previousComparedSet: new Set()});
+              return true;
+            }
+          }
+        }
+      }
+
+      const compEntry = attemptLedger?._comparisons?.[videoId] || null;
+      const hostHint = effectiveHostHints?.[videoId] || null;
+      const nomBks = [
+        ...(hostHint?.nominatedBroadcastKeys || []),
+        ...(hostHint?.secondaryBroadcastKeys || []),
+        ...(Array.isArray(compEntry?.nominatedBroadcastKeys) ? compEntry.nominatedBroadcastKeys : []),
+        ...(Array.isArray(compEntry?.nominatedBroadcastsWithoutSource) ? compEntry.nominatedBroadcastsWithoutSource : []),
+      ];
+      const resolvedBroadcastReplayIds = [...new Set(nomBks.flatMap((bk) => resolvedReplayIdsByBk.get(bk) || []))];
+      const delta = hasIncrementalVttDelta({
+        editId: videoId,
+        meta,
+        compEntry,
+        hostHint,
+        resolvedBroadcastReplayIds,
+        vttIndex,
+        allowOnlineFetch: allowOnlineCaptionScan,
+        attemptLedger,
+        nowMs,
+        hasEpisodeRelation: links.some((l) => l.relation === 'broadcast_edit'),
+        isManagerProtected: Boolean(meta.managerLocked || meta.withdrawn || meta.agentStandaloneLocked),
+      });
+      if (!delta.needed) return false;
+      const rows = store.sqlite.prepare(`SELECT interval_id,broadcast_id,source_platform,source_video_id,edit_start_sec,edit_end_sec,source_start_sec,source_end_sec,
+        source_id,assembly_job_id,assembly_revision,attribution_tier,status FROM dayline_vodmatch_intervals
+        WHERE edit_platform='youtube' AND edit_video_id=? AND status='verified'`).all(videoId);
+      const keys = new Set(rows.filter((i) => i.attribution_tier !== 'partial_interval_only' && i.attribution_tier !== 'interval_only_clip').map((i) => i.broadcast_id));
+      if ([...keys].some((k) => protectedCuration(k))) return false;
+      const previousComparedSet = new Set(Array.isArray(compEntry?.comparedSourceIds) ? compEntry.comparedSourceIds : []);
+      partials.set(videoId, {
+        mode: 'incremental_vtt',
+        rows,
+        keys,
+        priorComp: compEntry,
+        previousComparedSet,
+        promotedSourceSet: new Set(delta.promotedSourceIds || []),
+      });
+      return true;
+    }
+    const chapterLinks = new Map();
     const unmatchedEdits = edits
-      .filter((e) => (e.meta?.agentStandaloneLocked !== true && e.meta?.managerLocked !== true && e.meta?.withdrawn !== true) || reverify)
-      .filter((e) => !['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(e.matchStatus))
-      .filter((e) => !(relByVideo.get(e.videoId) || []).some((r) => r.relation === 'broadcast_edit'))
+      .filter(e => !recapWindow?.reviewedEditIds || recapWindow.reviewedEditIds.has(e.videoId))
+      .filter(e => !e.meta.managerLocked && !e.meta.withdrawn && (reverify || !e.meta.agentStandaloneLocked))
+      .filter(edit => {
+        const {videoId,matchStatus,meta,playbackStatus} = edit;
+        const links = relByVideo.get(videoId) || [];
+        if (canExtend(edit,links)) return true;
+        if (meta.vodmatchIntervalOnly && attemptLedger?._comparisons?.[videoId] && !reverify) {
+          return false;
+        }
+        if (matchStatus !== 'inferred') {
+          if (matchStatus === 'held' && recapWindow?.reviewedEditIds?.has(videoId)) return true;
+          return !['verified', 'verified_broadcast', 'multi_broadcast', 'held'].includes(matchStatus) &&
+            !links.some(r => r.relation === 'broadcast_edit');
+        }
+        if (!recapWindow || playbackStatus !== 'playable' || meta.agentStandaloneLocked || meta.matchProof !== 'chapter_context' ||
+            meta.videoId !== videoId || meta.matchStatus !== matchStatus || meta.verifiedIntervals?.length ||
+            meta.verifiedBroadcastDate || meta.verifiedBroadcastDates?.length ||
+            !Array.isArray(meta.broadcastDates) || meta.broadcastDates.length !== 1 ||
+            !Array.isArray(meta.broadcastKeys) || meta.broadcastKeys.length !== 1 ||
+            !/^chzzk:[1-9]\d*$/.test(meta.broadcastKeys[0])) return false;
+        const [link, other] = links.filter(r => r.relation !== 'upload');
+        if (other || link?.relation !== 'broadcast_edit' || link.local_date !== meta.broadcastDates[0] ||
+            link.evidence !== 'strict_vodmatch_lite:chapter_context target:' + meta.broadcastKeys[0] ||
+            store.sqlite.prepare("SELECT 1 FROM dayline_vodmatch_intervals WHERE edit_platform='youtube' AND edit_video_id=?").get(videoId)) return false;
+        const sources = eligibleBroadcasts.filter(b => b.broadcastKey === meta.broadcastKeys[0]);
+        if (sources.length !== 1 || sources[0].protected || sources[0].date !== link.local_date ||
+            protectedCuration(sources[0].broadcastKey)) return false;
+        chapterLinks.set(videoId, link);
+        return true;
+      })
       .slice(0, Number.isFinite(Number(maxEdits)) ? Math.max(0, Number(maxEdits)) : edits.length);
 
+    const captionTargetIds = unmatchedEdits.map((e) => e.videoId);
+    const captionTargetSet = new Set(captionTargetIds);
+    const captionRequestedSet = new Set();
+    const captionNewlyLinkedSet = new Set();
+    const pairedReplayIdSet = new Set();
     const compilationWindows = unmatchedEdits
       .map((e) => parseCompilationCalendarWindow(e.title, e.publishedOn))
       .filter((w) => w.isCompilation && w.startDate && w.endDate);
     const inCompilationWindow = (dateStr) => Boolean(dateStr && compilationWindows.some((w) => dateStr >= w.startDate && dateStr <= w.endDate));
-    const orderedReplays = (compilationWindows.length && Number.isFinite(Number(maxReplays)))
+    const orderedReplays = (!recapWindow && compilationWindows.length && Number.isFinite(Number(maxReplays)))
       ? [
           ...replays.filter((rep) => {
             const paired = pairReplayToBroadcast(rep, broadcasts);
@@ -1072,16 +2115,111 @@ export async function runVodMatchVtt(workspaceDir, {
       : replays;
 
     // 1. Pair replay videos against broadcast_records.
+    // Separate Tier 1 (comparison candidate eligibility) from Tier 3 (replay<->session verification):
+    // Grounded Host-LLM `inferred` replays MUST enter replayBroadcastMap as VTT comparison candidates
+    // without promoting rep.matchStatus to verified.
     const replayBroadcastMap = new Map();
+    const replayBroadcastsMap = new Map();
+    const replayAttributionTierMap = new Map();
+    let replayChannel;
     let pairedReplays = 0;
-    const boundedReplays = Number.isFinite(Number(maxReplays)) ? orderedReplays.slice(0, Math.max(0, Number(maxReplays))) : orderedReplays;
+    const boundedReplays = orderedReplays;
+    const resolveTargetBroadcasts = (rels) => {
+      const targetKeys = [];
+      for (const rel of rels) {
+        for (const m of String(rel?.evidence || '').matchAll(/(?:^|\s)target:(\S+)/g)) {
+          if (m[1]) targetKeys.push(m[1]);
+        }
+      }
+      if (!targetKeys.length) return [];
+      const keySet = new Set(targetKeys);
+      return eligibleBroadcasts.filter((b) => keySet.has(b.broadcastKey));
+    };
+    const isWeakAutoReplayEvidence = (evidence) => /vtt_replay_window_pair|topic_duration_replay_pair/i.test(String(evidence || ''));
+
     for (const rep of boundedReplays) {
-      if ((rep.meta?.agentStandaloneLocked === true || rep.meta?.managerLocked === true || rep.meta?.withdrawn === true) && !reverify) continue;
+      if (rep.matchStatus === 'held' || rep.meta.managerLocked || rep.meta.withdrawn || (!reverify && rep.meta.agentStandaloneLocked)) continue;
       const allRepRels = relByVideo.get(rep.videoId) || [];
       const existingRels = allRepRels.filter((r) => r.relation === 'broadcast_replay');
       const existingDate = existingRels[0]?.local_date || '';
-      const isProtectedReplay = rep.matchStatus === 'inferred'
-        || rep.matchStatus === 'held'
+      const session = recordingSession(rep, broadcasts);
+      const targetMatches = resolveTargetBroadcasts(existingRels);
+      const isInferredReplay = rep.matchStatus === 'inferred';
+
+      if (recapWindow) {
+        if (!existingRels.length) continue;
+        if (existingRels.every((r) => isWeakAutoReplayEvidence(r.evidence))) continue;
+
+        if (isInferredReplay) {
+          // Grounded Host-LLM / explicit inferred replays remain `inferred` (Tier 3),
+          // but participate in Tier 1 Edit<->Replay VTT acquisition and alignment.
+          let candidateBroadcasts = targetMatches.length ? targetMatches : [];
+          if (!candidateBroadcasts.length && existingDate) {
+            const origins = broadcasts.filter((b) => b.date === existingDate && (!session || b === session));
+            candidateBroadcasts = origins.filter((b) => eligibleBroadcasts.includes(b));
+          }
+          if (!candidateBroadcasts.length) continue;
+          replayBroadcastMap.set(rep.videoId, candidateBroadcasts[0]);
+          replayBroadcastsMap.set(rep.videoId, candidateBroadcasts);
+          const isSyntheticReplayBroadcast = candidateBroadcasts.length === 1 &&
+            candidateBroadcasts[0].broadcastKey === `record:youtube_replay:${rep.videoId}` &&
+            candidateBroadcasts[0].clockKnown === true;
+          replayAttributionTierMap.set(rep.videoId, isSyntheticReplayBroadcast ? 'verified_session' : 'inferred_session');
+          continue;
+        }
+
+        if (session === null || existingRels.length > 1) continue;
+        if (rep.meta.matchProof === 'public_history_replay_clock') continue;
+        if (!['verified', 'verified_broadcast'].includes(rep.matchStatus)) continue;
+        const target = existingRels[0]?.evidence?.match(/(?:^|\s)target:(\S+)/)?.[1];
+        const origins = existingDate ? broadcasts.filter(b => b.date === existingDate &&
+          (!target || b.broadcastKey === target) && (!session || b === session)) : [];
+        const evidence = existingRels[0].evidence || '';
+        const matches = origins.filter(b => eligibleBroadcasts.includes(b));
+        if (matches.length === 1) {
+          replayBroadcastMap.set(rep.videoId, matches[0]);
+          replayBroadcastsMap.set(rep.videoId, matches);
+          replayAttributionTierMap.set(rep.videoId, matches[0].clockKnown !== false ? 'verified_session' : 'inferred_session');
+        } else if (matches.length > 1 && evidence === 'strict_vodmatch_lite:explicit_stated_date') {
+          const source = uniqueHistorySource(rep, existingDate, broadcasts.filter(b => b.date === existingDate));
+          if (!source || !matches.includes(source)) continue;
+          if (replayChannel === undefined) {
+            try { replayChannel = JSON.parse(await readFile(paths.configPath, 'utf8')).streamer?.youtubeVodChannelId || ''; }
+            catch (error) {
+              if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+              replayChannel = '';
+            }
+          }
+          if (rep.channelId !== replayChannel || protectedCuration(source.broadcastKey)) continue;
+          replayBroadcastMap.set(rep.videoId, source);
+          replayBroadcastsMap.set(rep.videoId, [source]);
+          replayAttributionTierMap.set(rep.videoId, source.clockKnown !== false ? 'verified_session' : 'inferred_session');
+        }
+        continue;
+      }
+
+      if (isInferredReplay) {
+        if (existingRels.length && !existingRels.every((r) => isWeakAutoReplayEvidence(r.evidence))) {
+          let candidateBroadcasts = targetMatches.length ? targetMatches : [];
+          if (!candidateBroadcasts.length && existingDate) {
+            candidateBroadcasts = broadcasts.filter((b) => b.date === existingDate && (!session || b === session) && eligibleBroadcasts.includes(b));
+          }
+          if (candidateBroadcasts.length) {
+            replayBroadcastMap.set(rep.videoId, candidateBroadcasts[0]);
+            replayBroadcastsMap.set(rep.videoId, candidateBroadcasts);
+            replayAttributionTierMap.set(rep.videoId, 'inferred_session');
+          }
+        }
+        continue;
+      }
+
+      if (rep.meta.matchProof === 'public_history_replay_clock') continue;
+      if (session === null || existingRels.length > 1) continue;
+      const target = existingRels[0]?.evidence?.match(/(?:^|\s)target:(\S+)/)?.[1];
+      const origins = existingDate ? broadcasts.filter(b => b.date === existingDate &&
+        (!target || b.broadcastKey === target) && (!session || b === session)) : [];
+      const existingOrigin = origins.length === 1 ? origins[0] : null;
+      const isProtectedReplay = rep.matchStatus === 'held'
         || existingRels.some((r) => /llm_assist:|agent_curated|manager/i.test(String(r.evidence || '')));
       const isAutoTitlePairOnly = !isProtectedReplay
         && existingRels.length > 0
@@ -1108,12 +2246,17 @@ export async function runVodMatchVtt(workspaceDir, {
               ).bind(nextStatus, JSON.stringify(nextMeta), rep.videoId).run();
             });
           } else {
-            const curBroadcast = broadcasts.find((b) => b.date === existingDate) || { date: existingDate, broadcastKey: null, vodId: '' };
-            replayBroadcastMap.set(rep.videoId, curBroadcast);
+            if (existingOrigin) {
+              replayBroadcastMap.set(rep.videoId, existingOrigin);
+              replayBroadcastsMap.set(rep.videoId, [existingOrigin]);
+              replayAttributionTierMap.set(rep.videoId, 'verified_session');
+            }
           }
           continue;
         }
         replayBroadcastMap.set(rep.videoId, freshMatch.broadcast);
+        replayBroadcastsMap.set(rep.videoId, [freshMatch.broadcast]);
+        replayAttributionTierMap.set(rep.videoId, 'verified_session');
         const repStatus = freshMatch.explicitDate ? 'verified_broadcast' : 'date_only';
         if (shouldReplace || rep.matchStatus === 'unmatched') {
           await store.withTransaction(async () => {
@@ -1144,12 +2287,15 @@ export async function runVodMatchVtt(workspaceDir, {
       }
 
       const matched = existingDate
-        ? { broadcast: broadcasts.find((b) => b.date === existingDate) || { date: existingDate, broadcastKey: null, vodId: '' }, explicitDate: existingRels.some((r) => r.evidence !== 'vtt_replay_window_pair') }
+        ? { broadcast: existingOrigin, explicitDate: existingRels.some((r) => r.evidence !== 'vtt_replay_window_pair') }
         : freshMatch;
       if (!matched || !matched.broadcast?.date) continue;
       replayBroadcastMap.set(rep.videoId, matched.broadcast);
+      replayBroadcastsMap.set(rep.videoId, [matched.broadcast]);
+      replayAttributionTierMap.set(rep.videoId, 'verified_session');
       if (!existingDate) {
         pairedReplays += 1;
+        pairedReplayIdSet.add(rep.videoId);
         const repStatus = rep.matchStatus === 'held' ? 'held' : (matched.explicitDate ? 'verified_broadcast' : 'date_only');
         await store.withTransaction(async () => {
           const evPrefix = matched.explicitDate && matched.broadcast?.broadcastKey ? `target:${matched.broadcast.broadcastKey} ` : '';
@@ -1181,15 +2327,14 @@ export async function runVodMatchVtt(workspaceDir, {
       }
     }
 
-    const vttIndex = !vttByVideoId ? await buildVttDirIndex(vttCacheDir) : null;
-    const hasCachedVtt = (vid) => (vttByVideoId ? Boolean(vttByVideoId[vid]) : Boolean(vttIndex?.has(vid)));
     const replayYtDlp = skipReplayDownload ? '' : ytDlpBin;
     const editYtDlp = skipEditDownload ? '' : ytDlpBin;
 
     // Phase 3a: Bounded low-memory VTT download pre-pass before loading any source cues into RAM.
-    const isCausalCandidateReplayDate = (bDate) => Boolean(
-      bDate && unmatchedEdits.some((e) => {
-        if (!e.publishedOn) return false;
+    const isCausalCandidateReplay = (broadcast) => Boolean(
+      broadcast?.date && unmatchedEdits.some((e) => {
+        if (!e.publishedOn || startsAfterUpload(e, broadcast)) return false;
+        const bDate = broadcast.date;
         const calWin = parseCompilationCalendarWindow(e.title, e.publishedOn);
         if (calWin.isCompilation && calWin.startDate && calWin.endDate) {
           return bDate >= calWin.startDate && bDate <= calWin.endDate;
@@ -1198,10 +2343,13 @@ export async function runVodMatchVtt(workspaceDir, {
         return diff != null && diff >= 0 && diff <= EXTENDED_STAGE_LOOKBACK_DAYS;
       }),
     );
-    const eligibleReplays = boundedReplays.filter((rep) => {
-      const pairedBroadcast = replayBroadcastMap.get(rep.videoId) || null;
-      return Boolean(pairedBroadcast?.date && !isScheduleOrFragmentBroadcast(pairedBroadcast) && isCausalCandidateReplayDate(pairedBroadcast.date));
+    const eligibleReplaysAll = boundedReplays.filter((rep) => {
+      const candidateList = replayBroadcastsMap.get(rep.videoId) || (replayBroadcastMap.get(rep.videoId) ? [replayBroadcastMap.get(rep.videoId)] : []);
+      return candidateList.some((b) => Boolean(b?.date && !isScheduleOrFragmentBroadcast(b) && isCausalCandidateReplay(b)));
     });
+    const eligibleReplays = Number.isFinite(Number(maxReplays))
+      ? eligibleReplaysAll.slice(0, Math.max(0, Number(maxReplays)))
+      : eligibleReplaysAll;
     const priorityReplays = compilationWindows.length
       ? [
           ...eligibleReplays.filter((rep) => inCompilationWindow(replayBroadcastMap.get(rep.videoId)?.date)),
@@ -1209,12 +2357,226 @@ export async function runVodMatchVtt(workspaceDir, {
         ]
       : eligibleReplays;
 
+    const sourceReplayTargetSet = new Set();
+    const sourceReplayRequestedSet = new Set();
+    const nominatedSourceTargetSet = new Set();
+    const nominatedSourceRequestedSet = new Set();
+    const withoutOriginalReasons = {
+      noCandidateBroadcastInWindow: 0,
+      categoryConflict: 0,
+      noLinkedReplayForBroadcast: 0,
+      unplayableEdit: 0,
+    };
+    const editJobsMap = new Map();
+    const editsWithoutOriginalReasonsMap = new Map();
+    {
+      const { editSourceList: quickSourceList } = await import('./vodmatch-lite.mjs');
+      const localCheckOriginals = eligibleBroadcasts.filter((b) => b.vodId && vttIndex?.has(b.vodId));
+      for (const edit of unmatchedEdits) {
+        const hostHint = effectiveHostHints?.[edit.videoId] || null;
+        const job = captionCandidates(edit, priorityReplays, replayBroadcastMap, localCheckOriginals, quickSourceList(edit.meta?.description), {
+          replayBroadcastsMap,
+          hostHint,
+        });
+        job.hostHint = hostHint;
+        editJobsMap.set(edit.videoId, job);
+        for (const s of job.sources) {
+          sourceReplayTargetSet.add(s.replay.videoId);
+          if (s.isNominated) nominatedSourceTargetSet.add(`youtube:${s.replay.videoId}`);
+        }
+        for (const sid of job.nominatedSourceIds || []) nominatedSourceTargetSet.add(sid);
+        if (!job.local && job.sources.length === 0) {
+          if (edit.playbackStatus !== 'playable') {
+            withoutOriginalReasons.unplayableEdit += 1;
+            editsWithoutOriginalReasonsMap.set(edit.videoId, 'unplayable_edit');
+          } else {
+            const calWin = parseCompilationCalendarWindow(edit.title, edit.publishedOn);
+            const conflicts = categoryConflictFor(edit, calWin.isCompilation);
+            const nomBkSet = new Set(job.nominatedBroadcastKeys || []);
+            const inWindow = eligibleBroadcasts.filter((b) => {
+              if (!b.date || startsAfterUpload(edit, b)) return false;
+              const lag = dateDiffDays(edit.publishedOn, b.date);
+              return lag != null && lag >= 0 && lag <= EXTENDED_STAGE_LOOKBACK_DAYS &&
+                (!calWin.isCompilation || !calWin.startDate || !calWin.endDate ||
+                  (b.date >= calWin.startDate && b.date <= calWin.endDate));
+            });
+            const nonConflicting = inWindow.filter((b) => nomBkSet.has(b.broadcastKey) || !conflicts(b));
+            if (inWindow.length === 0) {
+              withoutOriginalReasons.noCandidateBroadcastInWindow += 1;
+              editsWithoutOriginalReasonsMap.set(edit.videoId, 'no_candidate_broadcast_in_window');
+            } else if (nonConflicting.length === 0) {
+              withoutOriginalReasons.categoryConflict += 1;
+              editsWithoutOriginalReasonsMap.set(edit.videoId, 'category_conflict');
+            } else {
+              withoutOriginalReasons.noLinkedReplayForBroadcast += 1;
+              editsWithoutOriginalReasonsMap.set(edit.videoId, 'no_linked_replay_for_broadcast');
+            }
+          }
+        }
+      }
+    }
+
+    let publicAttempts = 0;
+    let publicCaptions = 0;
+    const captionOutcomes = {};
+    let captionRoute = 'cache';
+    let editsWithoutOriginal = 0;
+    const awaiting = new Set();
+    if (recapWindow && vttIndex && unmatchedEdits.length) {
+      // Even a cache-only run must report how much work remains.
+      const online = typeof fetch === 'function' && !runnerBlocked;
+      const runner = online && (recapWindow.runner !== undefined ? recapWindow.runner :
+        fetch === globalThis.fetch ? await installedYtDlp() : null);
+      if (online) captionRoute = runner ? 'yt-dlp' : 'public_player';
+      let browser;
+      const canReadPage = !runner && recapWindow.toolsDir && fetch === globalThis.fetch;
+      const deadline = Date.now() + (recapWindow.resume || runner || canReadPage ? 180_000 : 12_000);
+      // A single video may need multiple requests. The automatic scheduler
+      // spaces videos across batches, including the two halves of a match.
+      const limit = recapWindow.automatic ? 1 : recapWindow.resume ? 8 : 12;
+      const canFetch = () => online && !runnerBlocked && publicAttempts < limit && Date.now() < deadline;
+      const tried = new Set();
+      const pending = ({videoId, publishedOn, playbackStatus, meta}) => playbackStatus === 'playable' &&
+        (!meta.playbackStatus || meta.playbackStatus === 'playable') && !meta.isPrivate && !meta.isUnlisted &&
+        !recapWindow.restrictedVideoIds?.includes(videoId) &&
+        !vttIndex.has(videoId) && /^[\w-]{11}$/.test(videoId)
+        && !shouldSkipIncrementalVttDownload(attemptLedger, videoId, publishedOn, nowMs, recapWindow.sweepStartedAt);
+      const usable = text => parseVttCues(text).length >= MIN_COMPILATION_ALIGNED_CUES;
+      const load = async (video, role = 'edit') => {
+        const { videoId } = video;
+        if (vttIndex.has(videoId)) return true;
+        if (!canFetch() || tried.has(videoId) || !pending(video)) return false;
+        if (canReadPage && browser === undefined) {
+          browser = await launchRecapBrowser(recapWindow.toolsDir,{installedOnly:true}).catch(() => null);
+          if (browser) captionRoute = 'public_transcript';
+        }
+        tried.add(videoId);
+        if (captionTargetSet.has(videoId)) captionRequestedSet.add(videoId);
+        if (role === 'replay') {
+          sourceReplayRequestedSet.add(videoId);
+          if (nominatedSourceTargetSet.has(`youtube:${videoId}`)) nominatedSourceRequestedSet.add(`youtube:${videoId}`);
+        }
+        if (fetch === globalThis.fetch && publicAttempts) {
+          await pause(6500);
+          if (!canFetch()) return false;
+        }
+        publicAttempts++;
+        const timeout = Math.max(1, Math.min(runner || browser ? 25000 : 4000, deadline - Date.now()));
+        const signal = AbortSignal.timeout(timeout);
+        let track;
+        if (browser) {
+          track = await readBrowserTranscript(browser, video, signal);
+        } else if (runner) {
+          track = await acquireKoreanCaption(video, { runner, cacheDir: vttCacheDir, signal, usable,
+            decodeJson: text => jsonCaptions(text, videoId, false) });
+        } else {
+          try {
+            const text = await readPublicCaption(video, fetch, signal);
+            track = { status: text ? 'received' : 'no_track', format: 'vtt', text };
+          } catch (error) {
+            track = { status: error.message === 'CAPTIONS_RESTRICTED' ? 'restricted' : 'unavailable', retryAfterMs:error.retryAfterMs };
+          }
+        }
+        // Record timeouts so a slow first video cannot consume every subsequent run.
+        if (signal.aborted && track.status !== 'restricted') track = {status:'unavailable'};
+        const hasVtt = Boolean(track.text && (captionRoute === 'yt-dlp' || usable(track.text)));
+        const status = !hasVtt && track.text ? 'insufficient' : track.status;
+        captionOutcomes[status] = (captionOutcomes[status] || 0) + 1;
+        if (status === 'restricted') {
+          runnerBlocked = true;
+          const blockedAt = fetch === globalThis.fetch ? Date.now() : nowMs;
+          const runnerBlockedUntilMs = blockedAt + Math.max(RUNNER_BLOCK_BACKOFF_MS,track.retryAfterMs || 0);
+          attemptLedger._meta = { runnerBlockedUntilMs, blockedAtIso:new Date(blockedAt).toISOString() };
+          await sharedPause(recapWindow.youtubeCacheDir,blockedAt,runnerBlockedUntilMs);
+          ledgerDirty = true;
+          return false;
+        }
+        if (hasVtt) {
+          let file = videoId + '.ko.' + track.format;
+          const options = { flag: 'wx', mode: 0o600 };
+          try { await writeFile(join(vttCacheDir, file), track.text, options); }
+          catch (err) {
+            if (err.code !== 'EEXIST') throw err;
+            // Keep the user's damaged or concurrently supplied original intact.
+            file = randomUUID() + ' [' + videoId + '].ko.' + track.format;
+            await writeFile(join(vttCacheDir, file), track.text, options);
+          }
+          vttIndex.set(videoId, file);
+          publicCaptions++;
+        }
+        attemptLedger[videoId] = { attemptedAtMs: nowMs, hasVtt, status, role };
+        ledgerDirty = true;
+        return hasVtt;
+      };
+      const originals = eligibleBroadcasts.filter(b => b.vodId && vttIndex.has(b.vodId));
+      // The strict pass also loads this module. Reuse its source parser at
+      // runtime without introducing an initialization-order dependency.
+      const { editSourceList } = await import('./vodmatch-lite.mjs');
+      const jobs = [];
+      const previewOnly = [];
+      for (const edit of unmatchedEdits) {
+        const job = editJobsMap.get(edit.videoId) || captionCandidates(edit, priorityReplays, replayBroadcastMap, originals, editSourceList(edit.meta.description));
+        if (job.local || job.sources.length) jobs.push(job);
+        else if (recapWindow.includeReviewEdits && edit.playbackStatus === 'playable') previewOnly.push(edit);
+      }
+      editsWithoutOriginal = unmatchedEdits.length - jobs.length;
+      // Prioritize edits with cached VTTs and uncompared Host-LLM nominated replay candidates first,
+      // so source acquisition isn't starved behind unrelated broad candidates or uncached edit VTTs.
+      const priorComparisons = (attemptLedger._comparisons && typeof attemptLedger._comparisons === 'object') ? attemptLedger._comparisons : {};
+      const jobScheduleScore = (job) => {
+        const prevSet = new Set(Array.isArray(priorComparisons[job.edit.videoId]?.comparedSourceIds) ? priorComparisons[job.edit.videoId].comparedSourceIds : []);
+        const hasEdit = hasCachedVtt(job.edit.videoId);
+        const uncomparedNom = job.sources.some((s) => s.isNominated && !prevSet.has(`youtube:${s.replay.videoId}`) && pending(s.replay));
+        const anyNomPending = job.sources.some((s) => s.isNominated && pending(s.replay));
+        const anySrcPending = !job.local && job.sources.some((s) => pending(s.replay));
+        if (hasEdit && uncomparedNom) return 4;
+        if (hasEdit && anyNomPending) return 3;
+        if ((pending(job.edit) || hasEdit) && (uncomparedNom || anyNomPending)) return 2;
+        if (hasEdit && anySrcPending) return 1;
+        return 0;
+      };
+      jobs.sort((a, b) =>
+        (jobScheduleScore(b) - jobScheduleScore(a)) ||
+        (Number(b.sources.some(s => s.isNominated)) - Number(a.sources.some(s => s.isNominated))) ||
+        ((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)),
+      );
+      // First give each edit its highest-priority nominated or mechanical candidate, then alternatives.
+      try {
+        for (let pass = 0; pass < CAPTION_PASSES && canFetch(); pass++) {
+          for (const {edit, sources, local} of jobs) {
+            if (!canFetch()) break;
+            if (!await load(edit, 'edit')) continue;
+            const nextNominated = sources.find(source => source.isNominated && !tried.has(source.replay.videoId) && pending(source.replay));
+            if (!pass && !nextNominated && (local || hasCachedVtt(sources[0]?.replay.videoId))) continue;
+            const next = nextNominated || sources.find(source => !tried.has(source.replay.videoId) && pending(source.replay));
+            if (next) await load(next.replay, 'replay');
+          }
+          // A review may use text to narrow the search even when there is
+          // no verified replay yet. Never use it as alignment evidence alone.
+          if (!pass) for (const edit of previewOnly) {
+            if (!canFetch()) break;
+            await load(edit, 'edit');
+          }
+        }
+      } finally {
+        await browser?.close();
+      }
+      // A cached replay is only a candidate, not proof of a match.
+      for (const {edit, sources} of jobs) {
+        if (pending(edit) || (hasCachedVtt(edit.videoId) && sources.some(s => pending(s.replay)))) {
+          awaiting.add(edit.videoId);
+        }
+      }
+      for (const edit of previewOnly) if (pending(edit)) awaiting.add(edit.videoId);
+    }
+
     if (!vttByVideoId && unmatchedEdits.length > 0 && (editYtDlp || replayYtDlp)) {
       const fetchBudget = { remaining: incremental ? 12 : 250 };
       if (editYtDlp) {
         for (const edit of unmatchedEdits) {
           if (fetchBudget.remaining <= 0 || runnerBlocked) break;
           if (vttIndex?.has(edit.videoId)) continue;
+          captionRequestedSet.add(edit.videoId);
           await fetchWithCooldown(edit.videoId, edit.publishedOn, editYtDlp, { vttIndex, fetchBudget, metadataOnly: true });
         }
       }
@@ -1222,13 +2584,17 @@ export async function runVodMatchVtt(workspaceDir, {
         for (const rep of priorityReplays) {
           if (fetchBudget.remaining <= 0 || runnerBlocked) break;
           if (vttIndex?.has(rep.videoId)) continue;
+          sourceReplayRequestedSet.add(rep.videoId);
           await fetchWithCooldown(rep.videoId, rep.publishedOn, replayYtDlp, { vttIndex, fetchBudget, metadataOnly: true });
         }
       }
     }
 
+    // Save provider cooldowns before the more expensive alignment stage.
+    if (ledgerDirty) await writeVttAttemptLedger(vttCacheDir, attemptLedger);
+
     // Phase 3b: Load only edits with cached VTTs and compact source cues for demand-driven candidates.
-    const toCompactCues = (cues) => cues.map((c) => ({ startSec: c.startSec, endSec: c.endSec, norm: c.norm }));
+    const toCompactCues = (cues) => cues.map((c) => ({ startSec: c.startSec, endSec: c.endSec, text: c.text, norm: c.norm }));
 
     const activeEditItems = [];
     const neededBroadcasts = new Map();
@@ -1239,17 +2605,27 @@ export async function runVodMatchVtt(workspaceDir, {
       if (editCues.length < 4) continue;
       const calWin = parseCompilationCalendarWindow(edit.title, edit.publishedOn);
       const compilationEdit = calWin.isCompilation;
-      const editExplicitCats = Array.isArray(edit.meta?.categories)
-        ? edit.meta.categories.map((c) => String(c || '').trim()).filter((c) => c && c !== 'talk' && c !== '소통')
-        : [];
-      const hasBroadcastCategoryConflict = (broadcast) => {
-        if (compilationEdit || !editExplicitCats.length) return false;
-        const bCats = Array.isArray(broadcast?.categories) ? broadcast.categories : [];
-        if (!bCats.length) return false;
-        return !editExplicitCats.some((c) => bCats.includes(c));
-      };
+      const hasBroadcastCategoryConflict = categoryConflictFor(edit, compilationEdit);
+      const job = editJobsMap.get(edit.videoId);
+      const partialState = partials.get(edit.videoId);
+      const nominatedBroadcastKeySet = new Set([
+        ...(job?.nominatedBroadcastKeys || []),
+        ...(job?.secondaryBroadcastKeys || []),
+      ]);
+      const nominatedReplayIdSet = new Set([
+        ...(job?.nominatedReplayIds || []),
+        ...(job?.secondaryReplayIds || []),
+      ]);
+      const controlBroadcastKeySet = new Set(job?.comparisonControlBroadcastKeys || []);
+      const controlReplayIdSet = new Set((job?.comparisonControlIds || []).filter((id) => VALID_YT_ID_RE.test(id)));
+      const excludedBroadcastKeySet = new Set(job?.excludedBroadcastKeys || []);
+      const excludedSourceKeySet = new Set(
+        (job?.excludedCandidateIds || []).map((id) => (VALID_YT_ID_RE.test(id) ? `youtube:${id}` : id)),
+      );
       for (const b of eligibleBroadcasts) {
-        if (!b.date || hasBroadcastCategoryConflict(b)) continue;
+        if (excludedBroadcastKeySet.has(b.broadcastKey)) continue;
+        const isNominatedB = nominatedBroadcastKeySet.has(b.broadcastKey) || controlBroadcastKeySet.has(b.broadcastKey);
+        if (!b.date || (!isNominatedB && hasBroadcastCategoryConflict(b)) || startsAfterUpload(edit, b)) continue;
         const diff = dateDiffDays(edit.publishedOn, b.date);
         if (diff == null || diff < 0 || diff > EXTENDED_STAGE_LOOKBACK_DAYS) continue;
         if (calWin.isCompilation && calWin.startDate && calWin.endDate && (b.date < calWin.startDate || b.date > calWin.endDate)) {
@@ -1264,6 +2640,14 @@ export async function runVodMatchVtt(workspaceDir, {
         calWin,
         compilationEdit,
         hasBroadcastCategoryConflict,
+        nominatedBroadcastKeySet,
+        nominatedReplayIdSet,
+        controlBroadcastKeySet,
+        controlReplayIdSet,
+        excludedBroadcastKeySet,
+        excludedSourceKeySet,
+        previousComparedSet: partialState?.mode === 'incremental_vtt' ? partialState.previousComparedSet : null,
+        promotedSourceSet: partialState?.mode === 'incremental_vtt' ? partialState.promotedSourceSet : null,
       });
     }
 
@@ -1293,8 +2677,10 @@ export async function runVodMatchVtt(workspaceDir, {
     let replaysWithVtt = 0;
     const loadedDates = new Set([...neededBroadcasts.values()].map((b) => b.date).filter(Boolean));
     for (const rep of priorityReplays) {
-      const pairedBroadcast = replayBroadcastMap.get(rep.videoId) || null;
-      if (!pairedBroadcast?.date || !loadedDates.has(pairedBroadcast.date)) continue;
+      const candBroadcasts = replayBroadcastsMap.get(rep.videoId) || (replayBroadcastMap.get(rep.videoId) ? [replayBroadcastMap.get(rep.videoId)] : []);
+      const inRangeBroadcasts = candBroadcasts.filter((b) => b?.date && loadedDates.has(b.date));
+      const pairedBroadcast = inRangeBroadcasts[0] || null;
+      if (!pairedBroadcast?.date) continue;
       if (!hasCachedVtt(rep.videoId)) continue;
       const vtt = await fetchVideoVttText(rep.videoId, { workspaceDir, vttCacheDir, vttByVideoId, vttIndex });
       const cues = parseVttCues(vtt);
@@ -1308,83 +2694,295 @@ export async function runVodMatchVtt(workspaceDir, {
           sourceVideoId: rep.videoId,
           refAssetId: srcKey,
           broadcast: pairedBroadcast,
+          candidateBroadcasts: inRangeBroadcasts,
+          replayAttributionTier: replayAttributionTierMap.get(rep.videoId) || 'verified_session',
           date: bDate,
         });
       }
     }
 
-    // Phase 3c: Target-gram-filtered 8-gram alignment per edit.
+    // Phase 3c: Share the caption index; every edit retains its own source scope.
+    const broadcastKeys = new Map();
+    for (const [key, source] of sourceMetaByKey) broadcastKeys.set(key, source.broadcast?.broadcastKey);
+    let editsWithSources = 0;
+    let sourceChanged = false;
     let alignedEdits = 0;
+    let alignedSessionVerifiedEdits = 0;
+    let alignedSessionInferredEdits = 0;
+    let unalignedComparableEdits = 0;
+    let comparablePairsCount = 0;
     let totalIntervals = 0;
+    const comparisonsMap = (attemptLedger._comparisons && typeof attemptLedger._comparisons === 'object')
+      ? { ...attemptLedger._comparisons }
+      : {};
+    const comparedEditSet = new Set();
+    const noTrackAttemptStatuses = new Set(['no_track', 'no_captions', 'insufficient', 'unsupported_language', 'ineligible']);
+    const buildComparisonRecord = ({
+      editId,
+      hasEditVtt,
+      comparedSourceIds = [],
+      outcomeBase,
+      sessionVerified,
+      intervalsCount = 0,
+      noSourceReason = null,
+      alignedIntervalEvidence = null,
+      priorComp = null,
+    }) => {
+      const job = editJobsMap.get(editId);
+      const jobSources = job?.sources || [];
+      const candidateReplayIds = jobSources.map((s) => s.replay.videoId);
+      const nominatedBroadcastKeys = job?.nominatedBroadcastKeys || [];
+      const nominatedSourceIds = job?.nominatedSourceIds || [];
+      const comparisonControlSourceIds = job?.comparisonControlSourceIds || [];
+      const excludedCandidateIds = job?.excludedCandidateIds || [];
+      const nominatedBroadcastsWithoutSource = job?.nominatedBroadcastsWithoutSource || [];
+      const mergedComparedSourceIds = [...new Set([
+        ...(Array.isArray(priorComp?.comparedSourceIds) ? priorComp.comparedSourceIds : []),
+        ...comparedSourceIds,
+      ])];
+      const comparedSet = new Set(mergedComparedSourceIds);
+      const comparedNominatedSourceIds = nominatedSourceIds.filter((sid) => comparedSet.has(sid));
+      const noTrackNominatedSourceIds = nominatedSourceIds.filter((sid) =>
+        sid.startsWith('youtube:') && noTrackAttemptStatuses.has(String(attemptLedger?.[sid.slice(8)]?.status || '')),
+      );
+      const pendingNominatedSourceIds = nominatedSourceIds.filter((sid) =>
+        !comparedSet.has(sid) && !noTrackNominatedSourceIds.includes(sid),
+      );
+      const cacheOnlyBroadComparison = Boolean(
+        mergedComparedSourceIds.length > 0 && (
+          (nominatedSourceIds.length > 0 && comparedNominatedSourceIds.length === 0)
+          || (nominatedSourceIds.length === 0 && candidateReplayIds.length > 0 && !candidateReplayIds.some((id) => comparedSet.has(`youtube:${id}`)))
+        ),
+      );
+      let outcome = outcomeBase;
+      if (outcomeBase === 'unaligned' && priorComp?.outcome && ['aligned', 'interval_only_clip'].includes(priorComp.outcome)) {
+        outcome = priorComp.outcome;
+      } else if (outcomeBase === 'unaligned') {
+        if (cacheOnlyBroadComparison) outcome = 'unaligned_cache_only';
+        else if (pendingNominatedSourceIds.length > 0) outcome = 'partial_nominated_pending';
+        else if (comparedNominatedSourceIds.length > 0) outcome = 'unaligned_nominated';
+      }
+      const mergedEvidence = Array.isArray(alignedIntervalEvidence) && alignedIntervalEvidence.length
+        ? [
+            ...(Array.isArray(priorComp?.alignedIntervalEvidence)
+              ? priorComp.alignedIntervalEvidence.filter((p) => !alignedIntervalEvidence.some((n) => n.sourceKey === p.sourceKey))
+              : []),
+            ...alignedIntervalEvidence,
+          ]
+        : (Array.isArray(priorComp?.alignedIntervalEvidence) ? priorComp.alignedIntervalEvidence : []);
+      const totalIvCount = intervalsCount > 0 ? intervalsCount + Number(priorComp?.intervalsCount || 0) : Number(priorComp?.intervalsCount || 0);
+      return {
+        evaluatedAtMs: nowMs,
+        hasEditVtt,
+        candidateReplayIds,
+        nominatedBroadcastKeys,
+        nominatedSourceIds,
+        ...(comparisonControlSourceIds.length ? { comparisonControlSourceIds } : {}),
+        ...(excludedCandidateIds.length ? { excludedCandidateIds } : {}),
+        nominatedBroadcastsWithoutSource,
+        comparedSourceIds: mergedComparedSourceIds,
+        comparedNominatedSourceIds,
+        pendingNominatedSourceIds,
+        noTrackNominatedSourceIds,
+        cacheOnlyBroadComparison,
+        ...(job?.hostHint?.reviewedAtMs ? { reviewAppliedAtMs: job.hostHint.reviewedAtMs } : {}),
+        outcome,
+        ...(noSourceReason ? { noSourceReason } : {}),
+        ...(sessionVerified !== undefined ? { sessionVerified } : (priorComp?.sessionVerified !== undefined ? { sessionVerified: priorComp.sessionVerified } : {})),
+        intervalsCount: totalIvCount,
+        ...(mergedEvidence.length ? { alignedIntervalEvidence: mergedEvidence } : {}),
+      };
+    };
+    let nominatedComparisonsExecutedCount = 0;
+    let cacheOnlyComparisonsCount = 0;
+    let pendingNominatedEditsCount = 0;
 
-    for (const { edit, editCues, calWin, compilationEdit, hasBroadcastCategoryConflict } of activeEditItems) {
-      const editGramSet = collectTargetCueGrams(editCues, DEFAULT_GRAM_SIZE);
-      if (!editGramSet.size) continue;
-
-      const runStage = (minDiffDays, maxDiffDays) => {
-        const eligibleCues = new Map();
-        const sourceDates = new Map();
-        for (const [srcKey, meta] of sourceMetaByKey.entries()) {
-          if (meta.sourcePlatform === 'chzzk' && !eligibleVodIds.has(meta.sourceVideoId) && !meta.broadcast?.vodId) continue;
-          if (meta.broadcast && (isScheduleOrFragmentBroadcast(meta.broadcast) || hasBroadcastCategoryConflict(meta.broadcast))) continue;
-          const bDate = meta.date;
-          const diff = dateDiffDays(edit.publishedOn, bDate);
-          if (diff == null || diff < minDiffDays || diff > maxDiffDays) continue;
-          eligibleCues.set(srcKey, sourceCuesByKey.get(srcKey));
-          sourceDates.set(srcKey, bDate);
+    for (const item of indexedEdits(activeEditItems, sourceCuesByKey, sourceMetaByKey, recapWindow)) {
+      const { edit, editCues, calWin, compilationEdit, grams, index, primary, older } = item;
+      editsWithSources++;
+      comparedEditSet.add(edit.videoId);
+      const comparableSourceSet = new Set([...primary.keys(), ...older.keys()]);
+      comparablePairsCount += comparableSourceSet.size;
+      const runStage = sourceDates => {
+        if (!sourceDates.size) return [];
+        const inverted = new Map();
+        for (const gram of grams) {
+          const posts = index.get(gram);
+          if (!posts) continue;
+          const eligible = [];
+          for (const post of posts) {
+            if (sourceDates.has(post.sourceId)) eligible.push(post);
+            if (eligible.length > DEFAULT_MAX_POSTINGS) break;
+          }
+          if (eligible.length && eligible.length <= DEFAULT_MAX_POSTINGS) inverted.set(gram, eligible);
         }
-        if (!eligibleCues.size) return [];
-        const inverted = indexSourceCaptionGrams(eligibleCues, {
-          gramSize: DEFAULT_GRAM_SIZE,
-          allowedGrams: editGramSet,
-        });
         return extractDisjointAlignedMatches(editCues, inverted, {
           sourceDates,
           publishedOn: edit.publishedOn,
           title: edit.title,
           maxMatches: compilationEdit ? 8 : 6,
+          rejectTies: Boolean(recapWindow),
+          broadcastKeys,
         }).map((m) => ({
           ...m,
           meta: sourceMetaByKey.get(m.sourceId),
         }));
       };
 
-      let accepted = runStage(0, PRIMARY_STAGE_LOOKBACK_DAYS);
-      if (!accepted.length) {
-        accepted = runStage(PRIMARY_STAGE_LOOKBACK_DAYS + 1, EXTENDED_STAGE_LOOKBACK_DAYS);
-      }
+      let accepted = runStage(primary);
+      if (!accepted.length && older.size) accepted = runStage(older);
       const minFinalAlignedCues = (calWin.isCompilation && calWin.startDate && calWin.endDate)
         ? MIN_COMPILATION_ALIGNED_CUES
         : MIN_VERIFIED_ALIGNED_CUES;
       accepted = accepted.filter((m) => Number(m.nonOverlappingCues || 0) >= minFinalAlignedCues);
-      if (!accepted.length) continue;
+      if (!accepted.length) {
+        unalignedComparableEdits += 1;
+        const incPartial = partials.get(edit.videoId);
+        const compRec = buildComparisonRecord({
+          editId: edit.videoId,
+          hasEditVtt: true,
+          comparedSourceIds: [...comparableSourceSet],
+          outcomeBase: 'unaligned',
+          intervalsCount: 0,
+          priorComp: incPartial?.mode === 'incremental_vtt' ? incPartial.priorComp : null,
+        });
+        if (compRec.comparedNominatedSourceIds.length > 0) nominatedComparisonsExecutedCount += 1;
+        if (compRec.cacheOnlyBroadComparison) cacheOnlyComparisonsCount += 1;
+        if (compRec.pendingNominatedSourceIds.length > 0) pendingNominatedEditsCount += 1;
+        comparisonsMap[edit.videoId] = compRec;
+        ledgerDirty = true;
+        continue;
+      }
 
-      // Deduplicate by resolved broadcastKey / date, keeping strongest alignment per source broadcast.
+      // Deduplicate by resolved broadcastKey + sourceVideoId so split replays on one broadcast
+      // both keep their exact timestamp intervals, while picking one primary match per broadcast for partial checks.
       const dedupByBroadcast = new Map();
+      const dedupBySourceAndBroadcast = new Map();
       for (const m of accepted) {
         const bKey = m.meta?.broadcast?.broadcastKey || `${m.meta?.sourcePlatform}:${m.meta?.sourceVideoId}:${m.broadcastDate}`;
+        const sbKey = `${bKey}\0${m.meta?.sourcePlatform || 'youtube'}\0${m.meta?.sourceVideoId || m.sourceId}`;
         if (!dedupByBroadcast.has(bKey)) dedupByBroadcast.set(bKey, m);
+        if (!dedupBySourceAndBroadcast.has(sbKey)) dedupBySourceAndBroadcast.set(sbKey, m);
       }
-      const uniqueAccepted = [...dedupByBroadcast.values()];
-      const tier = (compilationEdit || uniqueAccepted.length > 1) ? 'multi_broadcast_segments' : 'single_broadcast_primary';
+      const partial = partials.get(edit.videoId);
+      const isIncrementalVtt = partial?.mode === 'incremental_vtt';
+      if (partial && !isIncrementalVtt) {
+        // The previous source must still align. A newly added day must be
+        // independent of every stored edit interval, including old cut points.
+        if (!partial.rows.every(iv => {
+          const m = dedupByBroadcast.get(iv.broadcast_id);
+          return m && m.meta.sourcePlatform === iv.source_platform && m.meta.sourceVideoId === iv.source_video_id &&
+            m.intervals.some(i => {
+              const consistent = (a,b,x,y) => Math.min(b,y) - Math.max(a,x) >= (b-a)/2;
+              return consistent(iv.edit_start_sec,iv.edit_end_sec,i.editStartSec,i.editEndSec) &&
+                consistent(iv.source_start_sec,iv.source_end_sec,i.sourceStartSec,i.sourceEndSec) &&
+                Math.abs((i.sourceStartSec-i.editStartSec) - (iv.source_start_sec-iv.edit_start_sec)) <= DEFAULT_BUCKET_SECONDS;
+            });
+        })) continue;
+        for (const key of partial.keys) dedupByBroadcast.delete(key);
+      }
+      const uniqueAccepted = [...dedupBySourceAndBroadcast.values()].filter((m) => {
+        const bKey = m.meta?.broadcast?.broadcastKey || `${m.meta?.sourcePlatform}:${m.meta?.sourceVideoId}:${m.broadcastDate}`;
+        return !partial || (isIncrementalVtt
+          ? (!partial.previousComparedSet?.has(m.sourceId) || partial.promotedSourceSet?.has(m.sourceId))
+          : !partial.keys.has(bKey));
+      });
+      if (partial && !isIncrementalVtt && new Set(uniqueAccepted.map(m => m.meta.broadcast.date)).size !== uniqueAccepted.length) continue;
+      if (!uniqueAccepted.length || (partial && !isIncrementalVtt && uniqueAccepted.some(m =>
+        edit.meta.broadcastDates.includes(m.meta.broadcast.date) ||
+        m.intervals.some(i => partial.rows.some(iv => i.editStartSec < iv.edit_end_sec && i.editEndSec > iv.edit_start_sec))))) continue;
+      const prior = chapterLinks.get(edit.videoId);
+      if ((prior || partial) && uniqueAccepted.some(({ meta }) => meta.broadcast?.protected || protectedCuration(meta.broadcast?.broadcastKey))) continue;
+
+      const editJob = editJobsMap.get(edit.videoId);
+      const editHostHint = editJob?.hostHint || effectiveHostHints?.[edit.videoId] || null;
+      const srcRoleMap = new Map((editJob?.sources || []).map((s) => [`youtube:${s.replay.videoId}`, s.candidateRole || 'candidate']));
+      for (const ctrlSid of (editJob?.comparisonControlSourceIds || [])) {
+        srcRoleMap.set(ctrlSid, 'comparison_control');
+      }
+      for (const nomSid of (editJob?.nominatedSourceIds || [])) {
+        if (!srcRoleMap.has(nomSid)) srcRoleMap.set(nomSid, 'primary');
+      }
+      const hasPendingPrimary = Boolean(
+        (editJob?.nominatedBroadcastsWithoutSource?.length || 0) > 0
+        || (editJob?.sources || []).some((s) => s.candidateRole === 'primary' && !comparableSourceSet.has(`youtube:${s.replay.videoId}`)),
+      );
+      for (const m of uniqueAccepted) {
+        const sk = `${m.meta?.sourcePlatform || 'youtube'}:${m.meta?.sourceVideoId || m.sourceId}`;
+        const bk = m.meta?.broadcast?.broadcastKey || '';
+        const role = srcRoleMap.get(sk)
+          || ((editJob?.comparisonControlIds?.includes(m.meta?.sourceVideoId) || editJob?.comparisonControlBroadcastKeys?.includes(bk))
+              ? 'comparison_control'
+              : ((editJob?.excludedCandidateIds?.includes(m.meta?.sourceVideoId) || editJob?.excludedBroadcastKeys?.includes(bk))
+                  ? 'excluded'
+                  : 'candidate'));
+        m._candidateRole = role;
+        m._evidence = classifyMatchedSourceAttribution({
+          match: m,
+          editCues,
+          sourceCues: sourceCuesByKey.get(m.sourceId) || [],
+          editDurationSeconds: edit.durationSeconds,
+          candidateRole: role,
+          hasPendingPrimary,
+          hostHint: editHostHint,
+        });
+      }
+
+      const episodeMatches = uniqueAccepted.filter((m) => !m._evidence.intervalOnlyClip);
+      const intervalOnlyMatches = uniqueAccepted.filter((m) => m._evidence.intervalOnlyClip);
+      const priorHasEpisodeRel = (relByVideo.get(edit.videoId) || []).some((r) => r.relation === 'broadcast_edit');
+      const episodeBroadcastKeys = new Set(
+        episodeMatches.map((m) => m.meta?.broadcast?.broadcastKey || `${m.meta?.sourcePlatform}:${m.meta?.sourceVideoId}:${m.broadcastDate}`),
+      );
+      const distinctEpisodeBroadcastCount = episodeBroadcastKeys.size;
+      const episodeTier = ((partial && partial.keys.size > 0) || compilationEdit || distinctEpisodeBroadcastCount > 1 || (priorHasEpisodeRel && distinctEpisodeBroadcastCount > 0))
+        ? 'multi_broadcast_segments'
+        : 'single_broadcast_primary';
+      const allSourcesSessionVerified = episodeMatches.length > 0 && episodeMatches.every((m) =>
+        m.meta?.sourcePlatform === 'chzzk' || m.meta?.replayAttributionTier === 'verified_session',
+      );
+      const priorHasInferredEpisodeIv = Boolean(partial?.rows?.some((r) =>
+        r.attribution_tier !== 'partial_interval_only'
+        && r.attribution_tier !== 'interval_only_clip'
+        && r.assembly_revision === 'vtt-8gram-replay-session-inferred-v2',
+      ));
+      const priorWasSessionInferred = Boolean(partial && edit.meta?.matchProof === 'vtt_8gram_replay_verified_session_inferred');
+      const effSessionVerified = Boolean(
+        allSourcesSessionVerified && !priorHasInferredEpisodeIv && !priorWasSessionInferred,
+      );
       const touchedDates = new Map();
 
-      for (const m of uniqueAccepted) {
+      for (const m of episodeMatches) {
         const meta = m.meta;
         const linkedDate = meta?.broadcast?.date || m.broadcastDate || '';
         if (!linkedDate) continue;
         if (!touchedDates.has(linkedDate)) {
           const targetKey = meta?.broadcast?.broadcastKey || (meta?.broadcast?.vodId ? `chzzk:${meta.broadcast.vodId}` : `youtube:${meta?.sourceVideoId}`);
           const targetTag = `target:${targetKey}`;
+          const isInferredSessionSource = meta?.sourcePlatform === 'youtube' && meta?.replayAttributionTier === 'inferred_session';
           touchedDates.set(
             linkedDate,
-            `${targetTag} Cue-aligned transcript verified (${m.nonOverlappingCues} cues, ${m.clusterDistinctGrams} distinct 8-grams)`,
+            isInferredSessionSource
+              ? `${targetTag} replay_vtt_verified:${meta.sourceVideoId} session_inferred (${m.nonOverlappingCues} cues, ${m.clusterDistinctGrams} distinct 8-grams)`
+              : `${targetTag} Cue-aligned transcript verified (${m.nonOverlappingCues} cues, ${m.clusterDistinctGrams} distinct 8-grams)`,
           );
         }
       }
-      if (!touchedDates.size) continue;
+      if (!touchedDates.size && !intervalOnlyMatches.length) continue;
 
+      let editIntervalsAdded = 0;
+      let editNewIntervalsInserted = 0;
+      const alignedEvidenceList = [];
       await store.withTransaction(async () => {
+        if (recapWindow && store.sqlite.prepare('PRAGMA data_version').get().data_version !== startVersion) {
+          sourceChanged = true;
+          return;
+        }
+        if (prior && touchedDates.size > 0 && !touchedDates.has(prior.local_date)) {
+          store.sqlite.prepare(`DELETE FROM dayline_archive_relations
+            WHERE platform='youtube' AND video_id=? AND relation='broadcast_edit' AND local_date=? AND evidence=?`)
+            .run(edit.videoId, prior.local_date, prior.evidence);
+        }
         for (const m of uniqueAccepted) {
           const meta = m.meta;
           const linkedDate = meta?.broadcast?.date || m.broadcastDate || '';
@@ -1393,20 +2991,50 @@ export async function runVodMatchVtt(workspaceDir, {
           const srcVideoId = meta?.sourceVideoId || m.sourceId;
           const bId = meta?.broadcast?.broadcastKey || `youtube:${srcVideoId}`;
           const refAssetId = meta?.refAssetId || m.sourceId;
+          const isInferredSessionSource = srcPlatform === 'youtube' && meta?.replayAttributionTier === 'inferred_session';
+          const rowTier = m._evidence.intervalOnlyClip ? 'partial_interval_only' : episodeTier;
+          alignedEvidenceList.push({
+            sourceKey: `${srcPlatform}:${srcVideoId}`,
+            broadcastKey: bId,
+            broadcastDate: linkedDate,
+            candidateRole: m._candidateRole || 'candidate',
+            attributionTier: rowTier,
+            ...m._evidence,
+          });
 
           for (let idx = 0; idx < m.intervals.length; idx += 1) {
             const iv = m.intervals[idx];
-            const ivId = `vtt_${createHash('sha1').update(`${edit.videoId}:${srcPlatform}:${srcVideoId}:${idx}:${iv.editStartSec}`).digest('hex').slice(0, 14)}`;
+            const existingMatchingIv = isIncrementalVtt
+              ? partial?.rows?.find((existingIv) =>
+                  existingIv.source_platform === srcPlatform
+                  && existingIv.source_video_id === srcVideoId
+                  && Math.min(existingIv.edit_end_sec, iv.editEndSec) > Math.max(existingIv.edit_start_sec, iv.editStartSec),
+                )
+              : null;
+            const canUpgradeExistingControlIv = Boolean(
+              existingMatchingIv
+              && existingMatchingIv.attribution_tier === 'partial_interval_only'
+              && partial?.promotedSourceSet?.has(`${srcPlatform}:${srcVideoId}`)
+              && rowTier !== 'partial_interval_only',
+            );
+            if (existingMatchingIv && !canUpgradeExistingControlIv) {
+              continue;
+            }
+            const ivId = (canUpgradeExistingControlIv && existingMatchingIv?.interval_id)
+              ? existingMatchingIv.interval_id
+              : `vtt_${createHash('sha1').update(`${edit.videoId}:${srcPlatform}:${srcVideoId}:${idx}:${iv.editStartSec}`).digest('hex').slice(0, 14)}`;
             await store.DB.prepare(`
               INSERT INTO dayline_vodmatch_intervals
                 (interval_id, edit_platform, edit_video_id, source_platform, source_video_id, broadcast_id,
                  source_id, reference_asset_id, edit_start_sec, edit_end_sec, source_start_sec, source_end_sec,
                  attribution_tier, assembly_job_id, assembly_revision, media_signature, status, updated_at)
-              VALUES (?, 'youtube', ?, ?, ?, ?, 'vtt-align', ?, ?, ?, ?, ?, ?, 'cva-dayline-vtt', 'vtt-8gram-v2', ?, 'verified', ?)
+              VALUES (?, 'youtube', ?, ?, ?, ?, 'vtt-align', ?, ?, ?, ?, ?, ?, 'cva-dayline-vtt', ?, ?, 'verified', ?)
               ON CONFLICT(interval_id) DO UPDATE SET
+                broadcast_id = excluded.broadcast_id,
                 edit_end_sec = excluded.edit_end_sec,
                 source_end_sec = excluded.source_end_sec,
                 attribution_tier = excluded.attribution_tier,
+                assembly_revision = excluded.assembly_revision,
                 status = 'verified',
                 updated_at = excluded.updated_at
             `).bind(
@@ -1420,37 +3048,129 @@ export async function runVodMatchVtt(workspaceDir, {
               iv.editEndSec,
               iv.sourceStartSec,
               iv.sourceEndSec,
-              tier,
+              rowTier,
+              isInferredSessionSource ? 'vtt-8gram-replay-session-inferred-v2' : 'vtt-8gram-v2',
               `8gram:${m.clusterDistinctGrams}:cues:${m.nonOverlappingCues}`,
               nowIso,
             ).run();
             totalIntervals += 1;
+            editIntervalsAdded += 1;
+            if (!canUpgradeExistingControlIv) editNewIntervalsInserted += 1;
           }
         }
 
-        for (const [dt, evText] of touchedDates.entries()) {
-          await store.DB.prepare(`
-            INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
-            VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
-            ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence
-          `).bind(edit.videoId, dt, `https://www.youtube.com/watch?v=${edit.videoId}`, evText).run();
-        }
+        if (episodeMatches.length > 0 && touchedDates.size > 0) {
+          for (const [dt, evText] of touchedDates.entries()) {
+            await store.DB.prepare(`
+              INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+              VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
+              ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence
+            `).bind(edit.videoId, dt, `https://www.youtube.com/watch?v=${edit.videoId}`, evText).run();
+          }
 
-        const statusVal = (compilationEdit || uniqueAccepted.length > 1) ? 'multi_broadcast' : 'verified_broadcast';
-        const mergedDates = [...new Set([...(Array.isArray(edit.meta?.broadcastDates) ? edit.meta.broadcastDates : []), ...touchedDates.keys()])].sort();
-        const nextMeta = { ...edit.meta, matchStatus: statusVal, matchProof: 'vtt_8gram_offset_shortlist', broadcastDates: mergedDates };
-        await store.DB.prepare(
-          `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
-        ).bind(statusVal, JSON.stringify(nextMeta), edit.videoId).run();
+          // Preserve Tier 3 distinction: mixed verified_session + inferred_session compilations MUST keep
+          // whole-edit match_status = 'inferred' while each relation/interval row retains its exact provenance.
+          const previousDates = !prior && Array.isArray(edit.meta.broadcastDates) ? edit.meta.broadcastDates : [];
+          const mergedDates = [...new Set([...previousDates, ...touchedDates.keys()])].sort();
+          const mergedKeys = [...new Set([...(partial?.keys || []), ...episodeBroadcastKeys])];
+          const statusVal = effSessionVerified
+            ? ((mergedKeys.length > 1 || compilationEdit) ? 'multi_broadcast' : 'verified_broadcast')
+            : 'inferred';
+          const verifiedReplayVideoIds = [...new Set([
+            ...(Array.isArray(edit.meta.verifiedReplayVideoIds) ? edit.meta.verifiedReplayVideoIds : []),
+            ...episodeMatches.filter((m) => m.meta?.sourcePlatform === 'youtube').map((m) => m.meta?.sourceVideoId).filter(Boolean),
+          ])];
+          const nextMeta = {
+            ...edit.meta,
+            matchStatus: statusVal,
+            matchProof: effSessionVerified ? 'vtt_8gram_offset_shortlist' : 'vtt_8gram_replay_verified_session_inferred',
+            broadcastDates: mergedDates,
+            ...(verifiedReplayVideoIds.length ? { verifiedReplayVideoIds } : {}),
+          };
+          delete nextMeta.vodmatchIntervalOnly;
+          if (prior || partial || !effSessionVerified || mergedKeys.length > 0) {
+            nextMeta.broadcastKeys = mergedKeys;
+          }
+          await store.DB.prepare(
+            `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
+          ).bind(statusVal, JSON.stringify(nextMeta), edit.videoId).run();
+        } else if (!priorHasEpisodeRel) {
+          // Fact A + Fact B verified, Fact C representative episode attribution NOT auto-adopted:
+          // preserve intervals (`interval_only_clip`) without writing representative episode dates.
+          const nextMeta = { ...edit.meta };
+          delete nextMeta.broadcastDates;
+          delete nextMeta.broadcastKeys;
+          delete nextMeta.verifiedReplayVideoIds;
+          nextMeta.matchStatus = 'unmatched';
+          nextMeta.matchProof = 'vtt_interval_only_needs_episode_review';
+          nextMeta.vodmatchIntervalOnly = true;
+          await store.DB.prepare(
+            `UPDATE dayline_archive_videos SET match_status = 'unmatched', metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
+          ).bind(JSON.stringify(nextMeta), edit.videoId).run();
+        }
       });
 
-      alignedEdits += 1;
+      if (sourceChanged) break;
+      const knownSeconds = eligibleBroadcasts.reduce((sum,b) =>
+        sum + (partial?.keys.has(b.broadcastKey) || episodeBroadcastKeys.has(b.broadcastKey) ? b.durationSeconds : 0),0);
+      if (episodeMatches.length > 0 && !replayExceedsSource(edit.durationSeconds,knownSeconds)) awaiting.delete(edit.videoId);
+      if (episodeMatches.length > 0) {
+        alignedEdits += 1;
+        if (effSessionVerified) alignedSessionVerifiedEdits += 1;
+        else alignedSessionInferredEdits += 1;
+        captionNewlyLinkedSet.add(edit.videoId);
+      }
+      const alignedRec = buildComparisonRecord({
+        editId: edit.videoId,
+        hasEditVtt: true,
+        comparedSourceIds: [...comparableSourceSet],
+        outcomeBase: episodeMatches.length > 0 ? 'aligned' : 'interval_only_clip',
+        sessionVerified: episodeMatches.length > 0 ? effSessionVerified : false,
+        intervalsCount: editNewIntervalsInserted,
+        alignedIntervalEvidence: alignedEvidenceList,
+        priorComp: isIncrementalVtt ? partial.priorComp : null,
+      });
+      if (alignedRec.comparedNominatedSourceIds.length > 0) nominatedComparisonsExecutedCount += 1;
+      comparisonsMap[edit.videoId] = alignedRec;
+      ledgerDirty = true;
     }
 
-    if (ledgerDirty) {
-      await writeVttAttemptLedger(vttCacheDir, attemptLedger);
+    for (const edit of unmatchedEdits) {
+      if (comparedEditSet.has(edit.videoId)) continue;
+      const hasEdit = hasCachedVtt(edit.videoId);
+      const reason = editsWithoutOriginalReasonsMap.get(edit.videoId);
+      const outcomeBase = reason
+        ? 'no_source_candidates'
+        : (!hasEdit ? 'no_edit_vtt' : 'no_source_vtt');
+      const incPartial = partials.get(edit.videoId);
+      const uncomparedRec = buildComparisonRecord({
+        editId: edit.videoId,
+        hasEditVtt: hasEdit,
+        comparedSourceIds: [],
+        outcomeBase,
+        noSourceReason: reason || null,
+        intervalsCount: 0,
+        priorComp: incPartial?.mode === 'incremental_vtt' ? incPartial.priorComp : null,
+      });
+      if (uncomparedRec.pendingNominatedSourceIds.length > 0) pendingNominatedEditsCount += 1;
+      comparisonsMap[edit.videoId] = uncomparedRec;
+      ledgerDirty = true;
+    }
+    if (ledgerDirty && (recapWindow || !vttByVideoId)) {
+      attemptLedger._comparisons = comparisonsMap;
+      await writeVttAttemptLedger(vttCacheDir, attemptLedger).catch(() => {});
     }
 
+    const captionSecuredIds = captionTargetIds.filter((id) => hasCachedVtt(id));
+    const sourceReplayTargetIds = [...sourceReplayTargetSet];
+    const sourceReplaySecuredIds = sourceReplayTargetIds.filter((id) => hasCachedVtt(id));
+    const nominatedSourceTargetIds = [...nominatedSourceTargetSet];
+    const nominatedSourceSecuredIds = nominatedSourceTargetIds.filter((sid) => {
+      const id = sid.includes(':') ? sid.split(':').slice(1).join(':') : sid;
+      return hasCachedVtt(id);
+    });
+    const captionNewlyLinkedIds = [...captionNewlyLinkedSet];
+    const stillHeldIds = captionTargetIds.filter((id) => !captionNewlyLinkedSet.has(id));
     return {
       ok: true,
       incremental: Boolean(incremental),
@@ -1459,13 +3179,46 @@ export async function runVodMatchVtt(workspaceDir, {
         runnerBlocked: true,
         runnerBlockedUntilMs: Number(attemptLedger?._meta?.runnerBlockedUntilMs || 0) || null,
       } : {}),
+      ...(recapWindow ? {
+        publicAttempts,
+        publicCaptions,
+        sourceChanged,
+        captionRoute,
+        captionOutcomes,
+        editsWithoutOriginal,
+        withoutOriginalReasons,
+        editsAwaitingCaptions: awaiting.size,
+      } : {}),
+      hostHeldEditsCount: unmatchedEdits.length,
+      editsWithSourceCandidatesCount: unmatchedEdits.length - editsWithoutOriginal,
+      sourceReplayTargetIds,
+      sourceReplayRequestedIds: [...sourceReplayRequestedSet],
+      sourceReplaySecuredIds,
+      nominatedSourceTargetIds,
+      nominatedSourceRequestedIds: [...nominatedSourceRequestedSet],
+      nominatedSourceSecuredIds,
+      nominatedComparisonsExecutedCount,
+      cacheOnlyComparisonsCount,
+      pendingNominatedEditsCount,
+      comparablePairsCount,
       replaysScanned: replays.length,
       replaysWithVtt,
       chzzkCuesLoaded,
       pairedReplays,
+      pairedReplayIds: [...pairedReplayIdSet],
       editsEvaluated: unmatchedEdits.length,
+      editsWithCaptions: activeEditItems.length,
+      editsWithSources,
       alignedEdits,
+      alignedSessionVerifiedEdits,
+      alignedSessionInferredEdits,
+      unalignedComparableEdits,
       totalIntervals,
+      captionTargetIds,
+      captionRequestedIds: [...captionRequestedSet],
+      captionSecuredIds,
+      captionNewlyLinkedIds,
+      stillHeldIds,
       vttCacheDir,
     };
   } finally {

@@ -1,16 +1,19 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
-import { applyApprovedCafeCandidates, scanCafeNotices } from './cafe-notice-reader.mjs';
+import { readActivityBuckets, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
+import { getAutomationOverview } from './automation-templates.mjs';
+import { applyApprovedCafeCandidates, pollCafeNoticeBoard, scanCafeNotices } from './cafe-notice-reader.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { refreshWorkspaceSeedSnapshot } from './export-static.mjs';
 import { importWorkspaceImage } from './image-store.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+import { pathToFileURL } from 'node:url';
 
 export const STUDIO_CLI_COMMANDS = new Set([
   'plan-list',
   'plan-upsert',
+  'plan-smart-add',
   'plan-remove',
   'schedule-meta',
   'record-list',
@@ -24,7 +27,9 @@ export const STUDIO_CLI_COMMANDS = new Set([
   'withdraw',
   'artwork-set',
   'cafe-scan',
+  'cafe-watch',
   'cafe-apply',
+  'automation-status',
 ]);
 
 async function loadWorkspaceContext(workspaceDir, rootDir) {
@@ -87,7 +92,10 @@ export async function runStudioCliCommand(command, workspaceDir, flags = {}, { r
       if (flags['image-file'] || flags.file) {
         const imported = await importWorkspaceImage(workspaceDir, store.DB, String(flags['image-file'] || flags.file));
         visual = { ...(visual || {}), imageId: imported.imageId };
+      } else if (flags['image-id'] || flags.imageId) {
+        visual = { ...(visual || {}), imageId: String(flags['image-id'] || flags.imageId) };
       }
+      const gameFlag = flags.game ?? flags['game-name'] ?? flags.gameName;
       const input = {
         ...body,
         ...(flags.id ? { id: String(flags.id) } : {}),
@@ -100,7 +108,7 @@ export async function runStudioCliCommand(command, workspaceDir, flags = {}, { r
         ...(flags['display-name'] !== undefined ? { displayName: String(flags['display-name']) } : {}),
         ...(flags.condition !== undefined ? { condition: String(flags.condition) } : {}),
         ...(flags.details !== undefined ? { details: String(flags.details) } : {}),
-        ...(flags.game !== undefined ? { gameName: String(flags.game) } : {}),
+        ...(gameFlag !== undefined ? { gameName: String(gameFlag) } : {}),
         ...(visual ? { visual } : {}),
         publish: flags.draft === true ? false : (body.publish ?? true),
       };
@@ -120,6 +128,29 @@ export async function runStudioCliCommand(command, workspaceDir, flags = {}, { r
       return res;
     }
 
+    if (command === 'plan-smart-add') {
+      const parserPath = join(engine.layout.viewerTemplateDir, 'smart-schedule-parser.js');
+      const parser = await import(pathToFileURL(parserPath).href);
+      const rawText = String(flags.text || flags.input || '');
+      if (!rawText.trim()) throw new Error('SMART_SCHEDULE_TEXT_REQUIRED');
+      const items = parser.parseSmartScheduleText(rawText, {
+        baseDate: String(flags['base-date'] || ''),
+      });
+      if (flags['dry-run']) {
+        return { ok: true, dryRun: true, count: items.length, items };
+      }
+      if (!items.length) {
+        return { ok: true, addedCount: 0, updatedCount: 0, items: [] };
+      }
+      const res = await studioApi.batchUpsertSchedulePlansOp(
+        store.DB,
+        { items, publish: flags.draft === true ? false : true },
+        { streamerName, editorEmail: 'cli-smart' },
+      );
+      mutated = true;
+      return res;
+    }
+
     if (command === 'schedule-meta') {
       const body = await readInputPayload(flags);
       let decoImageId = flags['deco-image'] ? String(flags['deco-image']) : (body.decoration?.imageId || '');
@@ -131,6 +162,7 @@ export async function runStudioCliCommand(command, workspaceDir, flags = {}, { r
         ...body,
         ...(flags.notice !== undefined ? { notice: String(flags.notice) } : {}),
         ...(flags.streamer !== undefined ? { streamer: String(flags.streamer) } : {}),
+        ...(flags['inferred-rest-mode'] !== undefined ? { inferredRestMode: String(flags['inferred-rest-mode']) } : {}),
         ...(flags['deco-month'] ? {
           decoration: {
             month: String(flags['deco-month']),
@@ -331,6 +363,42 @@ export async function runStudioCliCommand(command, workspaceDir, flags = {}, { r
       return scanRes;
     }
 
+    if (command === 'cafe-watch') {
+      if (flags.url || flags.author || flags['apply-mode']) {
+        const nextCfg = {
+          ...wsCfg,
+          cafe: {
+            ...(wsCfg.cafe || {}),
+            enabled: flags.enabled === false ? false : true,
+            ...(flags.url ? { noticeBoardUrl: String(flags.url) } : {}),
+            ...(flags.author !== undefined ? { designatedAuthor: String(flags.author) } : {}),
+            ...(flags['apply-mode'] ? { applyMode: String(flags['apply-mode']) } : {}),
+          },
+        };
+        await writeFile(paths.configPath, JSON.stringify(nextCfg, null, 2) + '\n', 'utf8');
+      }
+      const watchRes = await pollCafeNoticeBoard(workspaceDir, {
+        enabled: flags.enabled === false ? false : true,
+        boardUrl: flags.url || flags['board-url'] || undefined,
+        author: flags.author || undefined,
+        applyMode: flags['apply-mode'] || undefined,
+        cdpPort: flags['cdp-port'] ? Number(flags['cdp-port']) : undefined,
+        forceRescan: Boolean(flags['force-rescan']),
+        rootDir,
+      });
+      if (watchRes.autoAppliedCount > 0) mutated = true;
+      return watchRes;
+    }
+
+    if (command === 'automation-status') {
+      const ov = await studioApi.getStudioOverview(store.DB, new URLSearchParams(), { streamerName });
+      const status = await getAutomationOverview(workspaceDir, { store, liveServerRunning: false });
+      return {
+        ...status,
+        counts: ov.counts,
+      };
+    }
+
     if (command === 'cafe-apply') {
       const candidateIds = flags.ids
         ? String(flags.ids).split(',').map((s) => s.trim()).filter(Boolean)
@@ -348,20 +416,8 @@ export async function runStudioCliCommand(command, workspaceDir, flags = {}, { r
     throw new Error(`UNKNOWN_STUDIO_CLI_COMMAND:${command}`);
   } finally {
     if (taxRefreshNeeded) {
-      const { results: liveActs } = await store.DB.prepare(
-        `SELECT activity_id, activity_type, source_ids_json FROM dayline_activities WHERE withdrawn = 0`,
-      ).all().catch(() => ({ results: [] }));
-      const buckets = { storyIds: [], collabIds: [], serverIds: [], tournamentIds: [], watchpartyIds: [] };
-      for (const row of liveActs || []) {
-        let srcIds = [];
-        try { srcIds = JSON.parse(row.source_ids_json || '[]'); } catch {}
-        if (srcIds.includes('watchparty')) buckets.watchpartyIds.push(row.activity_id);
-        else if (row.activity_type === 'event') buckets.storyIds.push(row.activity_id);
-        else if (row.activity_type === 'collab') buckets.collabIds.push(row.activity_id);
-        else if (row.activity_type === 'server') buckets.serverIds.push(row.activity_id);
-        else if (row.activity_type === 'tournament') buckets.tournamentIds.push(row.activity_id);
-      }
-      await syncTaxonomyAndPackFiles(paths.root, { ...buckets, exclusiveBuckets: true, rootDir }).catch(() => {});
+      const buckets = await readActivityBuckets(store.DB);
+      await syncTaxonomyAndPackFiles(paths.root, { ...buckets, exclusiveBuckets: true, rootDir });
     }
     store.close();
     if (mutated) {

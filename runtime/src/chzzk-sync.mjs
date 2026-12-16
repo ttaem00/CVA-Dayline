@@ -1,7 +1,8 @@
 import { isKeyWithdrawnByHash } from './store.mjs';
+import { extractTitleDateCandidates, isOffStreamReplayTitle } from './vodmatch-vtt.mjs';
 
 const DAY_MS = 86_400_000;
-const CHZZK_THUMB_HOST_RE = /(?:^|\.)pstatic\.net$/;
+const CHZZK_THUMB_HOST_RE = /^(?:(?:[a-z0-9-]+\.)*pstatic\.net|livecloud-thumb\.akamaized\.net)$/i;
 const CHZZK_THUMB_TYPE_RE = /^[A-Za-z0-9_]{1,80}$/;
 
 function sleep(ms) {
@@ -13,6 +14,15 @@ export function kstClockFromChzzkSpace(value) {
   const s = String(value || '').trim();
   if (!/^20\d{2}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(s)) return null;
   return s.replace(' ', 'T') + '+09:00';
+}
+
+export function broadcastTimestamp(value) {
+  if (typeof value !== 'string' || !/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value)) return NaN;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return NaN;
+  const offset = value.endsWith('Z') ? 0 : (value.at(-6) === '-' ? -1 : 1) *
+    (Number(value.slice(-5, -3)) * 60 + Number(value.slice(-2)));
+  return new Date(ms + offset * 60_000).toISOString().slice(0, 19) === value.slice(0, 19) ? ms : NaN;
 }
 
 export function toKstDate(isoOrMs) {
@@ -43,10 +53,14 @@ export function toKstIso(isoOrMs) {
 
 export function sanitizeChzzkThumbnailUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
-  const trimmed = rawUrl.trim();
+  let trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 2000) return '';
   try {
-    const parsed = new URL(trimmed);
+    let parsed = new URL(trimmed);
+    if ((parsed.hostname || '').toLowerCase() === 'livecloud-thumb.akamaized.net') {
+      trimmed = trimmed.replace(/\{type\}|%7Btype%7D/gi, '480');
+      parsed = new URL(trimmed);
+    }
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || parsed.hash) {
       return '';
     }
@@ -58,7 +72,7 @@ export function sanitizeChzzkThumbnailUrl(rawUrl) {
         return '';
       }
     }
-    return trimmed;
+    return parsed.href;
   } catch {
     return '';
   }
@@ -75,7 +89,7 @@ async function fetchJsonWithRetry(url, fetchFn, { retries = 3 } = {}) {
         },
         signal: AbortSignal.timeout(20_000),
       });
-      if (res.status === 400 || res.status === 404 || res.status === 410) {
+      if ([400, 401, 403, 404, 410, 429].includes(res.status)) {
         return { _httpStatus: res.status, content: null };
       }
       if (!res.ok) {
@@ -106,6 +120,7 @@ export async function pollChzzkLiveStatus(channelId, {
       fetchFn,
       { retries: 1 },
     );
+    if ([401, 403, 429].includes(ld?._httpStatus)) return null;
     if (ld?.content && (!ld.content.channel?.channelId || ld.content.channel.channelId === channelId)) {
       content = ld.content;
     }
@@ -126,9 +141,14 @@ export async function pollChzzkLiveStatus(channelId, {
   }
   if (!content) return null;
 
-  const status = String(content.status || '').trim().toUpperCase() || 'CLOSE';
+  const status = String(content.status || '').trim().toUpperCase();
+  if (!['OPEN','CLOSE'].includes(status) || (content.channel?.channelId && content.channel.channelId !== channelId)) return null;
   const openDateRaw = String(content.openDate || '').trim();
-  const openIso = openDateRaw ? (kstClockFromChzzkSpace(openDateRaw) || toKstIso(nowMs)) : toKstIso(nowMs);
+  const parsedOpen = kstClockFromChzzkSpace(openDateRaw);
+  let openIso = broadcastTimestamp(parsedOpen) <= nowMs ? parsedOpen : null;
+  const close = status === 'CLOSE' ? kstClockFromChzzkSpace(content.closeDate) : null;
+  const endMs = broadcastTimestamp(close);
+  const closeIso = endMs > broadcastTimestamp(openIso) && endMs <= nowMs ? close : null;
   const ccu = Number.isFinite(Number(content.concurrentUserCount))
     ? Math.max(0, Math.round(Number(content.concurrentUserCount)))
     : null;
@@ -144,12 +164,19 @@ export async function pollChzzkLiveStatus(channelId, {
     : [];
 
   if (store) {
+    // A status-only poll may omit the opening time after midnight.
+    if (!openIso && status === 'OPEN' && liveId) {
+      const prior = await store.DB.prepare(
+        "SELECT opened_at_ms FROM live_observation WHERE id=1 AND status='OPEN' AND live_id=? AND checked_at_ms<=? AND opened_at_ms BETWEEN 1 AND checked_at_ms"
+      ).bind(liveId, nowMs).first();
+      if (prior?.opened_at_ms) openIso = toKstIso(prior.opened_at_ms);
+    }
     const snapLocalDate = toKstDate(nowMs) || toKstDate(openIso);
     const openDateKstDay = toKstDate(openIso) || snapLocalDate;
     const isOvernight = status === 'OPEN' && Boolean(openDateKstDay && snapLocalDate && openDateKstDay !== snapLocalDate);
     const openEpochMs = status === 'OPEN' && Number.isFinite(Date.parse(openIso)) ? Date.parse(openIso) : null;
     if (status === 'OPEN' && ccu != null) {
-      const snapKey = openDateRaw || openIso.slice(0, 19).replace('T', ' ');
+      const snapKey = (openIso || toKstIso(nowMs)).slice(0, 19).replace('T', ' ');
       await store.DB.prepare(`
         INSERT INTO cva_dayline_live_snapshots
           (channel_id, open_date_kst, observed_ms, local_date, concurrent_viewers, accumulate_count, live_title, live_category, category_type, live_tags_json, live_id)
@@ -173,9 +200,28 @@ export async function pollChzzkLiveStatus(channelId, {
           live_id = excluded.live_id,
           opened_at_ms = excluded.opened_at_ms,
           checked_at_ms = excluded.checked_at_ms
-        WHERE excluded.checked_at_ms >= live_observation.checked_at_ms
+        WHERE excluded.checked_at_ms > live_observation.checked_at_ms
+           OR (excluded.checked_at_ms = live_observation.checked_at_ms
+               AND (excluded.status = 'CLOSE' OR live_observation.status <> 'CLOSE'))
       `).bind(status, liveId || null, openEpochMs, nowMs).run().catch(() => {});
 
+      // A first poll after midnight can still prove the previous day's start.
+      // Keep this separate from full-day offline coverage counters.
+      if (openIso && (status === 'OPEN' || closeIso) &&
+          (openDateKstDay !== snapLocalDate || closeIso)) {
+        const span = { startAt:openIso, endAt:closeIso };
+        await store.DB.prepare(`
+          INSERT INTO live_observation_days (date, evidence_json, checked_at_ms, had_open, overnight)
+          VALUES (?, json_object('broadcast',json(?)), ?, 1, 0)
+          ON CONFLICT(date) DO UPDATE SET
+            evidence_json = json_set(evidence_json,'$.broadcast',json(?)), had_open = 1,
+            checked_at_ms = MAX(checked_at_ms,excluded.checked_at_ms)
+          WHERE excluded.checked_at_ms >= live_observation_days.checked_at_ms
+            AND (COALESCE(json_extract(evidence_json,'$.broadcast.startAt'),'') < ?
+                 OR (json_extract(evidence_json,'$.broadcast.startAt') = ?
+                     AND json_extract(evidence_json,'$.broadcast.endAt') IS NULL AND ? IS NOT NULL))
+        `).bind(openDateKstDay, JSON.stringify(span), nowMs, JSON.stringify(span), openIso, openIso, closeIso).run();
+      }
       try {
         const existingDay = await store.DB.prepare(`SELECT evidence_json, had_open, overnight FROM live_observation_days WHERE date = ?`).bind(snapLocalDate).first();
         let ev = {};
@@ -185,6 +231,9 @@ export async function pollChzzkLiveStatus(channelId, {
         const prevLast = Number(ev.lastCheckedAtMs || 0);
         const nextGap = prevLast > 0 && nowMs > prevLast ? Math.max(Number(ev.maxGapMs || 0), nowMs - prevLast) : Number(ev.maxGapMs || 0);
         const nextEv = {
+          ...(ev.broadcast ? { broadcast:ev.broadcast } : {}),
+          // A status-only OPEN proves presence, not which KST day the stream started.
+          startedHere: Boolean(ev.startedHere || (status === 'OPEN' && openIso && !isOvernight)),
           day: snapLocalDate,
           firstCheckedAtMs: Number(ev.firstCheckedAtMs || 0) > 0 ? Math.min(Number(ev.firstCheckedAtMs), nowMs) : nowMs,
           lastCheckedAtMs: Math.max(Number(ev.lastCheckedAtMs || 0), nowMs),
@@ -204,6 +253,7 @@ export async function pollChzzkLiveStatus(channelId, {
             checked_at_ms = excluded.checked_at_ms,
             had_open = MAX(live_observation_days.had_open, excluded.had_open),
             overnight = MAX(live_observation_days.overnight, excluded.overnight)
+          WHERE excluded.checked_at_ms >= live_observation_days.checked_at_ms
         `).bind(snapLocalDate, JSON.stringify(nextEv), nowMs, Number(status === 'OPEN' || existingDay?.had_open > 0), Number(nextEv.overnight)).run();
       } catch {}
     }
@@ -214,6 +264,7 @@ export async function pollChzzkLiveStatus(channelId, {
     liveId,
     openDate: openDateRaw || null,
     openDateKst: openIso,
+    closeDateKst: closeIso,
     concurrentUserCount: ccu,
     accumulateCount: acc,
     liveTitle,
@@ -228,29 +279,60 @@ export async function syncChzzkChannel(store, {
   channelId,
   nowMs = Date.now(),
   fullBackfill = false,
+  rescanList = false,
+  repairThumbnails = false,
+  cutoffMs = nowMs - 366 * DAY_MS,
+  requireList = false,
   fetchFn = fetch,
 } = {}) {
   if (!/^[0-9a-f]{32}$/i.test(String(channelId || ''))) {
     throw new Error(`INVALID_CHZZK_CHANNEL_ID:${channelId}`);
   }
 
-  const cutoffMs = nowMs - 366 * DAY_MS;
   const cutoffDateKst = toKstDate(cutoffMs);
   const nowIso = new Date(nowMs).toISOString();
 
-  // Check existing known VODs and broadcast_records so incremental mode detects deleted rows cleanly.
+  // Check existing known VODs and broadcast_records so incremental mode detects deleted or missing-thumbnail rows cleanly.
   const { results: existingVideos } = await store.DB.prepare(
-    `SELECT video_id FROM dayline_archive_videos WHERE platform = 'chzzk'`
+    `SELECT video_id, playback_status, metadata_json FROM dayline_archive_videos WHERE platform = 'chzzk'`
   ).all();
-  const knownVideoNos = new Set((existingVideos || []).map((r) => String(r.video_id)));
+  const knownVideoNos = new Set();
+  const existingMetaByNo = new Map();
+  for (const r of existingVideos || []) {
+    const vno = String(r.video_id || '').trim();
+    if (!vno) continue;
+    knownVideoNos.add(vno);
+    let meta = {};
+    try { meta = JSON.parse(r.metadata_json || '{}'); } catch { meta = {}; }
+    existingMetaByNo.set(vno, meta);
+  }
 
   const { results: existingRecs } = await store.DB.prepare(
-    `SELECT source, record_id, start_at FROM broadcast_records`
+    `SELECT source, record_id, start_at, details_json FROM broadcast_records`
   ).all();
   const existingRecordIds = new Set((existingRecs || []).map((r) => String(r.record_id)));
   const existingRecordStartMs = new Set(
     (existingRecs || []).map((r) => Date.parse(r.start_at)).filter(Number.isFinite),
   );
+  const lockedRecordIds = new Set();
+  for (const er of existingRecs || []) {
+    try {
+      const det = JSON.parse(er.details_json || '{}');
+      if (det?.managerLocked === true) lockedRecordIds.add(String(er.record_id));
+    } catch {}
+  }
+  const repairNeededVideoNos = new Set();
+  for (const [vno, rowMeta] of existingMetaByNo.entries()) {
+    const r = (existingVideos || []).find((x) => String(x.video_id || '').trim() === vno);
+    if (!r) continue;
+    const hasValidThumb = Boolean(sanitizeChzzkThumbnailUrl(rowMeta?.thumbnailUrl || ''));
+    if (!hasValidThumb && (repairThumbnails || !rowMeta?.thumbChecked) &&
+        !lockedRecordIds.has(vno) && !rowMeta?.managerLocked &&
+        r.playback_status !== 'restricted' && rowMeta?.adult !== true &&
+        !rowMeta?.withdrawn && r.playback_status !== 'withdrawn') {
+      repairNeededVideoNos.add(vno);
+    }
+  }
 
   // Respect withdrawn lock.
   const { results: availWithdrawn } = await store.DB.prepare(
@@ -270,24 +352,36 @@ export async function syncChzzkChannel(store, {
     `https://api.chzzk.naver.com/service/v1/channels/${channelId}/videos?sortType=LATEST&pagingType=PAGE&page=${page}&size=${size}&videoType=REPLAY`;
 
   const v1Rows = [];
-  const pageSize = fullBackfill ? 50 : 30;
+  // Recovery must pass the first known page, but can reuse incremental detail and split-VOD handling.
+  const scanHistory = fullBackfill || rescanList;
+  const pageSize = scanHistory ? 50 : 30;
   let page = 0;
   let totalPages = 1;
   let totalCount = 0;
   let listPagesFetched = 0;
+  let listIncomplete = false;
 
   while (page < totalPages) {
     const body = await fetchJsonWithRetry(listUrl(page, pageSize), fetchFn);
     listPagesFetched += 1;
     const content = body?.content;
-    if (!content || !Array.isArray(content.data)) break;
-    totalPages = Math.max(1, Number(content.totalPages || 1));
+    if (!Array.isArray(content?.data)) {
+      if (requireList || [401, 403, 429].includes(body?._httpStatus)) {
+        throw new Error(`CHZZK_LIST_FAILED_${body?._httpStatus || 'INVALID_RESPONSE'}: 방송 목록 조회에 실패했습니다. 주소를 확인하거나 기존 기록만 보려면 --existing을 사용하세요.`);
+      }
+      listIncomplete = true;
+      break;
+    }
     totalCount = Number(content.totalCount || totalCount || 0);
+    totalPages = Math.max(1, Number(content.totalPages) || Math.ceil(totalCount / pageSize) || totalPages);
     const rows = content.data;
-    if (!rows.length) break;
+    if (!rows.length) {
+      listIncomplete = page + 1 < totalPages || v1Rows.length < totalCount;
+      break;
+    }
 
     let sawKnown = false;
-    let oldestPublishOnPage = Infinity;
+    let allOlderThanCutoff = true;
     for (const row of rows) {
       const vno = String(row?.videoNo || '').trim();
       if (!/^[1-9]\d{0,19}$/.test(vno)) continue;
@@ -295,18 +389,16 @@ export async function syncChzzkChannel(store, {
       if (knownVideoNos.has(vno) && existingRecordIds.has(vno)) sawKnown = true;
       const pubKst = kstClockFromChzzkSpace(row?.publishDate);
       const pubMs = pubKst ? Date.parse(pubKst) : NaN;
-      if (Number.isFinite(pubMs) && pubMs < oldestPublishOnPage) {
-        oldestPublishOnPage = pubMs;
-      }
+      // An old pinned item does not establish the end of the chronological list.
+      if (!Number.isFinite(pubMs) || pubMs >= cutoffMs - 14 * DAY_MS) allOlderThanCutoff = false;
     }
 
-    if (!fullBackfill && sawKnown) {
-      break;
+    if (!scanHistory && ((sawKnown && repairNeededVideoNos.size === 0) || listPagesFetched >= 2)) {
+      if (repairNeededVideoNos.size === 0 || listPagesFetched >= 10) {
+        break;
+      }
     }
-    if (!fullBackfill && listPagesFetched >= 2) {
-      break;
-    }
-    if (Number.isFinite(oldestPublishOnPage) && oldestPublishOnPage < (cutoffMs - 14 * DAY_MS)) {
+    if (allOlderThanCutoff) {
       break;
     }
     page += 1;
@@ -334,7 +426,7 @@ export async function syncChzzkChannel(store, {
     const row = v1ByNo.get(vno);
     const pubKst = kstClockFromChzzkSpace(row?.publishDate);
     const pubMs = pubKst ? Date.parse(pubKst) : 0;
-    const needed = fullBackfill || !knownVideoNos.has(vno) || !existingRecordIds.has(vno) || pubMs >= recentCutoffMs;
+    const needed = fullBackfill || !knownVideoNos.has(vno) || !existingRecordIds.has(vno) || repairNeededVideoNos.has(vno) || pubMs >= recentCutoffMs;
     if (needed) {
       baseNeedSet.add(vno);
       if (row?.liveOpenDate) activeOpenDates.add(String(row.liveOpenDate).trim());
@@ -346,8 +438,20 @@ export async function syncChzzkChannel(store, {
     const lo = String(v1ByNo.get(vno)?.liveOpenDate || '').trim();
     return Boolean(lo && activeOpenDates.has(lo));
   });
+  // Queue any remaining missing-thumbnail VODs not seen in recent v1 list pages (capped per run).
+  const candidateNoSet = new Set(candidateNos);
+  const directRepairNos = [];
+  for (const vno of repairNeededVideoNos) {
+    if (directRepairNos.length >= 40) break;
+    if (candidateNoSet.has(vno) || withdrawnSet.has(`chzzk:${vno}`)) continue;
+    if (/^[1-9]\d{0,19}$/.test(vno)) {
+      directRepairNos.push(vno);
+      needDetailNos.push(vno);
+    }
+  }
 
   const detailByNo = new Map();
+  let detailLimited = false;
   for (let i = 0; i < needDetailNos.length; i += 3) {
     const batch = needDetailNos.slice(i, i + 3);
     const settled = await Promise.all(
@@ -357,65 +461,28 @@ export async function syncChzzkChannel(store, {
       }),
     );
     for (const { vno, res } of settled) {
+      if ([401, 403, 429].includes(res?._httpStatus)) detailLimited = true;
       detailByNo.set(vno, res);
+    }
+    if (detailLimited) {
+      if (!requireList) throw new Error('CHZZK_DETAIL_LIMITED');
+      break;
     }
     if (i + 3 < needDetailNos.length) await sleep(60);
   }
 
-  let liveDetail = null;
-  try {
-    const ld = await fetchJsonWithRetry(`https://api.chzzk.naver.com/service/v2/channels/${channelId}/live-detail`, fetchFn, { retries: 1 });
-    if (ld?.content && ld.content.channel?.channelId === channelId) {
-      const liveStatus = String(ld.content.status || '').trim();
-      const openDateRaw = String(ld.content.openDate || '').trim();
-      const ccu = Number.isFinite(Number(ld.content.concurrentUserCount)) ? Math.max(0, Math.round(Number(ld.content.concurrentUserCount))) : null;
-      const acc = Number.isFinite(Number(ld.content.accumulateCount)) ? Math.max(0, Math.round(Number(ld.content.accumulateCount))) : null;
-      const liveTitle = String(ld.content.liveTitle || '').trim();
-      const liveCategory = String(ld.content.liveCategoryValue || ld.content.liveCategory || '').trim();
-      const categoryType = String(ld.content.categoryType || '').trim();
-      liveDetail = {
-        liveId: ld.content.liveId || null,
-        status: liveStatus || null,
-        liveTitle,
-        openDate: openDateRaw || null,
-        concurrentUserCount: ccu,
-        liveCategory: liveCategory || '',
-      };
-      if (liveStatus.toUpperCase() === 'OPEN' && ccu != null) {
-        const openIso = kstClockFromChzzkSpace(openDateRaw) || toKstIso(nowMs);
-        const snapLocalDate = toKstDate(openIso) || toKstDate(nowMs);
-        const snapKey = openDateRaw || openIso.slice(0, 19).replace('T', ' ');
-        await store.DB.prepare(`
-          INSERT INTO cva_dayline_live_snapshots
-            (channel_id, open_date_kst, observed_ms, local_date, concurrent_viewers, accumulate_count, live_title, live_category, category_type)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(channel_id, open_date_kst, observed_ms) DO UPDATE SET
-            concurrent_viewers = excluded.concurrent_viewers,
-            accumulate_count = COALESCE(excluded.accumulate_count, cva_dayline_live_snapshots.accumulate_count),
-            live_title = excluded.live_title,
-            live_category = excluded.live_category,
-            category_type = excluded.category_type
-        `).bind(
-          channelId,
-          snapKey,
-          nowMs,
-          snapLocalDate,
-          ccu,
-          acc,
-          liveTitle,
-          liveCategory,
-          categoryType,
-        ).run().catch(() => {});
-      }
-    }
-  } catch {
-    liveDetail = null;
-  }
+  const sample = detailLimited ? null : await pollChzzkLiveStatus(channelId, {store, fetchFn, nowMs});
+  const liveDetail = sample && {
+    liveId:sample.liveId || null, status:sample.status, liveTitle:sample.liveTitle,
+    openDate:sample.openDate, concurrentUserCount:sample.concurrentUserCount,
+    liveCategory:sample.liveCategoryValue,
+  };
 
   // Filter & normalize in-window VODs.
   const inWindowVods = [];
   let outOfWindowCount = 0;
   let chzzkVideosUpserted = 0;
+  let missingDetails = 0;
 
   for (const [vno, v1] of v1ByNo.entries()) {
     if (withdrawnSet.has(`chzzk:${vno}`) || await isKeyWithdrawnByHash(store.DB, [`chzzk:${vno}`, vno, `record:chzzk_vod:${vno}`, `chzzk_vod:${vno}`])) {
@@ -424,7 +491,9 @@ export async function syncChzzkChannel(store, {
     }
     const v2Wrap = detailByNo.get(vno);
     const v2 = v2Wrap?.content || null;
-    if (!v2) {
+    if (!v2 || (v2.videoNo && String(v2.videoNo) !== vno) ||
+        (v2.channel?.channelId && v2.channel.channelId !== channelId)) {
+      if (baseNeedSet.has(vno)) missingDetails++;
       // Incremental known unchanged VOD (>7d old): only refresh observation counter from v1 row.
       if (!fullBackfill && knownVideoNos.has(vno) && existingRecordIds.has(vno) && v1.readCount != null && Number(v1.readCount) > 0) {
         await store.DB.prepare(`
@@ -443,7 +512,13 @@ export async function syncChzzkChannel(store, {
     const publishKst = kstClockFromChzzkSpace(v2.publishDate || v1.publishDate);
     const title = String(v2.videoTitle || v1.videoTitle || `다시보기 ${vno}`).trim();
     const category = String(v2.videoCategoryValue || v1.videoCategoryValue || '').trim();
-    const thumbnailUrl = sanitizeChzzkThumbnailUrl(v2.thumbnailImageUrl || v1.thumbnailImageUrl || '');
+    const categoryId = category && v2.categoryType === 'GAME' && v2.videoCategoryValue === category &&
+      typeof v2.videoCategory === 'string' && /^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$/.test(v2.videoCategory)
+      ? v2.videoCategory : null;
+    const thumbnailUrl = sanitizeChzzkThumbnailUrl(v2.thumbnailImageUrl || '')
+      || sanitizeChzzkThumbnailUrl(v1.thumbnailImageUrl || '')
+      || sanitizeChzzkThumbnailUrl(existingMetaByNo.get(vno)?.thumbnailUrl || '')
+      || '';
     const readCount = Number.isFinite(Number(v2.readCount ?? v1.readCount))
       ? Number(v2.readCount ?? v1.readCount)
       : null;
@@ -471,11 +546,13 @@ export async function syncChzzkChannel(store, {
         publishedOn: pubOnMissing,
         broadcastStartAt: null,
         category,
+        ...(categoryId ? { categoryId } : {}),
         videoKind: 'chzzk_vod',
         playbackStatus,
         matchStatus: 'unmatched',
         searchText: [title, category].filter(Boolean).join('\n'),
         searchFields: ['videoId', 'title'],
+        thumbChecked: true,
         observedAt: nowIso,
       };
       const existingUnmatched = await store.DB.prepare(
@@ -540,6 +617,7 @@ export async function syncChzzkChannel(store, {
       videoNo: vno,
       title,
       category,
+      categoryId,
       liveOpenKst,
       startMs,
       broadcastDate,
@@ -550,6 +628,32 @@ export async function syncChzzkChannel(store, {
       readCount,
       playbackStatus,
     });
+  }
+
+  // Repair missing thumbnails on older DB VODs (>7d) via direct v2 lookup when omitted from recent list pages.
+  for (const vno of directRepairNos) {
+    if (withdrawnSet.has(`chzzk:${vno}`) || await isKeyWithdrawnByHash(store.DB, [`chzzk:${vno}`, vno, `record:chzzk_vod:${vno}`, `chzzk_vod:${vno}`])) {
+      continue;
+    }
+    const v2Wrap = detailByNo.get(vno);
+    const v2 = v2Wrap?.content || null;
+    if (!v2 || (v2.videoNo && String(v2.videoNo) !== vno) || (v2.channel?.channelId && v2.channel.channelId !== channelId)) {
+      continue;
+    }
+    if (v2.isPrivate || v2.isMemberOnly || v2.membersOnly || v2.blindType) continue;
+    const repairedThumb = sanitizeChzzkThumbnailUrl(v2.thumbnailImageUrl || '');
+    const exMeta = existingMetaByNo.get(vno) || {};
+    if (!repairedThumb || exMeta.managerLocked === true || exMeta.withdrawn === true) continue;
+    const nextMeta = { ...exMeta, thumbnailUrl: repairedThumb };
+    await store.DB.prepare(`
+      UPDATE dayline_archive_videos
+      SET metadata_json = ?,
+          playback_status = ?
+      WHERE platform = 'chzzk' AND video_id = ?
+        AND COALESCE(json_extract(metadata_json, '$.managerLocked'), 0) <> 1
+        AND COALESCE(playback_status, '') <> 'withdrawn'
+    `).bind(JSON.stringify(nextMeta), v2.adult ? 'restricted' : 'playable', vno).run();
+    chzzkVideosUpserted += 1;
   }
 
   // Hydrate previously synced sibling split VODs matching any liveOpenDate epoch in this pass so rolling windows never orphan continuation parts.
@@ -576,6 +680,7 @@ export async function syncChzzkChannel(store, {
         videoNo: svNo,
         title: String(svMeta.title || sv.title || `다시보기 ${svNo}`),
         category: String(svMeta.category || ''),
+        categoryId: svMeta.categoryId,
         liveOpenKst: sesOpenKst,
         startMs: sesStartMs,
         broadcastDate: sesDate,
@@ -618,13 +723,16 @@ export async function syncChzzkChannel(store, {
       const { results: collectorRows } = await store.DB.prepare(
         `SELECT record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json
          FROM broadcast_records WHERE source = 'collector'`,
-      ).all().catch(() => ({ results: [] }));
+      ).all();
       collectorPreVod = (collectorRows || []).find((cr) => {
         const cs = Date.parse(cr.start_at);
         const ce = Date.parse(cr.end_at || cr.start_at);
         if (!Number.isFinite(cs)) return false;
-        if (Math.abs(cs - startEpoch) <= 1_800_000) return true;
-        return Number.isFinite(ce) && cs <= endMsCandidate + 1_800_000 && ce >= startEpoch - 1_800_000;
+        if (String(cr.record_id).startsWith('history_')) {
+          // Adjacent public-history rows represent independent broadcasts.
+          return Math.abs(cs - startEpoch) <= 1_800_000 && cs < endMsCandidate && ce > startEpoch;
+        }
+        return cs === startEpoch || (Number.isFinite(ce) && cs < endMsCandidate && ce > startEpoch);
       }) || null;
     }
     let collectorDetails = {};
@@ -677,19 +785,21 @@ export async function syncChzzkChannel(store, {
           FROM cva_dayline_live_snapshots
           WHERE channel_id = ? AND (observed_ms BETWEEN ? AND ?)
           ORDER BY observed_ms ASC
-        `).bind(channelId, startEpoch - 900_000, effectiveEndMs + 900_000).all().catch(() => ({ results: [] }))
+        `).bind(channelId, startEpoch, effectiveEndMs - 1).all().catch(() => ({ results: [] }))
       : { results: [] };
     const snapRows = snapRowsRes?.results || [];
     const impRowsRes = await store.DB.prepare(`
-      SELECT peak_viewers, avg_viewers, changes_json, tags_json, start_at, end_at
+      SELECT peak_viewers, avg_viewers, changes_json, tags_json, start_at, end_at, live_id
       FROM cva_dayline_imported_live_stats
       WHERE channel_id = ? AND local_date = ?
     `).bind(channelId, localDate).all().catch(() => ({ results: [] }));
     const impRows = (impRowsRes?.results || []).filter((ir) => {
-      if (!ir.start_at || !Number.isFinite(startEpoch)) return true;
-      const is = Date.parse(ir.start_at);
-      const ie = Date.parse(ir.end_at || ir.start_at);
-      return Number.isFinite(is) && is <= effectiveEndMs + 3_600_000 && (!Number.isFinite(ie) || ie >= startEpoch - 3_600_000);
+      const liveId = prevDetails.liveId || collectorDetails.liveId;
+      if (liveId && ir.live_id && String(liveId) !== String(ir.live_id)) return false;
+      if (ir.start_at === localDate) return true;
+      const start = Date.parse(ir.start_at);
+      if (!(start < effectiveEndMs)) return false;
+      return ir.end_at ? Date.parse(ir.end_at) > startEpoch : start >= startEpoch;
     });
 
     const snapPeak = snapRows.length ? Math.max(...snapRows.map((s) => Number(s.concurrent_viewers || 0))) : null;
@@ -810,7 +920,7 @@ export async function syncChzzkChannel(store, {
         collectorDetails?.broadcastId,
       ].filter((k) => k && k !== newKey);
       for (const oldKey of [...new Set(oldKeys)]) {
-        const oldCur = await store.DB.prepare(`SELECT * FROM dayline_curations WHERE broadcast_key = ?`).bind(oldKey).first().catch(() => null);
+        const oldCur = await store.DB.prepare(`SELECT * FROM dayline_curations WHERE broadcast_key = ?`).bind(oldKey).first();
         if (oldCur) {
           await store.DB.prepare(`
             INSERT INTO dayline_curations
@@ -835,85 +945,91 @@ export async function syncChzzkChannel(store, {
             newKey, oldCur.channel_id, oldCur.is_key, oldCur.curation_source, oldCur.role_label,
             oldCur.display_title, oldCur.what_happened, oldCur.why_watch, oldCur.scenes_json, oldCur.game_chapters_json,
             oldCur.score_snapshot_json, oldCur.llm_proposal_json, oldCur.manager_locked, oldCur.withdrawn, nowIso,
-          ).run().catch(() => {});
-          await store.DB.prepare(`DELETE FROM dayline_curations WHERE broadcast_key = ?`).bind(oldKey).run().catch(() => {});
+          ).run();
+          await store.DB.prepare(`DELETE FROM dayline_curations WHERE broadcast_key = ?`).bind(oldKey).run();
         }
         await store.DB.prepare(`
           UPDATE OR IGNORE dayline_activity_memberships SET broadcast_key = ? WHERE broadcast_key = ?
-        `).bind(newKey, oldKey).run().catch(() => {});
-        await store.DB.prepare(`DELETE FROM dayline_activity_memberships WHERE broadcast_key = ?`).bind(oldKey).run().catch(() => {});
-        await store.DB.prepare(`UPDATE dayline_vodmatch_intervals SET broadcast_id = ? WHERE broadcast_id = ?`).bind(newKey, oldKey).run().catch(() => {});
+        `).bind(newKey, oldKey).run();
+        await store.DB.prepare(`DELETE FROM dayline_activity_memberships WHERE broadcast_key = ?`).bind(oldKey).run();
+        await store.DB.prepare(`UPDATE dayline_vodmatch_intervals SET broadcast_id = ? WHERE broadcast_id = ?`).bind(newKey, oldKey).run();
         const { results: matchedVidRows } = await store.DB.prepare(
           `SELECT platform, video_id, metadata_json FROM dayline_archive_videos WHERE metadata_json LIKE ?`,
-        ).bind(`%${oldKey}%`).all().catch(() => ({ results: [] }));
+        ).bind(`%${oldKey}%`).all();
         for (const mv of matchedVidRows || []) {
-          try {
-            const parsed = JSON.parse(mv.metadata_json || '{}');
-            if (Array.isArray(parsed.matchedBroadcastKeys) && parsed.matchedBroadcastKeys.includes(oldKey)) {
-              parsed.matchedBroadcastKeys = [...new Set(parsed.matchedBroadcastKeys.map((k) => (k === oldKey ? newKey : k)))];
-              await store.DB.prepare(
-                `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = ? AND video_id = ?`,
-              ).bind(JSON.stringify(parsed), mv.platform, mv.video_id).run().catch(() => {});
-            }
-          } catch {}
+          const parsed = JSON.parse(mv.metadata_json || '{}');
+          if (Array.isArray(parsed.matchedBroadcastKeys) && parsed.matchedBroadcastKeys.includes(oldKey)) {
+            parsed.matchedBroadcastKeys = [...new Set(parsed.matchedBroadcastKeys.map((k) => (k === oldKey ? newKey : k)))];
+            await store.DB.prepare(
+              `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = ? AND video_id = ?`,
+            ).bind(JSON.stringify(parsed), mv.platform, mv.video_id).run();
+          }
         }
       }
-      await store.DB.prepare(`DELETE FROM broadcast_records WHERE source = 'collector' AND record_id = ?`).bind(collectorPreVod.record_id).run().catch(() => {});
+      await store.DB.prepare(`DELETE FROM broadcast_records WHERE source = 'collector' AND record_id = ?`).bind(collectorPreVod.record_id).run();
     };
 
-    if (isManagerLocked && prevRec) {
-      const lockedDetails = {
-        ...prevDetails,
-        ...(mergedPeak ? { peakViewers: mergedPeak } : {}),
-        ...(mergedAvg ? { averageViewers: mergedAvg } : {}),
-        ...(allTags.size ? { tags: [...allTags].slice(0, 25) } : {}),
-        ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
-        managerLocked: true,
-      };
-      await store.DB.prepare(
-        `UPDATE broadcast_records SET details_json = ?, updated_at = ? WHERE source = 'chzzk_vod' AND record_id = ?`,
-      ).bind(JSON.stringify(lockedDetails), nowIso, targetRecordId).run();
-      await cleanupSupersededCollector();
-      broadcastRecordsUpserted += 1;
-      return;
-    }
-    if (isManagerLocked) {
-      details.managerLocked = true;
-    }
+    const saveBroadcast = async () => {
+      if (isManagerLocked && prevRec) {
+        const lockedDetails = {
+          ...prevDetails,
+          ...(mergedPeak ? { peakViewers: mergedPeak } : {}),
+          ...(mergedAvg ? { averageViewers: mergedAvg } : {}),
+          ...(allTags.size ? { tags: [...allTags].slice(0, 25) } : {}),
+          ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
+          managerLocked: true,
+        };
+        await store.DB.prepare(
+          `UPDATE broadcast_records SET details_json = ?, updated_at = ? WHERE source = 'chzzk_vod' AND record_id = ?`,
+        ).bind(JSON.stringify(lockedDetails), nowIso, targetRecordId).run();
+        return;
+      }
+      if (isManagerLocked) {
+        details.managerLocked = true;
+      }
 
-    const effectiveLockedTitle = isManagerLocked
-      ? (prevRec?.title || collectorPreVod?.title || effectiveTitle)
-      : effectiveTitle;
-    const effectiveLockedCategory = isManagerLocked
-      ? (prevRec?.category || collectorPreVod?.category || category || '')
-      : (category || prevRec?.category || collectorPreVod?.category || '');
+      const effectiveLockedTitle = isManagerLocked
+        ? (prevRec?.title || collectorPreVod?.title || effectiveTitle)
+        : effectiveTitle;
+      const effectiveLockedCategory = isManagerLocked
+        ? (prevRec?.category || collectorPreVod?.category || category || '')
+        : (category || prevRec?.category || collectorPreVod?.category || '');
 
-    await store.DB.prepare(`
-      INSERT INTO broadcast_records
-        (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
-      VALUES ('chzzk_vod', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(source, record_id) DO UPDATE SET
-        local_date = excluded.local_date,
-        start_at = excluded.start_at,
-        end_at = excluded.end_at,
-        ended_ms = excluded.ended_ms,
-        title = excluded.title,
-        category = excluded.category,
-        details_json = excluded.details_json,
-        updated_at = excluded.updated_at
-    `).bind(
-      targetRecordId,
-      localDate,
-      startKst,
-      effectiveEndIso,
-      effectiveEndMs,
-      effectiveLockedTitle,
-      effectiveLockedCategory,
-      JSON.stringify(visual),
-      JSON.stringify(details),
-      nowIso,
-    ).run();
-    await cleanupSupersededCollector();
+      await store.DB.prepare(`
+        INSERT INTO broadcast_records
+          (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
+        VALUES ('chzzk_vod', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source, record_id) DO UPDATE SET
+          local_date = excluded.local_date,
+          start_at = excluded.start_at,
+          end_at = excluded.end_at,
+          ended_ms = excluded.ended_ms,
+          title = excluded.title,
+          category = excluded.category,
+          details_json = excluded.details_json,
+          updated_at = excluded.updated_at
+      `).bind(
+        targetRecordId,
+        localDate,
+        startKst,
+        effectiveEndIso,
+        effectiveEndMs,
+        effectiveLockedTitle,
+        effectiveLockedCategory,
+        JSON.stringify(visual),
+        JSON.stringify(details),
+        nowIso,
+      ).run();
+    };
+    // A failed transfer must leave the pre-VOD record and all its associations intact.
+    if (collectorPreVod) {
+      await store.withTransaction(async () => {
+        await saveBroadcast();
+        await cleanupSupersededCollector();
+      });
+    } else {
+      await saveBroadcast();
+    }
     broadcastRecordsUpserted += 1;
   };
 
@@ -1047,11 +1163,13 @@ export async function syncChzzkChannel(store, {
         partCount: group.length,
         verifiedBroadcastDate: pe.partBroadcastDate,
         category: vod.category,
+        ...(vod.categoryId ? { categoryId: vod.categoryId } : {}),
         videoKind: 'chzzk_vod',
         playbackStatus: vod.playbackStatus,
         matchStatus: 'verified_broadcast',
         searchText: [vod.title, vod.category].filter(Boolean).join('\n'),
         searchFields: ['videoId', 'title'],
+        thumbChecked: true,
         observedAt: nowIso,
       };
       const existingMatched = await store.DB.prepare(
@@ -1131,8 +1249,11 @@ export async function syncChzzkChannel(store, {
     mode: fullBackfill ? 'full_backfill' : 'incremental',
     totalCountReported: totalCount,
     listPagesFetched,
+    listIncomplete,
     v1Candidates: v1ByNo.size,
-    detailFetched: needDetailNos.length,
+    detailFetched: detailByNo.size,
+    detailLimited,
+    missingDetails,
     inWindowVods: inWindowVods.length,
     outOfWindowSkipped: outOfWindowCount,
     skippedWithdrawn,
@@ -1209,32 +1330,45 @@ export function parseExplicitOfficialReplayDate(title = '', publishedOn = '') {
   return parseExplicitOfficialReplayDates(title, publishedOn)[0] || null;
 }
 
+// Preserve conflicting dates (even after publication) until the clock is
+// checked. The VODMATCH parser also handles month/day notation in Korean.
+function replayTitleDates(title, day) {
+  return [...new Set([...parseExplicitOfficialReplayDates(title),
+    ...extractTitleDateCandidates(title, day.slice(0, 4))])];
+}
+
 export async function recoverDeletedChzzkBroadcastsFromOfficialReplays(store, {
+  requireReplayClock = false,
+  youtubeVodChannelId, from, end,
   nowMs = Date.now(),
   nowIso = new Date(nowMs).toISOString(),
 } = {}) {
   const todayKst = toKstDate(nowMs);
   const { results: replayRows } = await store.DB.prepare(`
-    SELECT video_id, title, published_on, metadata_json, match_status
-    FROM dayline_archive_videos
+    SELECT video_id, channel_id, title, published_on, metadata_json, match_status, playback_status
+    FROM dayline_archive_videos v
     WHERE platform = 'youtube'
       AND video_kind = 'youtube_full_replay'
       AND COALESCE(playback_status, '') <> 'withdrawn'
       AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
+      AND NOT EXISTS (SELECT 1 FROM cva_dayline_availability_state a
+        WHERE a.video_key='youtube:'||v.video_id AND a.availability_status='withdrawn')
+      AND NOT EXISTS (SELECT 1 FROM dayline_curations c
+        WHERE c.broadcast_key='record:youtube_replay:'||v.video_id
+          AND (c.manager_locked OR c.withdrawn OR c.curation_source='manager'))
     ORDER BY published_on DESC, video_id DESC
   `).all();
   if (!replayRows?.length) return { recoveredCount: 0, recoveredDates: [] };
 
   const { results: recRows } = await store.DB.prepare(`
-    SELECT local_date, start_at, end_at FROM broadcast_records WHERE ended_ms <= ?
-  `).bind(nowMs).all();
+    SELECT local_date, start_at, end_at, ended_ms FROM broadcast_records
+  `).all();
   const coveredDates = new Set();
-  const chzzkVodDateSet = new Set();
+  const occupied = [];
   for (const r of recRows || []) {
-    if (r.local_date) {
-      coveredDates.add(String(r.local_date));
-      chzzkVodDateSet.add(String(r.local_date));
-    }
+    occupied.push([Date.parse(r.start_at), r.ended_ms]);
+    if (r.ended_ms > nowMs) continue;
+    if (r.local_date) coveredDates.add(String(r.local_date));
     const sDate = toKstDate(r.start_at);
     const eDate = toKstDate(r.end_at);
     if (sDate && eDate && sDate <= eDate) {
@@ -1257,12 +1391,27 @@ export async function recoverDeletedChzzkBroadcastsFromOfficialReplays(store, {
     const pubOn = row.published_on ? String(row.published_on) : '';
     let meta = {};
     try { meta = JSON.parse(row.metadata_json || '{}'); } catch { meta = {}; }
+    if (youtubeVodChannelId && (row.channel_id!==youtubeVodChannelId || meta?.channelId!==youtubeVodChannelId ||
+        row.playback_status!=='playable' || row.match_status!=='unmatched')) continue;
     const dur = Number(meta.durationSeconds || 0);
-    if (dur > 0 && dur < 1200) continue;
+    // Duration is only a heuristic for legacy title-based imports. A short,
+    // completed stream can be restored from its own official player clock.
+    if (dur > 0 && dur < 1200 && !(youtubeVodChannelId && requireReplayClock)) continue;
 
-    const explicitDates = parseExplicitOfficialReplayDates(row.title, pubOn);
     const isOffStream = isOffStreamTitle(row.title);
-    const actualDate = meta.actualStartTime ? toKstDate(meta.actualStartTime) : '';
+    const actualMs = broadcastTimestamp(meta.actualStartTime);
+    const actualDate = toKstDate(actualMs);
+    const explicitDates = requireReplayClock && youtubeVodChannelId
+      ? replayTitleDates(row.title, actualDate) : parseExplicitOfficialReplayDates(row.title, pubOn);
+    if (requireReplayClock && youtubeVodChannelId) {
+      const published = broadcastTimestamp(meta.publishedAt);
+      if (explicitDates.length > 1 || explicitDates[0] > pubOn) continue;
+      if (isOffStream || isOffStreamReplayTitle(row.title) || meta.isShort || meta.videoId !== row.video_id || meta.platform !== 'youtube' ||
+          meta.videoKind !== 'youtube_full_replay' || meta.playbackStatus !== 'playable' ||
+          meta.matchStatus !== 'unmatched' || !(published >= actualMs && published <= nowMs) ||
+          toKstDate(published) !== pubOn || (meta.broadcastStartAt && broadcastTimestamp(meta.broadcastStartAt) !== actualMs) ||
+          (meta.explicitBroadcastDate && meta.explicitBroadcastDate !== actualDate)) continue;
+    }
     let candidateDates = explicitDates.filter((d) => (!todayKst || d <= todayKst) && (!pubOn || d <= pubOn));
 
     // General >=180d delayed-upload / potential year-typo guard: if pubOn - explicitDate >= 330d
@@ -1289,14 +1438,32 @@ export async function recoverDeletedChzzkBroadcastsFromOfficialReplays(store, {
         candidateDates = [fallbackDate];
       }
     }
+    if (requireReplayClock) {
+      // The player identifies a completed session. A title can refer to the next day,
+      // and an upload date or a date alone never supplies a start or an end clock.
+      if (!actualDate || !Number.isSafeInteger(dur) || dur <= 0 || actualMs + dur * 1000 > nowMs ||
+          meta.managerLocked || meta.agentStandaloneLocked || linkedReplayVideoSet.has(row.video_id) ||
+          (pubOn && actualDate > pubOn)) continue;
+      if (!candidateDates.includes(actualDate) && (isOffStream || row.match_status !== 'unmatched' ||
+          row.playback_status !== 'playable' || meta.verifiedBroadcastDate ||
+          explicitDates.length !== 1 || Math.abs(Date.parse(explicitDates[0]) - Date.parse(actualDate)) !== DAY_MS)) continue;
+      candidateDates = [actualDate];
+    }
     if (!candidateDates.length) continue;
 
     for (const explicitDate of candidateDates) {
-      if (!isOffStream && coveredDates.has(explicitDate)) continue;
-      const slotKey = isOffStream ? `offstream:${row.video_id}:${explicitDate}` : `date:${explicitDate}`;
+      if ((from && explicitDate<from) || (end && explicitDate>end)) continue;
+      const hasReplayClock = actualDate === explicitDate && dur > 0;
+      if (!requireReplayClock && !isOffStream && coveredDates.has(explicitDate)) continue;
+      const partMatch = !hasReplayClock ? String(row.title || '').match(/(?:^|[\s(\[【])(\d+)\s*[부편화](?=$|[\s)\]】])/) : null;
+      const slotKey = isOffStream ? `offstream:${row.video_id}:${explicitDate}` :
+        requireReplayClock ? `start:${actualMs}` : `date:${explicitDate}${partMatch ? `:p${partMatch[1]}` : ''}`;
       const prev = bestByKey.get(slotKey);
       if (!prev || dur > prev.durationSeconds) {
-        bestByKey.set(slotKey, { row, meta, explicitDate, allExplicitDates: candidateDates, durationSeconds: dur, isOffStream });
+        const evidence = requireReplayClock && !explicitDates.includes(explicitDate)
+          ? 'youtube_actual_start_time' : 'explicit_official_replay_date';
+        bestByKey.set(slotKey, { row, meta, explicitDate, allExplicitDates: candidateDates,
+          durationSeconds: dur, isOffStream, hasReplayClock, evidence });
       }
     }
   }
@@ -1304,25 +1471,41 @@ export async function recoverDeletedChzzkBroadcastsFromOfficialReplays(store, {
   let recoveredCount = 0;
   const recoveredDates = [];
   const touchedReplayMeta = new Map();
-  for (const { row, meta, explicitDate, allExplicitDates, durationSeconds, isOffStream } of bestByKey.values()) {
-    const startMs = (() => {
-      const actualMs = meta.actualStartTime ? Date.parse(meta.actualStartTime) : NaN;
-      if (Number.isFinite(actualMs) && toKstDate(actualMs) === explicitDate) return actualMs;
-      return Date.parse(`${explicitDate}T18:00:00+09:00`);
-    })();
-    const dur = Math.max(3600, durationSeconds || 3600);
-    const endMs = Math.min(nowMs, startMs + dur * 1000);
+  for (const { row, meta, explicitDate, allExplicitDates, durationSeconds, isOffStream, hasReplayClock, evidence } of bestByKey.values()) {
+    const actualMs = meta.actualStartTime ? Date.parse(meta.actualStartTime) : NaN;
+    const hasActualOnDate = Number.isFinite(actualMs) && toKstDate(actualMs) === explicitDate;
+    const startMs = hasActualOnDate ? actualMs : Date.parse(`${explicitDate}T00:00:00+09:00`);
+    const knownDur = Number(durationSeconds || 0);
+    const dur = requireReplayClock ? knownDur : (knownDur > 0 ? knownDur : 0);
+    const durationKnown = dur > 0;
+    const clampedDur = hasReplayClock ? dur : Math.min(dur, 86399);
+    const endMs = durationKnown ? Math.min(nowMs, startMs + clampedDur * 1000) : startMs;
+    // Separate completed streams may share a KST day, including the tail of an overnight show.
+    if (requireReplayClock && !isOffStream && occupied.some(([start, end]) => startMs < end && endMs > start)) continue;
     const startAt = toKstIso(startMs);
     const endAt = toKstIso(endMs);
     const url = meta.url || `https://www.youtube.com/watch?v=${row.video_id}`;
     const isPrimaryRecoveredDate = explicitDate === allExplicitDates[0];
     const recId = isPrimaryRecoveredDate ? row.video_id : `${row.video_id}_${explicitDate.replaceAll('-', '')}`;
+    const replayLink = { kind: 'youtube', url, title: row.title };
+    if (hasReplayClock && !isOffStream && row.match_status !== 'held') replayLink.relation = 'broadcast_replay';
     const details = {
       broadcastId: `record:youtube_replay:${recId}`,
-      broadcastStartAt: startAt,
+      broadcastStartAt: hasReplayClock ? startAt : null,
       recoveredFromDeletedChzzk: !isOffStream,
       standaloneOffStream: isOffStream,
-      links: [{ kind: 'youtube', url, title: row.title }],
+      ...(hasReplayClock ? {
+        durationKnown: true,
+        knownDurationSeconds: dur,
+      } : {
+        clockKnown: false,
+        startApproximate: true,
+        durationKnown,
+        knownDurationSeconds: durationKnown ? dur : null,
+        verificationStatus: 'inferred',
+        reconstructedFrom: 'youtube_replay',
+      }),
+      links: [replayLink],
     };
     if (await isKeyWithdrawnByHash(store.DB, [`youtube_replay:${recId}`, `record:youtube_replay:${recId}`, `youtube:${row.video_id}`, row.video_id])) {
       continue;
@@ -1363,13 +1546,14 @@ export async function recoverDeletedChzzkBroadcastsFromOfficialReplays(store, {
       nowIso,
     ).run();
 
+    occupied.push([startMs, endMs]);
     for (const relDate of allExplicitDates) {
       await store.DB.prepare(`
         INSERT INTO dayline_archive_relations
           (platform, video_id, local_date, relation, source_url, evidence)
-        VALUES ('youtube', ?, ?, 'broadcast_replay', ?, 'explicit_official_replay_date')
+        VALUES ('youtube', ?, ?, 'broadcast_replay', ?, ?)
         ON CONFLICT(platform, video_id, local_date, relation) DO NOTHING
-      `).bind(row.video_id, relDate, url).run();
+      `).bind(row.video_id, relDate, url, evidence).run();
     }
 
     if (!touchedReplayMeta.has(row.video_id)) {
@@ -1399,4 +1583,97 @@ export async function recoverDeletedChzzkBroadcastsFromOfficialReplays(store, {
   }
 
   return { recoveredCount, recoveredDates: [...new Set(recoveredDates)].sort() };
+}
+
+// A simulcast may start several minutes after the collecting platform.
+// Require near-complete containment, a matching end and independent title
+// evidence. A title date alone cannot select one of several same-day sessions.
+function hasHistoryTopic(title, source, history) {
+  const compact = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  const replay = compact(title);
+  const changes = Array.isArray(history.changes) ? history.changes : [];
+  return [source,...changes].some(point => {
+    if (point !== source) {
+      const at=broadcastTimestamp(point?.at);
+      if (!(at>=source.start && at<source.ended_ms)) return false;
+    }
+    const topic = compact(point.category);
+    if (topic.length>=3 && !/^(?:talk|미분류|종합게임|드라마|unknown|justchatting)$/.test(topic) && replay.includes(topic)) return true;
+    return (String(point.title || '').match(/[\p{L}\p{N}]{4,}/gu) || []).some(word =>
+      !/^(?:다시보기|풀영상|같이보기|하이라이트|방송입니다|안녕하세요|\d+)$/u.test(word) && replay.includes(compact(word)));
+  });
+}
+
+export async function recoverPublicHistoryReplayLinks(store, {youtubeVodChannelId, nowMs=Date.now(), from, end}={}) {
+  if (!youtubeVodChannelId) return {inferredCount:0};
+  return store.withTransaction(async ()=>{
+    const db=store.sqlite;
+    const sessions=db.prepare(`SELECT source,record_id,local_date,start_at,end_at,ended_ms,title,category,details_json
+      FROM broadcast_records`).all().map(row=>({...row,start:broadcastTimestamp(row.start_at)}));
+    const replayRows=db.prepare(`SELECT video_id,title,published_on,metadata_json FROM dayline_archive_videos v
+      WHERE platform='youtube' AND video_kind='youtube_full_replay' AND channel_id=?
+      AND playback_status='playable' AND match_status='unmatched'
+      AND NOT EXISTS (SELECT 1 FROM dayline_archive_relations r WHERE r.platform='youtube' AND r.video_id=v.video_id AND r.relation<>'upload')
+      AND NOT EXISTS (SELECT 1 FROM cva_dayline_availability_state a WHERE a.video_key='youtube:'||v.video_id AND a.availability_status='withdrawn')
+      AND NOT EXISTS (SELECT 1 FROM dayline_vodmatch_intervals i WHERE i.edit_platform='youtube' AND i.edit_video_id=v.video_id)`).all(youtubeVodChannelId);
+    const protectedRecord=db.prepare(`SELECT 1 FROM dayline_curations WHERE broadcast_key IN (?,?)
+      AND (manager_locked OR withdrawn OR curation_source='manager')`);
+    const paired=db.prepare(`SELECT 1 FROM dayline_archive_relations WHERE platform='youtube' AND relation='broadcast_replay' AND local_date=?`);
+    const matches=new Map();
+    for (const row of replayRows) {
+      const id=row.video_id;
+      let meta;
+      try { meta=JSON.parse(row.metadata_json); } catch { continue; }
+      if (!/^[\w-]{11}$/.test(id) || meta?.videoId!==id || meta.channelId!==youtubeVodChannelId ||
+          meta.platform!=='youtube' || meta.videoKind!=='youtube_full_replay' ||
+          meta.playbackStatus!=='playable' || meta.matchStatus!=='unmatched' ||
+          meta.managerLocked || meta.agentStandaloneLocked || meta.withdrawn || meta.matchProof ||
+          meta.verifiedBroadcastDate || meta.verifiedBroadcastDates?.length || meta.broadcastKeys?.length ||
+          meta.broadcastDates?.length || meta.verifiedIntervals?.length || meta.isShort ||
+          /비방|합본|총집편|하이라이트|편집본|몰아보기|모음|(?:^|[\s(\[])\d+부(?=$|[\s)\]])/i.test(row.title)) continue;
+      const start=broadcastTimestamp(meta.actualStartTime), seconds=meta.durationSeconds;
+      if (!Number.isFinite(start) || !Number.isSafeInteger(seconds) || seconds<1200 || seconds>=86400 ||
+          (meta.broadcastStartAt && broadcastTimestamp(meta.broadcastStartAt)!==start)) continue;
+      const finish=start+seconds*1000, day=toKstDate(start);
+      const explicit = replayTitleDates(row.title, day);
+      const [titleDate] = explicit;
+      const published=broadcastTimestamp(meta.publishedAt);
+      if (!(published>=start && published<=nowMs) || toKstDate(published)!==row.published_on ||
+          finish>nowMs || (from && day<from) || (end && day>end) || !row.published_on || day>row.published_on ||
+          explicit.length > 1 || (titleDate && (titleDate > row.published_on || Math.abs(Date.parse(titleDate)-Date.parse(day)) > DAY_MS)) ||
+          (meta.explicitBroadcastDate && meta.explicitBroadcastDate!==day)) continue;
+      const overlaps=sessions.filter(b=>b.start<finish && b.ended_ms>start);
+      if (overlaps.length!==1) continue;
+      const b=overlaps[0];
+      // Without a date in the title require identical opening times and allow only
+      // the player's one-second duration rounding, in addition to the topic check.
+      if (!titleDate && (start !== b.start || Math.abs(finish-b.ended_ms)>1000)) continue;
+      if (b.source!=='collector' || b.local_date!==day || toKstDate(b.start)!==day || b.record_id!=='history_'+b.start ||
+          b.ended_ms>nowMs || broadcastTimestamp(b.end_at)!==b.ended_ms || start<b.start || start-b.start>600000 ||
+          Math.abs(finish-b.ended_ms)>90000 || Math.min(finish,b.ended_ms)-start<seconds*1000*0.99) continue;
+      const key='record:collector:'+b.record_id;
+      let history;
+      try { history=JSON.parse(b.details_json); } catch { continue; }
+      if (history?.historySource!=='chhez' || !/^\d{1,32}$/.test(history.historyStreamId) ||
+          history.broadcastId!==key || broadcastTimestamp(history.broadcastStartAt)!==b.start ||
+          history.managerLocked || history.withdrawn || protectedRecord.get(key,'record:youtube_replay:'+id) || paired.get(day) ||
+          !hasHistoryTopic(row.title,b,history)) continue;
+      if (await isKeyWithdrawnByHash(store.DB,[id,'youtube:'+id,'youtube_replay:'+id,'record:youtube_replay:'+id,
+        b.record_id,'collector:'+b.record_id,key])) continue;
+      matches.set(key,matches.has(key) ? null : {id,day,meta});
+    }
+    let inferredCount=0;
+    for (const [key,match] of matches) {
+      if (!match) continue;
+      const {id,day,meta}=match;
+      const proof='public_history_replay_clock';
+      db.prepare(`INSERT INTO dayline_archive_relations(platform,video_id,local_date,relation,source_url,evidence)
+        VALUES ('youtube',?,?,'broadcast_replay',?,?)`).run(id,day,'https://www.youtube.com/watch?v='+id,'target:'+key+' '+proof);
+      db.prepare(`UPDATE dayline_archive_videos SET match_status='inferred',metadata_json=? WHERE platform='youtube' AND video_id=?`)
+        .run(JSON.stringify({...meta,matchStatus:'inferred',matchProof:proof,broadcastDates:[day],broadcastKeys:[key]}),id);
+      inferredCount++;
+    }
+    if (inferredCount) db.exec('UPDATE dayline_archive_state SET version=version+1 WHERE id=1');
+    return {inferredCount};
+  });
 }

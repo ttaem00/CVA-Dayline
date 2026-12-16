@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -49,41 +49,21 @@ export function extractJsonFromLlmText(rawText = '') {
   return parsed;
 }
 
+let curationGuide;
+
 export function buildAutoCurationPrompt(corpus) {
+  curationGuide ??= readFileSync(new URL('../prompts/activity-curation-prompt.md', import.meta.url), 'utf8').trim();
   const payload = {
+    packOverviewOnly: Boolean(corpus.packOverviewOnly),
     streamer: corpus.streamer || {},
     observedRawCategories: corpus.llmOptimizationSignals?.observedRawCategories || [],
-    currentActivities: (corpus.currentActivities || []).slice(0, 40).map((a) => ({
-      id: a.id,
-      title: a.title,
-      type: a.type,
-      summary: a.summary,
-    })),
+    crypticOrMultiPartBroadcasts: corpus.llmOptimizationSignals?.crypticOrMultiPartBroadcasts || [],
+    currentActivities: corpus.currentActivities || [],
     candidateSignals: corpus.candidateSignals || {},
     broadcasts: corpus.broadcasts || [],
     youtubeEdits: corpus.youtubeEdits || [],
   };
-  return [
-    'Review the incremental Dayline broadcasts and YouTube edits below and return ONLY one valid JSON object.',
-    'Rules:',
-    '1. Output raw JSON only (no markdown code fences or prose).',
-    '2. Never invent broadcastKey, videoId, or dates that are not present in the input.',
-    '3. Group multi-day arcs under `activities` (`server` | `tournament` | `collab` | `story` | `watchparty` | `event`); reuse existing `currentActivities` IDs when continuing an active arc.',
-    '4. For `broadcastCurations`, rewrite noisy raw titles into concise `displayTitle`, assign crisp `roleLabel` (e.g. 서버 3일차, 합방, 대회 본선, 스토리, 토크, 일반 방송), factual 1-sentence `whatHappened` and `whyWatch`, and multi-part `gameChapters` when supported by `changes` or `lokiSummary`.',
-    '5. For `editCurations`, write a concise 1-sentence viewer hook (`topicHint`), canonical `explicitCategories`, and matching `explicitActivityIds` when clear.',
-    '6. For `youtubeEdits` with `needsBroadcastMatch: true`, compare title, publishedOn, `transcriptExcerpt`, and `candidateBroadcasts` (where broadcast `date <= publishedOn`): ONLY set `matchConfidence: "high"` with `matchedBroadcastKeys` and `matchReason` when evidence clearly proves the source broadcast. For multi-scene monthly/weekly highlight compilations (with `compilationWindow` or `@MM:SS` scene blocks in `transcriptExcerpt`), match ALL distinct source broadcasts inside `compilationWindow` whose speech/game content appears (`matchConfidence: "medium"` or `"high"`, multiple `matchedBroadcastKeys`), NEVER marking them `"none"` merely because multiple days are combined. Set `matchConfidence: "none"` and `matchedBroadcastKeys: []` only for pure ad/off-stream/deleted-VOD edits.',
-    '',
-    'Schema:',
-    '{',
-    '  "activities": [{"id":"slug","title":"...","type":"server|tournament|collab|story|watchparty|event","summary":"...","aliases":["..."],"members":[{"broadcastKey":"...","date":"YYYY-MM-DD","role":"actual_participation|practice|spectating|prep|recap|mention"}]}],',
-    '  "broadcastCurations": [{"broadcastKey":"...","displayTitle":"...","roleLabel":"...","whatHappened":"...","whyWatch":"...","gameChapters":[{"category":"...","title":"...","startSeconds":0,"endSeconds":3600}]}],',
-    '  "editCurations": [{"videoId":"11chars","topicHint":"...","explicitCategories":["..."],"explicitActivityIds":["..."],"matchConfidence":"high|medium|none","matchedBroadcastKeys":["..."],"matchReason":"..."}],',
-    '  "channelPackPatch": {}',
-    '}',
-    '',
-    'Input JSON:',
-    JSON.stringify(payload),
-  ].join('\n');
+  return [curationGuide, '', 'Input JSON:', JSON.stringify(payload)].join('\n');
 }
 
 function quoteWinCmdArg(arg) {
@@ -302,7 +282,7 @@ export async function runAutoCurate(workspaceDir, {
         llmCalls += 1;
         batchApplies.push(await applyCuratedActivities(paths.root, {
           payload: Array.isArray(overviewPlan?.activities) ? overviewPlan : { activities: [], ...overviewPlan },
-          replaceAuto: true,
+          replaceAuto: false,
           rootDir,
           nowMs,
         }));

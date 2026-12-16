@@ -1,7 +1,7 @@
 {
   "name": "cva-dayline",
   "interface": {
-    "displayName": "CVA-Dayline"
+    "displayName": "CVA-Dayline · 방송 달력"
   },
   "plugins": [
     {

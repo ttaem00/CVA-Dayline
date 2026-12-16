@@ -1,3 +1,6 @@
+import { addDaysIso as addDays, kstTodayDate as kstToday } from './kst-date.js';
+import { toKoreanStudioError } from './studio-client.js';
+
 const el = (tag, className = '', text = '') => {
   const n = document.createElement(tag);
   if (className) n.className = className;
@@ -8,8 +11,9 @@ const el = (tag, className = '', text = '') => {
 const ACTIVITY_TYPE_LABELS = {
   collab: '합방',
   server: '게임 서버',
-  tournament: '대회 · 이벤트',
-  story: '스토리 · 장기',
+  tournament: '대회',
+  story: '스토리 게임',
+  event: '일반 행사',
   watchparty: '같이보기',
 };
 
@@ -27,25 +31,7 @@ const MATCH_STATUS_LABELS = {
   standalone: '단독 영상',
 };
 
-function toKoreanStudioError(err, fallback = '요청을 처리하지 못했습니다.') {
-  const code = String(err?.message || err || '').trim();
-  if (!code) return fallback;
-  if (code === 'LOCAL_CHROMIUM_OR_EDGE_NOT_FOUND') return '이 컴퓨터에서 크롬 또는 엣지 브라우저를 찾지 못했습니다.';
-  if (code === 'CAFE_LOGIN_BROWSER_START_TIMEOUT') return '네이버 로그인 전용 브라우저 창을 여는 데 시간이 초과되었습니다.';
-  if (code === 'NO_OPEN_CAFE_TAB_IN_CDP') return '전용 브라우저에서 네이버 카페 화면을 연 뒤 다시 시도해 주세요.';
-  if (code === 'MEMBER_ONLY_REQUIRES_LOCAL_BROWSER_PROFILE') return '멤버 전용 글입니다. 먼저 [🔑 네이버 로그인 창 열기]로 로그인한 뒤 다시 가져와 주세요.';
-  if (code === 'CAFE_URL_REQUIRED') return '네이버 카페 공지 또는 게시판 주소를 먼저 입력해 주세요.';
-  if (code === 'INVALID_NAVER_CAFE_URL' || code === 'INVALID_NAVER_URL') return '올바른 네이버 카페 주소(https://cafe.naver.com/...)를 입력해 주세요.';
-  if (code === 'CAFE_CANDIDATES_REQUIRED') return '등록할 일정 후보를 1개 이상 선택해 주세요.';
-  if (code === 'CAFE_CANDIDATES_FILE_NOT_FOUND') return '가져온 카페 일정 후보를 찾지 못했습니다. 먼저 공지를 다시 읽어 주세요.';
-  if (code === 'MATCH_TARGET_BROADCAST_NOT_FOUND') return '연결하려는 방송 기록을 찾지 못했습니다.';
-  if (code === 'INVALID_IMAGE_TYPE_SIZE' || code === 'IMAGE_UPLOAD_413') return 'JPG, PNG, WebP 이미지를 4MB 이하로 선택해 주세요.';
-  if (code === 'BODY_TOO_LARGE') return '입력한 내용이 너무 깁니다. 조금 줄여서 다시 저장해 주세요.';
-  if (code === 'STUDIO_LOOPBACK_ONLY' || code === 'FORBIDDEN_ORIGIN' || code === 'INVALID_CSRF_TOKEN') return '내 컴퓨터 전용 편집 화면 보안 확인에 실패했습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.';
-  if (code.startsWith('CDP_CALL_TIMEOUT') || code === 'CDP_CONNECTION_CLOSED' || code.startsWith('CDP_')) return '전용 브라우저와의 연결이 끊겼습니다. [🔑 네이버 로그인 창 열기]를 다시 눌러 주세요.';
-  if (/^HTTP_\d+$/.test(code) || /^[A-Z0-9_]{3,64}(?::.*)?$/.test(code)) return fallback;
-  return code;
-}
+
 
 export function mountStudioCurationTabs({
   imageBase = '../images/',
@@ -53,6 +39,7 @@ export function mountStudioCurationTabs({
   getOverview,
   getCafeStatus = null,
   uploadImageFn,
+  maxArtworkBytes = 8_000_000,
   mode = 'local-loopback',
   curationContainer,
   artworkContainer,
@@ -62,15 +49,29 @@ export function mountStudioCurationTabs({
   onMutated = async () => {},
   onCafeApplied = async () => {},
   onOpenRecordForBroadcast = null,
-  onConfirmCollabSlot = null,
+  onReviewCollabPlan = null,
   getPublicBaseUrl = null,
   onOpenScheduleMeta = null,
+  renderOnSelection = false,
 }) {
   let overview = null;
+  let overviewRead = 0;
+  let surface = 'plans';
+  let refreshFiltersWhenVisible = false;
+  const painted = new Map();
+  const broadcastDrafts = new Map();
+  let hasArtworkDraft = () => false;
+  const activityDrafts = new Map();
+  const savingActivities = new Set();
+  let displayedQuery = '';
+  let filterError = '';
+  const savingBroadcasts = new Set();
+  let broadcastSaveView = null;
   let subMode = 'broadcasts';
   let searchQuery = '';
   let filterMode = 'all';
   let selectedBroadcastKey = '';
+  let openBroadcastKey = '';
   let selectedActivityId = '';
   let selectedVideoId = '';
   let onlyUnmatchedVideos = false;
@@ -81,9 +82,14 @@ export function mountStudioCurationTabs({
   let collabPasteText = '';
   let collabStartDate = '';
   let collabDays = 10;
-  let collabHourRange = '12-23';
-  let collabTitle = '합방 시간 맞추기';
+  let collabTitle = '';
+  let collabGameKey = 'minecraft';
+  let collabPartySize = 4;
+  let collabMinParticipants = 2;
+  let collabDurationHours = 3;
   let collabMemo = '';
+  let collabRoomId = '';
+  let collabRoomSignature = '';
 
   async function refreshCafeStatus() {
     if (mode !== 'local-loopback' || typeof getCafeStatus !== 'function') return;
@@ -94,12 +100,27 @@ export function mountStudioCurationTabs({
     }
   }
 
-  async function refreshOverview(showBusy = true) {
-    if (showBusy) onStatus('방송기록 · 내용 정리 데이터를 불러오는 중입니다.');
-    const params = new URLSearchParams();
-    if (searchQuery) params.set('q', searchQuery);
-    if (filterMode !== 'all') params.set('filter', filterMode);
-    overview = await getOverview(params);
+  function paintSelectedSurface() {
+    const render = {
+      curation: renderCurationPanel, artwork: renderArtworkPanel, collab: renderCollabPanel,
+    }[surface];
+    if (!render || !overview || painted.get(surface) === overview) return;
+    render();
+    painted.set(surface, overview);
+  }
+
+  function showSurface(next) {
+    surface = next;
+    if (surface === 'curation' && refreshFiltersWhenVisible) {
+      refreshFiltersWhenVisible = false;
+      applyOverviewFilters();
+      return;
+    }
+    paintSelectedSurface();
+  }
+
+  function renderOverview(data) {
+    overview = data;
     if (!selectedBroadcastKey && overview.broadcasts?.length) {
       selectedBroadcastKey = overview.broadcasts[0].broadcastKey;
     }
@@ -109,16 +130,69 @@ export function mountStudioCurationTabs({
     if (!selectedVideoId && overview.youtubeEdits?.length) {
       selectedVideoId = overview.youtubeEdits[0].videoId;
     }
-    await refreshCafeStatus();
+    if (renderOnSelection) {
+      paintSelectedSurface();
+      return overview;
+    }
     renderCurationPanel();
     renderArtworkPanel();
     renderCollabPanel();
     renderCafePanel();
+    if (mode === 'local-loopback' && cafeContainer !== false && typeof getCafeStatus === 'function') {
+      void refreshCafeStatus().then(renderCafePanel);
+    }
     return overview;
+  }
+
+  async function refreshOverview() {
+    const request = ++overviewRead;
+    const params = new URLSearchParams();
+    if (searchQuery) params.set('q', searchQuery);
+    if (filterMode !== 'all') params.set('filter', filterMode);
+    curationContainer?.setAttribute('aria-busy', 'true');
+    try {
+      const data = await getOverview(params);
+      if (request !== overviewRead) return overview;
+      filterError = '';
+      displayedQuery = params.get('q') || '';
+      return renderOverview(data);
+    } catch (error) {
+      if (request === overviewRead) throw error;
+      return overview;
+    } finally {
+      if (request === overviewRead) curationContainer?.removeAttribute('aria-busy');
+    }
+  }
+
+  function useOverview(data) {
+    if (searchQuery || filterMode !== 'all') {
+      if (!renderOnSelection || surface === 'curation') return refreshOverview();
+      refreshFiltersWhenVisible = true;
+    }
+    overviewRead += 1;
+    curationContainer?.removeAttribute('aria-busy');
+    filterError = '';
+    displayedQuery = '';
+    return renderOverview(data);
+  }
+
+  function applyOverviewFilters() {
+    void refreshOverview().catch((error) => {
+      filterError = toKoreanStudioError(error, '검색 결과를 불러오지 못했습니다.');
+      renderCurationPanel();
+    });
   }
 
   function renderKpis(parent) {
     const c = overview?.counts || {};
+    if (renderOnSelection) {
+      const values = [
+        ['정리 전', c.uncuratedBroadcasts],
+        ['편집본 연결 전', c.unmatchedEdits],
+      ].filter(([, value]) => value > 0);
+      if (values.length) parent.append(el('p', 'studio-work-count', values.map(([label, value]) => `${label} ${value}건`).join(' · ')));
+      return;
+    }
     const bar = el('div', 'studio-kpi-bar');
     for (const [label, value] of [
       ['전체 방송', c.totalBroadcasts ?? 0],
@@ -135,116 +209,242 @@ export function mountStudioCurationTabs({
     parent.append(bar);
   }
 
+  function selectRecordFilter(id, query) {
+    openBroadcastKey = '';
+    filterMode = id;
+    if (renderOnSelection && id !== 'locked') onlyUnmatchedVideos = false;
+    searchQuery = query.trim();
+    if (id === 'unmatched_edits') subMode = 'videos';
+    applyOverviewFilters();
+  }
+
+  function createRecordFilters() {
+    const filterBar = el('div', 'studio-filter-bar');
+    const searchInput = el('input');
+    searchInput.type = 'search';
+    searchInput.placeholder = renderOnSelection ? '제목·게임 검색' : '방송 제목, 게임, 합방 이름, 유튜브 제목으로 찾기';
+    searchInput.setAttribute('aria-label', '방송기록 검색');
+    searchInput.value = searchQuery;
+    const submitSearch = () => {
+      const query = searchInput.value.trim();
+      if (query === searchQuery && !filterError) return;
+      searchQuery = query;
+      openBroadcastKey = '';
+      applyOverviewFilters();
+    };
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        submitSearch();
+      }
+    });
+    searchInput.addEventListener('input', (e) => {
+      if (!e.isComposing && !searchInput.value && searchQuery) submitSearch();
+    });
+    const searchBtn = el('button', 'secondary', '검색');
+    searchBtn.type = 'button';
+    searchBtn.addEventListener('click', submitSearch);
+    const filters = [
+      ['all', '모든 상태'],
+      ['uncurated', '정리 전'],
+      ['locked', '수정 고정'],
+      ['withdrawn', '숨김'],
+      ['unmatched_edits', '편집본 연결 전'],
+    ];
+    filterBar.append(searchInput, searchBtn);
+    if (renderOnSelection) {
+      const status = el('select', 'studio-filter-select');
+      status.setAttribute('aria-label', '방송기록 상태');
+      for (const [id, label] of filters) status.append(new Option(label, id));
+      status.value = filterMode;
+      status.addEventListener('change', () => selectRecordFilter(status.value, searchInput.value));
+      filterBar.append(status);
+    } else {
+      const chips = el('div', 'studio-chip-group');
+      for (const [id, label] of filters) {
+        const chip = el('button', 'studio-chip-btn', label);
+        chip.type = 'button';
+        chip.dataset.recordFilter = id;
+        chip.setAttribute('aria-pressed', String(filterMode === id));
+        chip.addEventListener('click', () => selectRecordFilter(id, searchInput.value));
+        chips.append(chip);
+      }
+      filterBar.append(chips);
+    }
+    return filterBar;
+  }
+
   function renderCurationPanel() {
     if (!curationContainer) return;
-    curationContainer.replaceChildren();
     if (!overview) {
-      curationContainer.append(el('p', 'quiet', '데이터를 불러오는 중입니다.'));
+      curationContainer.replaceChildren(el('p', 'quiet', '데이터를 불러오는 중입니다.'));
       return;
     }
 
-    renderKpis(curationContainer);
+    const hadSubtabFocus = curationContainer.contains(document.activeElement) && document.activeElement.matches('.studio-subtab-btn');
+    // Keep the active search field in the document while a response updates the results.
+    const filterBar = curationContainer.querySelector('.studio-filter-bar') || createRecordFilters();
+    for (const child of Array.from(curationContainer.children)) {
+      if (child !== filterBar) child.remove();
+    }
+    if (!filterBar.isConnected) curationContainer.append(filterBar);
+    const heading = document.createDocumentFragment();
+    renderKpis(heading);
 
     const subTabRow = el('div', 'studio-subtabs');
     for (const [id, label] of [
-      ['broadcasts', '1. 방송 제목 · 내용 다듬기'],
-      ['activities', '2. 합방 · 서버 · 시리즈 묶음'],
-      ['videos', '3. 유튜브 편집본 연결'],
+      ['broadcasts', '방송 내용'],
+      ['activities', '서버·시리즈'],
+      ['videos', '편집본 연결'],
     ]) {
       const btn = el('button', 'studio-subtab-btn', label);
       btn.type = 'button';
       btn.setAttribute('aria-pressed', String(subMode === id));
       btn.addEventListener('click', () => {
+        openBroadcastKey = '';
         subMode = id;
-        renderCurationPanel();
+        if (renderOnSelection && filterMode === 'unmatched_edits' && id !== 'videos') {
+          filterMode = 'all';
+          applyOverviewFilters();
+        } else renderCurationPanel();
       });
       subTabRow.append(btn);
     }
-    curationContainer.append(subTabRow);
+    heading.append(subTabRow);
+    filterBar.before(heading);
+    if (hadSubtabFocus) subTabRow.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
 
-    const filterBar = el('div', 'studio-filter-bar');
-    const searchInput = el('input');
-    searchInput.type = 'search';
-    searchInput.placeholder = '방송 제목, 게임, 합방 이름, 유튜브 제목으로 찾기';
-    searchInput.value = searchQuery;
-    searchInput.addEventListener('change', () => {
-      searchQuery = searchInput.value.trim();
-      void refreshOverview(false);
-    });
-    searchInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        searchQuery = searchInput.value.trim();
-        void refreshOverview(false);
-      }
-    });
-    const searchBtn = el('button', 'secondary', '검색');
-    searchBtn.type = 'button';
-    searchBtn.addEventListener('click', () => {
-      searchQuery = searchInput.value.trim();
-      void refreshOverview(false);
-    });
-    const chipGroup = el('div', 'studio-chip-group');
-    for (const [id, label] of [
-      ['all', '전체'],
-      ['uncurated', 'AI 정리 전'],
-      ['locked', '내 수정 고정'],
-      ['withdrawn', '화면에서 숨김'],
-      ['unmatched_edits', '연결 전 편집본'],
-    ]) {
-      const chip = el('button', 'studio-chip-btn', label);
-      chip.type = 'button';
-      chip.setAttribute('aria-pressed', String(filterMode === id));
-      chip.addEventListener('click', () => {
-        filterMode = id;
-        if (id === 'unmatched_edits') subMode = 'videos';
-        void refreshOverview(false);
-      });
-      chipGroup.append(chip);
+    const status = filterBar.querySelector('select');
+    if (status) {
+      status.value = filterMode;
+      const search = filterBar.querySelector('input');
+      search.placeholder = subMode === 'videos' ? '영상 제목 검색' : '제목·게임 검색';
     }
-    filterBar.append(searchInput, searchBtn, chipGroup);
-    curationContainer.append(filterBar);
+    for (const chip of filterBar.querySelectorAll('[data-record-filter]')) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.recordFilter === filterMode));
+    }
+    if (filterError) {
+      const notice = el('p', 'studio-filter-error');
+      notice.setAttribute('role', 'alert');
+      notice.textContent = `${filterError} 이전 조회 결과(${displayedQuery || '전체'})를 표시하고 있습니다.`;
+      curationContainer.append(notice);
+    }
 
-    if (subMode === 'broadcasts') renderBroadcastCurationView(curationContainer);
+    const noBroadcasts = subMode === 'broadcasts' && !overview.broadcasts?.length;
+    const videos = overview.youtubeEdits || [];
+    const visibleVideos = subMode === 'videos' && onlyUnmatchedVideos
+      ? videos.filter((v) => v.videoKind === 'youtube_edit' && v.matchStatus === 'unmatched' && !v.withdrawn)
+      : videos;
+    const noVideos = subMode === 'videos' && !visibleVideos.length;
+    if (renderOnSelection && (noBroadcasts || noVideos)) {
+      const empty = el('div', 'studio-record-empty');
+      const filtered = Boolean(searchQuery || filterMode !== 'all' || (noVideos && onlyUnmatchedVideos));
+      const item = noVideos ? '영상' : '방송';
+      const message = filtered ? `조건에 맞는 ${item}이 없습니다.` : `아직 등록된 ${item}이 없습니다.`;
+      const notice = el('p', '', message);
+      notice.setAttribute('role', 'status');
+      empty.append(notice);
+      if (filtered) {
+        const clear = el('button', 'secondary', `전체 ${item} 보기`);
+        clear.type = 'button';
+        clear.addEventListener('click', () => {
+          const search = filterBar.querySelector('input');
+          search.value = '';
+          search.focus();
+          selectRecordFilter('all', '');
+        });
+        empty.append(clear);
+      }
+      curationContainer.append(empty);
+    } else if (subMode === 'broadcasts') renderBroadcastCurationView(curationContainer);
     else if (subMode === 'activities') renderActivityGroupsView(curationContainer);
-    else renderVideoRelinkView(curationContainer);
+    else renderVideoRelinkView(curationContainer, visibleVideos);
   }
 
   function renderBroadcastCurationView(parent) {
-    const split = el('div', 'studio-split-grid');
+    const split = el('div', 'studio-split-grid studio-broadcast-view');
     const listPane = el('div', 'studio-list-pane');
     const items = overview.broadcasts || [];
+    const detailPane = el('div', 'studio-detail-pane');
+    const initial = items.find((broadcast) => broadcast.broadcastKey === selectedBroadcastKey) || items[0] || null;
+    selectedBroadcastKey = initial?.broadcastKey || '';
+    if (openBroadcastKey !== selectedBroadcastKey) openBroadcastKey = '';
+    const cards = new Map();
+    const work = el('div', 'studio-broadcast-work');
+    const back = el('button', 'studio-record-back', '← 방송 목록');
+    back.type = 'button';
+    back.addEventListener('click', () => {
+      openBroadcastKey = '';
+      split.classList.remove('is-editing');
+      cards.get(selectedBroadcastKey)?.focus();
+    });
+    work.append(back, detailPane);
+    split.classList.toggle('is-editing', Boolean(openBroadcastKey));
     if (!items.length) {
       listPane.append(el('p', 'empty-state', '조건에 맞는 방송이 없습니다.'));
     } else {
       for (const b of items.slice(0, 120)) {
         const card = el('button', 'studio-list-card' + (b.broadcastKey === selectedBroadcastKey ? ' is-selected' : ''));
         card.type = 'button';
+        card.setAttribute('aria-pressed', String(b.broadcastKey === selectedBroadcastKey));
+        cards.set(b.broadcastKey, card);
         const top = el('div', 'studio-card-top');
-        top.append(el('span', '', `${b.date} · ${b.category || '카테고리 없음'}`), el('span', '', b.score != null ? `점수 ${b.score}` : ''));
+        top.append(el('span', '', `${b.date} · ${b.category || '카테고리 없음'}`));
+        if (!renderOnSelection && b.score != null) top.append(el('span', '', `점수 ${b.score}`));
         const title = el('div', 'studio-card-title', b.displayTitle || b.title || '(제목 없음)');
         const badges = el('div', 'studio-badge-row');
         if (b.isKey) badges.append(el('span', 'studio-pill is-key', '핵심'));
         if (b.managerLocked) badges.append(el('span', 'studio-pill is-locked', '수정 고정'));
         if (b.withdrawn) badges.append(el('span', 'studio-pill is-withdrawn', '숨김'));
         if (!b.whatHappened) badges.append(el('span', 'studio-pill', 'AI 정리 전'));
-        card.append(top, title, badges);
+        let draftMark = null;
+        if (renderOnSelection) {
+          draftMark = el('strong', 'studio-row-draft', '저장 전 변경');
+          draftMark.hidden = !broadcastDrafts.has(b.broadcastKey);
+          badges.prepend(draftMark);
+          top.append(badges);
+          card.append(title, top);
+        } else {
+          card.append(top, title);
+          if (badges.childElementCount) card.append(badges);
+        }
         card.addEventListener('click', () => {
-          selectedBroadcastKey = b.broadcastKey;
-          renderCurationPanel();
+          if (selectedBroadcastKey !== b.broadcastKey) {
+            const previous = cards.get(selectedBroadcastKey);
+            previous?.classList.remove('is-selected');
+            previous?.setAttribute('aria-pressed', 'false');
+            selectedBroadcastKey = b.broadcastKey;
+            card.classList.add('is-selected');
+            card.setAttribute('aria-pressed', 'true');
+            renderBroadcastEditor(detailPane, b, draftMark);
+          }
+          openBroadcastKey = b.broadcastKey;
+          split.classList.add('is-editing');
+          const heading = detailPane.querySelector('h3');
+          const bounds = heading.getBoundingClientRect();
+          if (back.offsetHeight || bounds.top < 0 || bounds.bottom > window.innerHeight) {
+            if (back.offsetHeight) back.scrollIntoView({ block: 'nearest' });
+            else detailPane.scrollIntoView({ block: 'start' });
+            heading.focus({ preventScroll: true });
+          }
         });
         listPane.append(card);
       }
     }
 
-    const detailPane = el('div', 'studio-detail-pane');
-    const current = items.find((b) => b.broadcastKey === selectedBroadcastKey) || items[0] || null;
+    renderBroadcastEditor(detailPane, initial, cards.get(selectedBroadcastKey)?.querySelector('.studio-row-draft'));
+    split.append(listPane, work);
+    parent.append(split);
+  }
+
+  function renderBroadcastEditor(detailPane, current, draftMark) {
+    broadcastSaveView = null;
+    detailPane.replaceChildren();
     if (!current) {
       detailPane.append(el('p', 'quiet', '왼쪽에서 다듬을 방송을 선택하세요.'));
     } else {
-      selectedBroadcastKey = current.broadcastKey;
       const previewBox = el('div', 'studio-preview-card');
-      const previewEye = el('span', 'studio-preview-eyebrow');
+      const previewEye = el('span', renderOnSelection ? 'quiet' : 'studio-preview-eyebrow');
       const previewTitle = el('h4');
       const previewSummary = el('p');
       const previewWhy = el('p', 'quiet');
@@ -253,44 +453,56 @@ export function mountStudioCurationTabs({
       const form = el('form');
       form.className = 'studio-detail-form';
 
+      const stored = {
+        displayTitle: current.displayTitle || '',
+        roleLabel: current.roleLabel || '',
+        whatHappened: current.whatHappened || '',
+        whyWatch: current.whyWatch || '',
+        isKey: Boolean(current.isKey),
+        managerLocked: current.curationSource ? Boolean(current.managerLocked) : true,
+        withdrawn: Boolean(current.withdrawn),
+        activityIds: [...(current.activityIds || [])].sort(),
+      };
+      const key = current.broadcastKey;
+      const draft = broadcastDrafts.get(key) || stored;
       const fieldDisplayTitle = el('input');
       fieldDisplayTitle.maxLength = 300;
-      fieldDisplayTitle.value = current.displayTitle || '';
+      fieldDisplayTitle.value = draft.displayTitle;
       fieldDisplayTitle.placeholder = current.title || '카드에 보여줄 깔끔한 제목';
 
       const fieldRoleLabel = el('input');
       fieldRoleLabel.maxLength = 120;
-      fieldRoleLabel.value = current.roleLabel || '';
+      fieldRoleLabel.value = draft.roleLabel;
       fieldRoleLabel.placeholder = '예: 본편 · 1부 마크 · 결승';
 
       const fieldWhat = el('textarea');
       fieldWhat.rows = 3;
       fieldWhat.maxLength = 1000;
-      fieldWhat.value = current.whatHappened || '';
+      fieldWhat.value = draft.whatHappened;
 
       const fieldWhy = el('textarea');
       fieldWhy.rows = 2;
       fieldWhy.maxLength = 500;
-      fieldWhy.value = current.whyWatch || '';
+      fieldWhy.value = draft.whyWatch;
 
       const chkKey = el('input');
       chkKey.type = 'checkbox';
-      chkKey.checked = Boolean(current.isKey);
+      chkKey.checked = draft.isKey;
 
       const chkLocked = el('input');
       chkLocked.type = 'checkbox';
-      chkLocked.checked = current.curationSource ? Boolean(current.managerLocked) : true;
+      chkLocked.checked = draft.managerLocked;
 
       const chkWithdrawn = el('input');
       chkWithdrawn.type = 'checkbox';
-      chkWithdrawn.checked = Boolean(current.withdrawn);
+      chkWithdrawn.checked = draft.withdrawn;
 
-      const selectedActs = new Set(current.activityIds || []);
+      const selectedActs = new Set(draft.activityIds);
 
       const syncPreview = () => {
         const effTitle = fieldDisplayTitle.value.trim() || current.title || '(제목 없음)';
         const role = fieldRoleLabel.value.trim();
-        previewEye.textContent = `${current.date} · ${role || current.category || '방송'}${chkKey.checked ? ' · ★ 핵심 추천' : ''}`;
+        previewEye.textContent = [current.date, role || current.category || '방송', chkKey.checked && '대표 방송'].filter(Boolean).join(' · ');
         previewTitle.textContent = effTitle;
         previewSummary.textContent = fieldWhat.value.trim() || '방송 요약이 아직 비어 있습니다.';
         previewWhy.textContent = fieldWhy.value.trim() ? `볼거리: ${fieldWhy.value.trim()}` : '';
@@ -317,8 +529,9 @@ export function mountStudioCurationTabs({
         mkCheck(chkWithdrawn, '화면에서 숨기기'),
       );
 
-      const actWrap = el('div');
-      actWrap.append(el('span', 'quiet', '소속 서버 · 합방 · 시리즈 묶음'));
+      const actWrap = el('details', 'studio-record-options');
+      actWrap.append(el('summary', '', '연결된 서버·시리즈'));
+      actWrap.open = selectedActs.size > 0;
       const actGrid = el('div', 'studio-checkbox-grid');
       for (const act of (overview.activities || []).filter((a) => !a.withdrawn)) {
         const cb = el('input');
@@ -334,66 +547,156 @@ export function mountStudioCurationTabs({
 
       const actions = el('div', 'studio-action-row');
       if (typeof onOpenRecordForBroadcast === 'function') {
-        const recEditBtn = el('button', 'secondary', '🕒 방송 시각 · 1/2/3부 구간 수정');
+        const recEditBtn = el('button', 'secondary', '방송 시각과 구간 수정');
         recEditBtn.type = 'button';
         recEditBtn.addEventListener('click', () => onOpenRecordForBroadcast(current));
         actions.append(recEditBtn);
       }
-      const saveBtn = el('button', 'primary', '수정 내용 바로 저장');
+      const saveBtn = el('button', 'primary', '방송 내용 저장');
       saveBtn.type = 'submit';
-      actions.append(saveBtn);
+      const draftNote = el('p', 'quiet studio-draft-note', '저장하지 않은 변경');
+      actions.append(draftNote, saveBtn);
 
+      const readDraft = () => ({
+        displayTitle: fieldDisplayTitle.value,
+        roleLabel: fieldRoleLabel.value,
+        whatHappened: fieldWhat.value,
+        whyWatch: fieldWhy.value,
+        isKey: chkKey.checked,
+        managerLocked: chkLocked.checked,
+        withdrawn: chkWithdrawn.checked,
+        activityIds: [...selectedActs].sort(),
+      });
+      const syncDraftNote = () => {
+        draftNote.hidden = !broadcastDrafts.has(key);
+        if (draftMark) draftMark.hidden = draftNote.hidden;
+      };
+      const storedDraft = JSON.stringify(stored);
+      const rememberDraft = () => {
+        const edited = readDraft();
+        if (JSON.stringify(edited) === storedDraft) broadcastDrafts.delete(key);
+        else broadcastDrafts.set(key, edited);
+        syncDraftNote();
+      };
+      const syncSave = () => {
+        const saving = savingBroadcasts.has(key);
+        saveBtn.setAttribute('aria-disabled', String(saving));
+        saveBtn.textContent = saving ? '저장 중…' : '방송 내용 저장';
+      };
+      syncDraftNote();
+      broadcastSaveView = { key, syncSave };
+      syncSave();
+      form.addEventListener('input', rememberDraft);
+      form.addEventListener('change', rememberDraft);
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        saveBtn.disabled = true;
+        if (savingBroadcasts.has(key)) return;
+        const submitted = readDraft();
+        savingBroadcasts.add(key);
+        syncSave();
         try {
-          onStatus('방송 내용을 저장하고 있습니다.');
+          const { activityIds, ...fields } = submitted;
+          const changed = JSON.stringify(activityIds) !== JSON.stringify(stored.activityIds);
           await postAction('studio/curation/edit', {
-            broadcastKey: current.broadcastKey,
+            ...fields,
+            ...(changed ? { activityIds } : {}),
+            broadcastKey: key,
             date: current.date,
-            displayTitle: fieldDisplayTitle.value.trim(),
-            roleLabel: fieldRoleLabel.value.trim(),
-            whatHappened: fieldWhat.value.trim(),
-            whyWatch: fieldWhy.value.trim(),
-            isKey: chkKey.checked,
-            managerLocked: chkLocked.checked,
-            withdrawn: chkWithdrawn.checked,
-            activityIds: [...selectedActs],
+            displayTitle: submitted.displayTitle.trim(),
+            roleLabel: submitted.roleLabel.trim(),
+            whatHappened: submitted.whatHappened.trim(),
+            whyWatch: submitted.whyWatch.trim(),
           });
-          await onMutated();
-          await refreshOverview(false);
-          onStatus('방송 내용을 저장하고 화면을 최신 상태로 업데이트했습니다.');
         } catch (err) {
           onStatus(toKoreanStudioError(err, '내용 저장에 실패했습니다.'), true);
+          return;
         } finally {
-          saveBtn.disabled = false;
+          savingBroadcasts.delete(key);
+          if (broadcastSaveView?.key === key) broadcastSaveView.syncSave();
+        }
+        const latest = broadcastDrafts.get(key);
+        if (JSON.stringify(latest) === JSON.stringify(submitted)) broadcastDrafts.delete(key);
+        syncDraftNote();
+        const restoreFocus = document.activeElement === saveBtn;
+        try {
+          await onMutated();
+          await refreshOverview();
+          if (restoreFocus && document.activeElement === document.body && selectedBroadcastKey === key) {
+            curationContainer?.querySelector('.studio-detail-pane h3')?.focus({ preventScroll: true });
+          }
+          onStatus('방송 내용을 저장했습니다.');
+        } catch {
+          onStatus('방송 내용을 저장했습니다. 목록을 새로고침해 반영을 확인해 주세요.', true);
         }
       });
 
       form.append(
-        wrapField('카드에 보여줄 제목', fieldDisplayTitle),
-        wrapField('부제 · 역할 배지', fieldRoleLabel),
-        wrapField('방송 한줄 요약', fieldWhat),
-        wrapField('추천 포인트', fieldWhy),
+        wrapField('표시 제목', fieldDisplayTitle),
+        wrapField('부제', fieldRoleLabel),
+        wrapField('방송 요약', fieldWhat),
+        wrapField('볼거리', fieldWhy),
         flagGrid,
         actWrap,
         actions,
       );
-      detailPane.append(
-        el('h3', '', `${current.date} · 원본 제목: ${current.title}`),
-        previewBox,
-        form,
-      );
-    }
+      const heading = el('h3', '', current.title);
+      heading.tabIndex = -1;
+      if (renderOnSelection) {
+        const preview = el('details', 'studio-record-options');
+        preview.append(el('summary', '', '카드 미리보기'), previewBox);
+        detailPane.append(heading, form, preview);
+        return;
+      }
 
-    split.append(listPane, detailPane);
-    parent.append(split);
+      const quickPills = el('div', 'studio-badge-row');
+      const quickLockBtn = el('button', 'studio-mini-pill-btn' + (current.managerLocked ? ' is-active' : ''), current.managerLocked ? '📌 수정 고정됨' : '📌 내 수정 고정');
+      quickLockBtn.type = 'button';
+      quickLockBtn.addEventListener('click', async () => {
+        quickLockBtn.disabled = true;
+        try {
+          await postAction('studio/lock', {
+            targetType: 'broadcast',
+            targetKey: current.broadcastKey,
+            managerLocked: !current.managerLocked,
+          });
+          await onMutated();
+          await refreshOverview();
+          onStatus(current.managerLocked ? '수정 고정을 해제했습니다.' : '내 수정 내용을 고정했습니다(AI 덮어쓰기 방지).');
+        } catch (err) {
+          onStatus(toKoreanStudioError(err, '상태 변경에 실패했습니다.'), true);
+        } finally {
+          quickLockBtn.disabled = false;
+        }
+      });
+      const quickHideBtn = el('button', 'studio-mini-pill-btn' + (current.withdrawn ? ' is-active' : ''), current.withdrawn ? '👁️ 화면 숨김됨 (복구)' : '👁️ 화면에서 숨기기');
+      quickHideBtn.type = 'button';
+      quickHideBtn.addEventListener('click', async () => {
+        quickHideBtn.disabled = true;
+        try {
+          await postAction('studio/lock', {
+            targetType: 'broadcast',
+            targetKey: current.broadcastKey,
+            withdrawn: !current.withdrawn,
+          });
+          await onMutated();
+          await refreshOverview();
+          onStatus(current.withdrawn ? '방송을 다시 공개 목록에 복구했습니다.' : '방송을 공개 화면에서 숨겼습니다.');
+        } catch (err) {
+          onStatus(toKoreanStudioError(err, '상태 변경에 실패했습니다.'), true);
+        } finally {
+          quickHideBtn.disabled = false;
+        }
+      });
+      quickPills.append(quickLockBtn, quickHideBtn);
+
+      detailPane.append(heading, quickPills, previewBox, form);
+    }
   }
 
   function renderActivityGroupsView(parent) {
     const split = el('div', 'studio-split-grid');
     const listPane = el('div', 'studio-list-pane');
-    const newBtn = el('button', 'primary', '+ 새 서버 · 합방 · 시리즈 그룹 만들기');
+    const newBtn = el('button', 'secondary', '서버·시리즈 추가');
     newBtn.type = 'button';
     newBtn.addEventListener('click', () => {
       selectedActivityId = '__NEW__';
@@ -421,15 +724,25 @@ export function mountStudioCurationTabs({
     }
 
     const detailPane = el('div', 'studio-detail-pane');
-    const isNew = selectedActivityId === '__NEW__';
+    const isNew = selectedActivityId === '__NEW__' || !acts.length;
     const current = isNew ? null : (acts.find((a) => a.activityId === selectedActivityId) || acts[0] || null);
     if (current && !isNew) selectedActivityId = current.activityId;
 
     const form = el('form');
+    const draftKey = current?.activityId || '__NEW__';
+    const stored = {
+      title: current?.title || '',
+      type: current?.semanticType || current?.activityType || 'collab',
+      aliases: (current?.aliases || []).join(', '),
+      summary: current?.summary || '',
+      merge: '',
+      members: (current?.members || []).map((member) => member.broadcastKey).sort(),
+    };
+    const draft = activityDrafts.get(draftKey) || stored;
     const titleIn = el('input');
     titleIn.required = true;
     titleIn.maxLength = 200;
-    titleIn.value = current?.title || '';
+    titleIn.value = draft.title;
     titleIn.placeholder = '예: 마크 생존 서버, FPS 내전 합방';
 
     const typeSel = el('select');
@@ -438,19 +751,19 @@ export function mountStudioCurationTabs({
       opt.value = val;
       typeSel.append(opt);
     }
-    typeSel.value = current?.semanticType || current?.activityType || 'collab';
+    typeSel.value = draft.type;
 
     const aliasesIn = el('input');
-    aliasesIn.value = (current?.aliases || []).join(', ');
+    aliasesIn.value = draft.aliases;
     aliasesIn.placeholder = '별명들을 쉼표(,)로 구분해 입력';
 
     const summaryIn = el('textarea');
     summaryIn.rows = 2;
     summaryIn.maxLength = 500;
-    summaryIn.value = current?.summary || '';
+    summaryIn.value = draft.summary;
 
     const mergeSel = el('select');
-    mergeSel.append(el('option', '', '합칠 중복 그룹 없음'));
+    mergeSel.append(new Option('선택 안 함', ''));
     for (const other of acts) {
       if (!other.withdrawn && other.activityId !== current?.activityId) {
         const opt = el('option', '', `${other.title} (${other.memberCount || 0}회)`);
@@ -459,10 +772,11 @@ export function mountStudioCurationTabs({
       }
     }
 
+    mergeSel.value = draft.merge;
     const memberSearch = el('input');
     memberSearch.type = 'search';
     memberSearch.placeholder = '소속 방송 고르기 (날짜나 제목으로 필터)';
-    const selectedMemberKeys = new Set((current?.members || []).map((m) => m.broadcastKey));
+    const selectedMemberKeys = new Set(draft.members);
     const memberGrid = el('div', 'studio-checkbox-grid');
     const renderMembers = () => {
       memberGrid.replaceChildren();
@@ -505,7 +819,7 @@ export function mountStudioCurationTabs({
             withdrawn: !current.withdrawn,
           });
           await onMutated();
-          await refreshOverview(false);
+          await refreshOverview();
           onStatus(current.withdrawn ? '활동 그룹을 복구했습니다.' : '활동 그룹을 공개 화면에서 숨겼습니다.');
         } catch (err) {
           onStatus(toKoreanStudioError(err, '처리하지 못했습니다.'), true);
@@ -515,12 +829,30 @@ export function mountStudioCurationTabs({
       });
       actions.append(withdrawBtn);
     }
-    const saveBtn = el('button', 'primary', isNew ? '새 그룹 저장' : '그룹 변경 저장');
+    const saveBtn = el('button', 'primary', isNew ? '새 그룹 저장' : '변경 저장');
     saveBtn.type = 'submit';
-    actions.append(saveBtn);
+    const draftNote = el('span', 'quiet studio-draft-note', '저장하지 않은 변경');
+    const remember = () => {
+      const value = {
+        title: titleIn.value, type: typeSel.value, aliases: aliasesIn.value,
+        summary: summaryIn.value, merge: mergeSel.value, members: [...selectedMemberKeys].sort(),
+      };
+      if (JSON.stringify(value) === JSON.stringify(stored)) activityDrafts.delete(draftKey);
+      else activityDrafts.set(draftKey, value);
+      draftNote.hidden = !activityDrafts.has(draftKey);
+    };
+    form.addEventListener('input', remember);
+    form.addEventListener('change', remember);
+    draftNote.hidden = !activityDrafts.has(draftKey);
+    saveBtn.disabled = savingActivities.has(draftKey);
+    actions.append(draftNote, saveBtn);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (savingActivities.has(draftKey)) return;
+      if (mergeSel.value && !window.confirm(`‘${mergeSel.selectedOptions[0].textContent}’ 그룹을 ‘${titleIn.value}’에 합칠까요?`)) return;
+      savingActivities.add(draftKey);
+      const submitted = activityDrafts.get(draftKey);
       saveBtn.disabled = true;
       try {
         const res = await postAction('studio/activity/upsert', {
@@ -532,24 +864,36 @@ export function mountStudioCurationTabs({
           broadcastKeys: [...selectedMemberKeys],
           ...(mergeSel.value ? { mergeFromActivityId: mergeSel.value } : {}),
         });
-        if (res?.activityId) selectedActivityId = res.activityId;
-        await onMutated();
-        await refreshOverview(false);
-        onStatus(`활동 그룹 "${titleIn.value.trim()}"을(를) 저장했습니다.`);
+        const latest = activityDrafts.get(draftKey);
+        if (latest === submitted) activityDrafts.delete(draftKey);
+        else if (latest && res?.activityId && res.activityId !== draftKey) {
+          activityDrafts.set(res.activityId, latest);
+          activityDrafts.delete(draftKey);
+        }
+        if ((selectedActivityId === draftKey || !selectedActivityId) && res?.activityId) selectedActivityId = res.activityId;
+        try {
+          await onMutated();
+          await refreshOverview();
+          onStatus('서버·시리즈를 저장했습니다.');
+        } catch {
+          onStatus('저장했습니다. 최신 목록을 확인하려면 새로고침해 주세요.', true);
+        }
       } catch (err) {
         onStatus(toKoreanStudioError(err, '활동 그룹 저장에 실패했습니다.'), true);
       } finally {
+        savingActivities.delete(draftKey);
         saveBtn.disabled = false;
+        if (surface === 'curation' && subMode === 'activities' && !saveBtn.isConnected) renderCurationPanel();
       }
     });
 
     form.append(
-      el('h3', '', isNew ? '새 활동 그룹 만들기' : `그룹 수정: ${current?.title || ''}`),
+      el('h3', '', isNew ? '새 서버·시리즈' : current.title),
       wrap('그룹 이름', titleIn),
       wrap('활동 성격', typeSel),
-      wrap('같은 뜻 별명 (쉼표 구분)', aliasesIn),
+      wrap('별명 (쉼표로 구분)', aliasesIn),
       wrap('그룹 설명', summaryIn),
-      wrap('다른 중복 그룹을 이 그룹으로 합치기 (선택)', mergeSel),
+      wrap('합칠 중복 그룹', mergeSel),
       wrap('포함할 방송 검색 · 선택', memberSearch),
       memberGrid,
       actions,
@@ -559,24 +903,26 @@ export function mountStudioCurationTabs({
     parent.append(split);
   }
 
-  function renderVideoRelinkView(parent) {
-    const toggleRow = el('div', 'studio-action-row');
-    toggleRow.style.justifyContent = 'flex-start';
-    toggleRow.style.borderTop = '0';
-    toggleRow.style.paddingTop = '0';
-    const onlyUnmatchedBtn = el('button', 'studio-chip-btn', '방송 연결 안 된 편집본만 보기');
-    onlyUnmatchedBtn.type = 'button';
-    onlyUnmatchedBtn.setAttribute('aria-pressed', String(onlyUnmatchedVideos));
-    onlyUnmatchedBtn.addEventListener('click', () => {
-      onlyUnmatchedVideos = !onlyUnmatchedVideos;
-      renderCurationPanel();
-    });
-    toggleRow.append(onlyUnmatchedBtn);
-    parent.append(toggleRow);
+  function renderVideoRelinkView(parent, videos) {
+    // The local status menu already filters unmatched edits. Keep their intersection with locked edits.
+    if (!renderOnSelection || filterMode === 'locked') {
+      const toggleRow = el('div', 'studio-action-row');
+      toggleRow.style.justifyContent = 'flex-start';
+      toggleRow.style.borderTop = '0';
+      toggleRow.style.paddingTop = '0';
+      const onlyUnmatchedBtn = el('button', 'studio-chip-btn', '방송 연결 안 된 편집본만 보기');
+      onlyUnmatchedBtn.type = 'button';
+      onlyUnmatchedBtn.setAttribute('aria-pressed', String(onlyUnmatchedVideos));
+      onlyUnmatchedBtn.addEventListener('click', () => {
+        onlyUnmatchedVideos = !onlyUnmatchedVideos;
+        renderCurationPanel();
+      });
+      toggleRow.append(onlyUnmatchedBtn);
+      parent.append(toggleRow);
+    }
 
     const split = el('div', 'studio-split-grid');
     const listPane = el('div', 'studio-list-pane');
-    const videos = (overview.youtubeEdits || []).filter((v) => !onlyUnmatchedVideos || (v.videoKind === 'youtube_edit' && v.matchStatus === 'unmatched' && !v.withdrawn));
 
     for (const v of videos.slice(0, 120)) {
       const btn = el('button', 'studio-list-card' + (v.videoId === selectedVideoId ? ' is-selected' : ''));
@@ -673,7 +1019,7 @@ export function mountStudioCurationTabs({
         try {
           await postAction('studio/video/relink', payload);
           await onMutated();
-          await refreshOverview(false);
+          await refreshOverview();
           onStatus(okMsg);
         } catch (err) {
           onStatus(toKoreanStudioError(err, '영상 연결 변경에 실패했습니다.'), true);
@@ -707,7 +1053,7 @@ export function mountStudioCurationTabs({
             withdrawn: !current.withdrawn,
           });
           await onMutated();
-          await refreshOverview(false);
+          await refreshOverview();
           onStatus(current.withdrawn ? '영상을 다시 노출하도록 복구했습니다.' : '영상을 공개 화면에서 제외했습니다.');
         } catch (err) {
           onStatus(toKoreanStudioError(err, '처리하지 못했습니다.'), true);
@@ -772,17 +1118,6 @@ export function mountStudioCurationTabs({
     }
 
     const core = typeof window !== 'undefined' ? window.DaylineCollabMeet : null;
-    const kstToday = () => new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Seoul',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-    const addDays = (iso, delta) => {
-      const [y, m, d] = iso.split('-').map(Number);
-      const dt = new Date(Date.UTC(y, m - 1, d + delta, 12, 0, 0));
-      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-    };
     if (!collabStartDate) collabStartDate = kstToday();
 
     const hostName = overview.streamerName || '내 채널';
@@ -792,18 +1127,47 @@ export function mountStudioCurationTabs({
     if (core) {
       const wrapL = (txt, n) => { const l = el('label', '', txt); l.append(n); return l; };
 
-      // Card 1: When2meet visual grid + Discord invite
-      const pollCard = el('section', 'studio-section-card');
-      pollCard.append(
-        el('h3', '', '1. 합방 후보 시간 고르고 디스코드에 공유하기'),
-        el('p', 'quiet', '달력 시간표에서 합방할 수 있는 시간을 마우스로 드래그해 고르세요. 내 휴방·예정 방송은 자동으로 표시됩니다.'),
-      );
+      const publicBase = typeof getPublicBaseUrl === 'function' ? String(getPublicBaseUrl() || '').replace(/\/+$/, '') : '';
+      const shareBase = publicBase || window.location.href.replace(/\/(?:studio|admin)\/.*$/i, '');
+      const localShare = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(shareBase);
 
-      const metaRow = el('div', 'studio-inline-form');
+      const pollCard = el('section', 'studio-section-card studio-meet-poll');
+      pollCard.append(el('h3', '', '합방 모집'));
+
+      const metaRow = el('div', 'studio-meet-fields');
       const titleIn = el('input');
       titleIn.value = collabTitle;
       titleIn.maxLength = 80;
-      titleIn.addEventListener('input', () => { collabTitle = titleIn.value; });
+      titleIn.placeholder = '예: 마크 4인 생존 합방';
+
+      const gameSel = el('select');
+      for (const gp of (core.GAME_PRESETS || [])) {
+        const o = el('option', '', `${gp.badge} ${gp.label}`);
+        o.value = gp.key;
+        gameSel.append(o);
+      }
+      gameSel.value = collabGameKey;
+
+      const partySel = el('select');
+      for (const [val, lbl] of [['2', '2인 합방'], ['4', '4인 풀파티'], ['5', '5인 스쿼드'], ['6', '6인'], ['8', '8인 내전'], ['10', '10인 내전']]) {
+        const o = el('option', '', lbl);
+        o.value = val;
+        partySel.append(o);
+      }
+      partySel.value = String(collabPartySize);
+
+      const minimumSel = el('select');
+      for (let n = 2; n <= 16; n++) {
+        minimumSel.add(new Option(n + '명', String(n)));
+      }
+      minimumSel.value = String(collabMinParticipants);
+      const durSel = el('select');
+      for (const [val, lbl] of [['2', '약 2시간'], ['3', '약 3시간'], ['4', '약 4시간'], ['5', '5시간+']]) {
+        const o = el('option', '', lbl);
+        o.value = val;
+        durSel.append(o);
+      }
+      durSel.value = String(collabDurationHours);
 
       const startIn = el('input');
       startIn.type = 'date';
@@ -817,35 +1181,52 @@ export function mountStudioCurationTabs({
       }
       daysSel.value = String(collabDays);
 
-      const rangeSel = el('select');
-      for (const [val, lbl] of [['12-23', '오후 12시 ~ 밤 11시'], ['17-23', '저녁 5시 ~ 밤 11시'], ['0-23', '하루 전체 (00~23시)']]) {
-        const o = el('option', '', lbl);
-        o.value = val;
-        rangeSel.append(o);
-      }
-      rangeSel.value = collabHourRange;
-
       const memoIn = el('input');
       memoIn.value = collabMemo;
       memoIn.maxLength = 180;
-      memoIn.placeholder = '예: 2~3시간 정도 진행 예정 · 편한 시간 눌러주세요!';
-      memoIn.addEventListener('input', () => { collabMemo = memoIn.value; });
+      memoIn.placeholder = '예: 1부 개인방송 후 밤 8시쯤 모여 3시간 정도 진행 예정입니다!';
+      memoIn.addEventListener('input', () => { collabMemo = memoIn.value; repaintMeet(); });
 
+      const basics = el('div', 'studio-meet-basics');
+      basics.append(wrapL('합방 제목', titleIn), wrapL('시작 날짜', startIn));
+      const settings = el('details', 'studio-record-options studio-meet-settings');
+      const settingsSummary = el('summary', '', '모집 조건');
+      const settingsMeta = el('span', 'studio-meet-settings-meta');
+      settingsSummary.append(settingsMeta);
+      settings.append(settingsSummary);
       metaRow.append(
-        wrapL('합방 제목', titleIn),
-        wrapL('시작 날짜', startIn),
-        wrapL('며칠 볼까요', daysSel),
-        wrapL('시간대', rangeSel),
+        wrapL('게임 · 콘텐츠', gameSel),
+        wrapL('모집 희망 인원', partySel),
+        wrapL('확정 최소 인원', minimumSel),
+        wrapL('예상 시간', durSel),
+        wrapL('후보 기간', daysSel),
       );
-      pollCard.append(metaRow, wrapL('전달 메모 (선택)', memoIn));
+      settings.append(metaRow, wrapL('참여 안내 메모 (선택)', memoIn));
+      pollCard.append(basics, settings);
+
+      const candidates = el('div', 'studio-meet-candidates');
+      const candidateCopy = el('div');
+      const candidateTitle = el('h4', '', '후보 시간');
+      candidateTitle.id = 'studio-meet-table-title';
+      const candidateState = el('p', 'quiet');
+      candidateState.setAttribute('role', 'status');
+      candidateCopy.append(candidateTitle, candidateState);
+      const clearGridBtn = el('button', 'secondary', '선택 지우기');
+      clearGridBtn.type = 'button';
+      candidates.append(candidateCopy, clearGridBtn);
 
       const gridHost = el('div', 'studio-meet-grid-wrap');
       const table = el('table', 'studio-meet-grid');
+      table.setAttribute('aria-labelledby', candidateTitle.id);
       gridHost.append(table);
+      const focusCandidate = (button) => {
+        if (!button) return;
+        button.focus({ preventScroll: true });
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      };
 
       const legend = el('div', 'studio-meet-legend');
-      legend.innerHTML = '';
-      for (const [cls, text] of [['cand', '후보로 고른 시간'], ['busy', '내 기존 방송·휴방'], ['heat-all', '모두 되는 추천 시간']]) {
+      for (const [cls, text] of [['cand', '후보'], ['busy', '기존 방송 · 휴방']]) {
         const item = el('span', 'studio-meet-leg-item');
         const dot = el('i', `studio-meet-dot ${cls}`);
         item.append(dot, document.createTextNode(text));
@@ -854,92 +1235,116 @@ export function mountStudioCurationTabs({
 
       const replyCard = el('section', 'studio-section-card');
       replyCard.append(
-        el('h3', '', '2. 친구 응답 모아서 가장 좋은 시간 확정하기'),
-        el('p', 'quiet', '디스코드에서 상대방이 보내준 응답을 아래에 그대로 붙여넣으세요. 여러 명을 한꺼번에 붙여넣어도 자동으로 합쳐집니다.'),
+        el('h3', '', '받은 응답'),
       );
       const replyArea = el('textarea');
       replyArea.rows = 4;
       replyArea.value = collabPasteText;
-      replyArea.placeholder = '친구가 보내준 [합방 가능 시간 응답] ... DAYLINE-REPLY:... 메시지를 여기에 붙여넣으세요.';
+      replyArea.placeholder = '참가자가 보낸 응답 메시지 전체를 붙여넣으세요.';
       const heatOut = el('div', 'studio-meet-heatmap-box');
+      const copyField = el('textarea', 'studio-share-copy');
+      copyField.readOnly = true;
+      copyField.rows = 4;
+      copyField.hidden = true;
+      copyField.setAttribute('aria-label', '직접 복사할 합방 안내');
+      const copyText = async (text, field, successMessage) => {
+        try {
+          await navigator.clipboard.writeText(text);
+          field.hidden = true;
+          onStatus(successMessage);
+        } catch {
+          field.value = text;
+          field.hidden = false;
+          field.focus();
+          field.select();
+          onStatus('자동 복사를 사용할 수 없습니다. 선택된 내용을 복사해 주세요.', true);
+        }
+      };
+      const confirmField = copyField.cloneNode(false);
+      confirmField.setAttribute('aria-label', '직접 복사할 확정 안내');
 
+      let repaintMeet;
       const buildCurrentPoll = () => {
         const dates = [];
         for (let i = 0; i < collabDays; i++) dates.push(addDays(collabStartDate, i));
-        const [shRaw, ehRaw] = collabHourRange.split('-');
-        const sh = Number(shRaw) || 12;
-        const eh = Math.max(sh, Number(ehRaw) || 23);
-        const slots = [];
-        for (const k of collabCandidateSlots) {
-          const [d, hStr] = k.split('@');
-          const h = Number(hStr);
-          if (dates.includes(d) && h >= sh && h <= eh) slots.push([d, h]);
-        }
-        return core.normalizePoll({
-          id: 'studio-' + collabStartDate.replace(/-/g, ''),
+        const gp = (core.GAME_PRESETS || []).find((g) => g.key === collabGameKey);
+        const poll = core.normalizePoll({
+          id: collabRoomId || 'studio',
           title: collabTitle || '합방 시간 맞추기',
+          gameKey: collabGameKey,
+          game: gp?.label || '합방',
+          partySize: collabPartySize,
+          minParticipants: collabMinParticipants,
+          durationHours: collabDurationHours,
           host: hostName,
           memo: collabMemo,
           dates,
-          startHour: sh,
-          endHour: eh,
-          slots,
+          startHour: 0,
+          endHour: 23,
+          slots: [...collabCandidateSlots],
         });
+        const signature = JSON.stringify([poll.title, poll.gameKey, poll.host, poll.dates, poll.masks,
+          poll.partySize, poll.minParticipants, poll.durationHours, poll.memo]);
+        if (signature !== collabRoomSignature) {
+          collabRoomSignature = signature;
+          collabRoomId = crypto.randomUUID().replaceAll('-', '').slice(0, 24);
+        }
+        poll.id = collabRoomId;
+        return poll;
       };
 
-      const renderHeatmapAndRecs = () => {
+      const repliesFor = (poll) => core.extractRepliesFromText(collabPasteText, poll.dates, poll.id)
+        .filter(reply => reply.pollId === poll.id);
+
+
+      const renderHeatmapAndRecs = (poll, matrix) => {
         heatOut.replaceChildren();
-        const poll = buildCurrentPoll();
-        const replies = core.extractRepliesFromText(collabPasteText, poll.dates, '');
-        if (!replies.length) {
-          heatOut.append(el('p', 'quiet', '아직 붙여넣은 응답이 없습니다. 위에서 후보를 골라 디스코드에 링크나 파일을 공유해 보세요.'));
+        settingsMeta.textContent = poll.game + ' · 모집 ' + poll.partySize + '명 · 약 ' + poll.durationHours + '시간';
+
+        if (!matrix) {
+          if (collabPasteText.trim()) heatOut.append(el('p', 'quiet', '이 모집에 맞는 응답을 찾지 못했습니다. 받은 메시지 전체를 확인해 주세요.'));
           return;
         }
-        const matrix = core.computeAvailabilityMatrix(poll, replies);
-        const recs = core.rankRecommendedBlocks(matrix, { minHours: 2, limit: 6 });
+        const recs = core.rankRecommendedBlocks(matrix, { minHours: poll.durationHours || 2, limit: 6 });
 
-        const namesBar = el('p', 'quiet', `총 ${matrix.totalParticipants}명 비교 (${matrix.participants.map((p) => p.name).join(', ')})`);
-        heatOut.append(namesBar);
+        heatOut.append(core.renderParticipantComparison(matrix));
 
         const recList = el('ul', 'studio-slot-list');
         for (const block of recs) {
           const li = el('li', 'studio-slot-item ' + (block.everyoneAvailable ? 'is-clear' : 'is-tentative'));
           const info = el('div');
           info.append(
-            el('strong', '', `${block.dateLabel} ${String(block.startHour).padStart(2, '0')}:00~${String(block.endHour).padStart(2, '0')}:00 (${block.hours}시간)`),
-            el('div', 'quiet', `${block.everyoneAvailable ? '전원 가능 · ' : ''}${block.count}/${block.totalParticipants}명 가능 (${block.availableNames.join(', ')})`),
+            el('strong', '', `${block.dateLabel} ${block.timeRangeText}`),
+            el('div', 'quiet', `가능 ${block.okNames.length}명 · ${block.okNames.join(', ') || '없음'}${block.flexNames.length ? ' / 조율 필요 ' + block.flexNames.join(', ') : ''}`),
           );
           const btnGroup = el('div', 'studio-action-row');
-          btnGroup.style.borderTop = '0';
-          btnGroup.style.paddingTop = '0';
+          if (block.confirmIssue) {
+            info.append(el('div', 'quiet', block.confirmIssue));
+          } else {
+            const copyConfirmBtn = el('button', 'secondary', '확정 안내 복사');
+            copyConfirmBtn.type = 'button';
+            copyConfirmBtn.addEventListener('click', () => copyText(
+              core.formatDiscordConfirmMessage(poll, block), confirmField, '확정 안내를 복사했습니다.',
+            ));
+            btnGroup.append(copyConfirmBtn);
 
-          const copyConfirmBtn = el('button', 'secondary', '💬 확정 안내 디코 복사');
-          copyConfirmBtn.type = 'button';
-          copyConfirmBtn.addEventListener('click', async () => {
-            const msg = core.formatDiscordConfirmMessage(poll, block);
-            await navigator.clipboard?.writeText?.(msg);
-            onStatus('합방 확정 안내 문구를 클립보드에 복사했습니다.');
-          });
-          btnGroup.append(copyConfirmBtn);
-
-          if (typeof onConfirmCollabSlot === 'function') {
-            const lockScheduleBtn = el('button', 'primary', '📅 이 시간으로 내 일정에 확정 등록');
-            lockScheduleBtn.type = 'button';
-            lockScheduleBtn.addEventListener('click', async () => {
-              lockScheduleBtn.disabled = true;
-              try {
-                await onConfirmCollabSlot(block, poll);
-                await onMutated();
-                onStatus(`${block.date} ${String(block.startHour).padStart(2, '0')}:00 일정으로 등록했습니다!`);
-              } catch (err) {
-                onStatus(err?.message || '일정 등록에 실패했습니다.', true);
-              } finally {
-                lockScheduleBtn.disabled = false;
-              }
-            });
-            btnGroup.append(lockScheduleBtn);
+            if (onReviewCollabPlan) {
+              const reviewBtn = el('button', 'primary', '달력에 등록…');
+              reviewBtn.type = 'button';
+              reviewBtn.addEventListener('click', () => {
+                try {
+                  onReviewCollabPlan({
+                    ...core.resolveConfirmDateTime(block.date, block.startHour),
+                    title: poll.title || '합방',
+                    gameName: poll.game || '',
+                  });
+                } catch (error) {
+                  onStatus(error.message, true);
+                }
+              });
+              btnGroup.append(reviewBtn);
+            }
           }
-
           li.append(info, btnGroup);
           recList.append(li);
         }
@@ -951,34 +1356,81 @@ export function mountStudioCurationTabs({
 
       const renderStudioMeetGrid = () => {
         const poll = buildCurrentPoll();
-        const busyInfo = core.computeBusyInfoFromDayline(poll.dates, schedForMeet);
-        const replies = core.extractRepliesFromText(collabPasteText, poll.dates, '');
-        const matrix = replies.length ? core.computeAvailabilityMatrix(poll, replies) : null;
+        const busyInfo = core.computeBusyInfoFromDayline(poll.dates, schedForMeet, { fullDay: true });
 
         table.replaceChildren();
+        table.style.setProperty('--studio-meet-days', String(poll.dates.length));
         const thead = document.createElement('thead');
         const htr = document.createElement('tr');
-        htr.append(el('th', '', '시간'));
+        const timeHeading = el('th', '', 'KST');
+        timeHeading.scope = 'col';
+        htr.append(timeHeading);
         for (const d of poll.dates) {
           const th = document.createElement('th');
+          th.scope = 'col';
           th.append(document.createTextNode(core.formatKoDate(d)));
           const dayReason = busyInfo.reasonByDate.get(d);
-          if (dayReason) th.append(el('span', 'studio-meet-date-sub', dayReason));
+          if (dayReason) {
+            const label = busyInfo.offDates.has(d) ? '휴방' : busyInfo.confirmedDates.has(d) ? '방송 있음' : '미정';
+            const note = el('span', 'studio-meet-date-sub', label);
+            note.title = dayReason;
+            th.append(note);
+          }
           htr.append(th);
         }
         thead.append(htr);
         table.append(thead);
 
         const tbody = document.createElement('tbody');
-        let dragging = false;
-        let dragAdd = true;
+        let dragAdd = null;
+        tbody.addEventListener('focusin', (event) => {
+          const button = event.target.closest('button');
+          if (!button || button.tabIndex === 0) return;
+          const previous = tbody.querySelector('button[tabindex="0"]');
+          if (previous) previous.tabIndex = -1;
+          button.tabIndex = 0;
+        });
+        tbody.addEventListener('keydown', (event) => {
+          const offsets = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+          const offset = offsets[event.key];
+          const cell = event.target.closest('td');
+          if (!cell || !offset) return;
+          event.preventDefault();
+          const row = cell.parentElement.sectionRowIndex + offset[0];
+          const column = cell.cellIndex + offset[1];
+          if (row >= 0 && column >= 1) focusCandidate(tbody.rows[row]?.cells[column]?.firstElementChild);
+        });
+        const setCandidate = (key, selected) => {
+          if (collabCandidateSlots.has(key) === selected) return;
+          if (selected) collabCandidateSlots.add(key);
+          else collabCandidateSlots.delete(key);
+          repaintMeet();
+        };
 
-        const repaint = () => {
+        repaintMeet = () => {
           const livePoll = buildCurrentPoll();
+          const selectedCount = core.masksToSlotKeys(livePoll.dates, livePoll.masks).length;
+          const caption = selectedCount ? selectedCount + '개 시간 선택' : '가능한 시간 칸을 선택하세요.';
+          if (candidateState.textContent !== caption) candidateState.textContent = caption;
+          clearGridBtn.disabled = !selectedCount;
+          copyInviteBtn.disabled = !selectedCount;
+          copyPngBtn.disabled = !selectedCount;
+          dlHtmlBtn.disabled = !selectedCount;
+          moreSharing.hidden = !selectedCount;
+          const replies = repliesFor(livePoll);
           const liveMatrix = replies.length ? core.computeAvailabilityMatrix(livePoll, replies) : null;
+          manageLink.hidden = !selectedCount;
+          if (selectedCount) {
+            const snapshot = core.encodePollToken({ ...livePoll, replies });
+            manageLink.href = new URL('../meet/#manage=' + snapshot, location.href).href;
+          } else {
+            manageLink.removeAttribute('href');
+          }
           tbody.querySelectorAll('td.slot[data-key]').forEach((td) => {
             const key = td.getAttribute('data-key');
             const on = collabCandidateSlots.has(key);
+            const button = td.firstElementChild;
+            button.setAttribute('aria-pressed', String(on));
             const busy = busyInfo.busyKeys.has(key);
             td.classList.remove('pick', 'busy', 'heat-all', 'heat-some');
             if (liveMatrix && on) {
@@ -986,79 +1438,72 @@ export function mountStudioCurationTabs({
               if (c?.everyoneAvailable && c.count > 1) td.classList.add('heat-all');
               else if ((c?.count || 0) >= 2) td.classList.add('heat-some');
               else td.classList.add('pick');
-              td.textContent = c ? `${c.count}/${c.totalParticipants}` : '후보';
+              button.textContent = c ? `${c.count}/${c.totalParticipants}` : '후보';
             } else if (on) {
               td.classList.add('pick');
-              td.textContent = '후보';
+              button.textContent = '후보';
             } else if (busy) {
               td.classList.add('busy');
-              td.textContent = '일정';
+              button.textContent = '일정';
             } else {
-              td.textContent = '';
+              button.textContent = '';
             }
           });
-          renderHeatmapAndRecs();
+          renderHeatmapAndRecs(livePoll, liveMatrix);
         };
 
         for (let h = poll.startHour; h <= poll.endHour; h++) {
           const tr = document.createElement('tr');
-          tr.append(el('td', 'hr', core.formatHourLabel(h)));
+          const hourLabel = core.formatHourLabel(h);
+          const hourHeading = el('th', 'hr', hourLabel);
+          hourHeading.scope = 'row';
+          tr.append(hourHeading);
           for (const d of poll.dates) {
             const td = document.createElement('td');
             const key = core.slotKey(d, h);
             td.className = 'slot';
             td.setAttribute('data-key', key);
-            if (busyInfo.reasonByKey.has(key)) td.title = busyInfo.reasonByKey.get(key);
-            td.addEventListener('pointerdown', (ev) => {
-              ev.preventDefault();
-              dragging = true;
-              window.addEventListener('pointerup', () => { dragging = false; }, { once: true });
+            const reason = busyInfo.reasonByKey.get(key);
+            const button = el('button');
+            button.type = 'button';
+            button.setAttribute('aria-label', [core.formatKoDate(d), hourLabel, reason].filter(Boolean).join(' '));
+            button.tabIndex = h === poll.startHour && d === poll.dates[0] ? 0 : -1;
+            if (reason) button.title = reason;
+            button.addEventListener('pointerdown', (event) => {
+              if (event.pointerType !== 'mouse' || event.button !== 0) return;
               dragAdd = !collabCandidateSlots.has(key);
-              if (dragAdd) collabCandidateSlots.add(key);
-              else collabCandidateSlots.delete(key);
-              repaint();
+              setCandidate(key, dragAdd);
             });
-            td.addEventListener('pointerenter', () => {
-              if (!dragging) return;
-              if (dragAdd) collabCandidateSlots.add(key);
-              else collabCandidateSlots.delete(key);
-              repaint();
+            button.addEventListener('pointerenter', (event) => {
+              if (event.pointerType === 'mouse' && event.buttons === 1 && dragAdd !== null) setCandidate(key, dragAdd);
             });
+            button.addEventListener('click', (event) => {
+              if (event.pointerType !== 'mouse' || event.detail === 0) setCandidate(key, !collabCandidateSlots.has(key));
+            });
+            td.append(button);
             tr.append(td);
           }
           tbody.append(tr);
         }
         table.append(tbody);
-        repaint();
+        repaintMeet();
       };
 
+      titleIn.addEventListener('input', () => { collabTitle = titleIn.value; repaintMeet(); });
+      gameSel.addEventListener('change', () => { collabGameKey = gameSel.value; repaintMeet(); });
+      partySel.addEventListener('change', () => { collabPartySize = Number(partySel.value) || 4; repaintMeet(); });
+      minimumSel.addEventListener('change', () => { collabMinParticipants = Number(minimumSel.value); repaintMeet(); });
+      durSel.addEventListener('change', () => { collabDurationHours = Number(durSel.value) || 3; repaintMeet(); });
       startIn.addEventListener('change', () => { collabStartDate = startIn.value || kstToday(); renderStudioMeetGrid(); });
       daysSel.addEventListener('change', () => { collabDays = Number(daysSel.value) || 10; renderStudioMeetGrid(); });
-      rangeSel.addEventListener('change', () => { collabHourRange = rangeSel.value || '12-23'; renderStudioMeetGrid(); });
-      replyArea.addEventListener('input', () => { collabPasteText = replyArea.value; renderStudioMeetGrid(); });
+      replyArea.addEventListener('input', () => { collabPasteText = replyArea.value; repaintMeet(); });
 
-      const toolbar = el('div', 'studio-action-row');
-      toolbar.style.justifyContent = 'flex-start';
-      const fillEvenBtn = el('button', 'secondary', '내 일정 비는 저녁(19~22시) 자동 채우기');
-      fillEvenBtn.type = 'button';
-      fillEvenBtn.addEventListener('click', () => {
-        const poll = buildCurrentPoll();
-        const busyInfo = core.computeBusyInfoFromDayline(poll.dates, schedForMeet);
-        for (const d of poll.dates) {
-          for (let h = Math.max(poll.startHour, 19); h <= Math.min(poll.endHour, 22); h++) {
-            const k = core.slotKey(d, h);
-            if (!busyInfo.busyKeys.has(k)) collabCandidateSlots.add(k);
-          }
-        }
-        renderStudioMeetGrid();
-      });
-      const clearGridBtn = el('button', 'secondary', '선택 비우기');
-      clearGridBtn.type = 'button';
       clearGridBtn.addEventListener('click', () => {
         collabCandidateSlots.clear();
         renderStudioMeetGrid();
+        focusCandidate(table.querySelector('button[tabindex="0"]'));
       });
-      const copyInviteBtn = el('button', 'primary', '📋 디스코드 공유 링크 + 문구 복사');
+      const copyInviteBtn = el('button', localShare ? 'secondary' : 'primary', localShare ? '이 기기용 링크 복사' : '모집 링크 복사');
       copyInviteBtn.type = 'button';
       copyInviteBtn.addEventListener('click', async () => {
         const poll = buildCurrentPoll();
@@ -1067,16 +1512,36 @@ export function mountStudioCurationTabs({
           return;
         }
         const token = core.encodePollToken(poll);
-        const pubBase = typeof getPublicBaseUrl === 'function' ? String(getPublicBaseUrl() || '').replace(/\/+$/, '') : '';
-        const baseForShare = pubBase || (typeof window !== 'undefined'
-          ? window.location.href.replace(/\/(?:studio|admin)\/.*$/i, '')
-          : '');
-        const shareUrl = `${baseForShare}/meet/#collab=${token}`;
+        const shareUrl = shareBase + '/meet/#collab=' + token;
         const invite = core.formatDiscordPollInvite(poll, shareUrl);
-        await navigator.clipboard?.writeText?.(invite);
-        onStatus('디스코드 안내 문구와 응답 링크를 복사했습니다! 채널에 그대로 붙여넣으세요.');
+        await copyText(invite, copyField, localShare ? '이 기기용 링크를 복사했습니다.' : '모집 링크와 안내를 복사했습니다.');
       });
-      const dlHtmlBtn = el('button', 'secondary', '📄 단일 HTML 파일 내려받기');
+      const copyPngBtn = el('button', 'secondary', '요약 이미지');
+      copyPngBtn.type = 'button';
+      copyPngBtn.addEventListener('click', async () => {
+        const poll = buildCurrentPoll();
+        const matrix = core.computeAvailabilityMatrix(poll, repliesFor(poll));
+        const recs = core.rankRecommendedBlocks(matrix, { minHours: poll.durationHours || 2, limit: 3 });
+        const canvas = document.createElement('canvas');
+        if (!core.renderCollabSummaryCanvas) return;
+        core.renderCollabSummaryCanvas(canvas, poll, matrix, recs);
+        const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+        if (!blob) return;
+        try {
+          if (navigator.clipboard && typeof window.ClipboardItem === 'function') {
+            await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+            onStatus('합방 브리핑 요약 카드(PNG)를 클립보드에 복사했습니다!');
+            return;
+          }
+        } catch {}
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `합방브리핑-${poll.title.replace(/[\\/:*?"<>|]/g, '_')}.png`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        onStatus('합방 브리핑 요약 카드(PNG)를 내려받았습니다.');
+      });
+      const dlHtmlBtn = el('button', localShare ? 'primary' : 'secondary', '참가자용 시간표 받기');
       dlHtmlBtn.type = 'button';
       dlHtmlBtn.addEventListener('click', () => {
         const poll = buildCurrentPoll();
@@ -1091,12 +1556,22 @@ export function mountStudioCurationTabs({
         a.download = `합방시간표-${poll.title.replace(/[\\/:*?"<>|]/g, '_')}.html`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-        onStatus('단일 HTML 시간표를 내려받았습니다. 디스코드에 올리면 상대방이 바로 열 수 있습니다.');
+        onStatus('참가자용 시간표를 내려받았습니다.');
       });
 
-      toolbar.append(fillEvenBtn, clearGridBtn, copyInviteBtn, dlHtmlBtn);
-      pollCard.append(legend, toolbar, gridHost);
-      replyCard.append(replyArea, heatOut);
+      const shareActions = el('div', 'studio-meet-share-actions');
+      const manageLink = el('a', 'studio-meet-manage', '주최자용 응답 보기');
+      manageLink.target = '_blank';
+      manageLink.rel = 'noopener noreferrer';
+      const moreSharing = el('details', 'studio-record-options studio-meet-share-more');
+      moreSharing.append(el('summary', '', '다른 공유 방법'));
+      const extraShareActions = el('div', 'studio-meet-share-extra');
+      extraShareActions.append(localShare ? copyInviteBtn : dlHtmlBtn, copyPngBtn);
+      moreSharing.append(extraShareActions);
+      shareActions.append(localShare ? dlHtmlBtn : copyInviteBtn, manageLink, moreSharing);
+      if (localShare) shareActions.append(el('p', 'quiet studio-meet-share-note', '받은 파일을 참가자에게 보내세요.'));
+      pollCard.append(candidates, legend, gridHost, shareActions, copyField);
+      replyCard.append(wrapL('참가자 응답', replyArea), heatOut, confirmField);
       target.append(pollCard, replyCard);
       renderStudioMeetGrid();
     }
@@ -1325,105 +1800,269 @@ export function mountStudioCurationTabs({
   }
 
   function renderArtworkPanel() {
-    if (!artworkContainer) return;
+    if (!artworkContainer || hasArtworkDraft()) return;
+    const shown = overview;
     artworkContainer.replaceChildren();
     if (!overview) {
       artworkContainer.append(el('p', 'quiet', '불러오는 중입니다.'));
       return;
     }
 
-    if (typeof onOpenScheduleMeta === 'function') {
-      const channelCard = el('section', 'studio-section-card');
-      channelCard.append(
-        el('h3', '', '채널 정보 · 월간 달력 꾸미기'),
-        el('p', 'quiet', '달력 상단에 표시되는 채널 이름, 시청 안내, 이번 달 배너와 색상을 바꿉니다.'),
-      );
-      const row = el('div', 'studio-action-row');
-      row.style.justifyContent = 'flex-start';
-      row.style.borderTop = '0';
-      row.style.paddingTop = '0';
-      const noticeBtn = el('button', 'secondary', '채널 이름 · 시청 안내 수정');
-      noticeBtn.type = 'button';
-      noticeBtn.addEventListener('click', () => onOpenScheduleMeta('notice'));
-      const decoBtn = el('button', 'secondary', '이 달 배너 · 색상 꾸미기');
-      decoBtn.type = 'button';
-      decoBtn.addEventListener('click', () => onOpenScheduleMeta('decoration'));
-      row.append(noticeBtn, decoBtn);
-      channelCard.append(row);
-      artworkContainer.append(channelCard);
-    }
+    const artCard = el('section', 'studio-section-card studio-artwork-section');
+    const heading = el('div', 'studio-artwork-heading');
+    const create = el('button', 'secondary', '이미지 추가');
+    create.type = 'button';
+    const caption = el('h3', '', '게임 대표 이미지');
+    heading.append(caption, create);
+    artCard.append(heading);
 
-    const artCard = el('section', 'studio-section-card');
-    artCard.append(el('h3', '', '게임 · 카테고리 대표 아트워크'), el('p', 'quiet', '같은 게임 이름의 일정과 방송기록에 공통으로 보여줄 대표 이미지를 등록하거나 해제합니다.'));
-    const artForm = el('form', 'studio-inline-form');
+    const artForm = el('form', 'studio-artwork-form');
+    artForm.hidden = true;
     const gameInput = el('input');
     gameInput.required = true;
     gameInput.placeholder = '게임 또는 카테고리 이름';
-    const fileInput = el('input');
+    const fileInput = el('input', 'studio-file-input');
     fileInput.type = 'file';
     fileInput.accept = 'image/png,image/jpeg,image/webp';
     fileInput.required = true;
-    const addArtBtn = el('button', 'primary', '이미지 올리기 · 연결');
+    const fileGuide = `JPG, PNG, WebP · 최대 ${maxArtworkBytes / 1_000_000}MB`;
+    const fileName = el('span', 'studio-file-name', fileGuide);
+    let uploadedImage = null;
+    let editing = null;
+    let trigger = create;
+    let previewUrl = '';
+    hasArtworkDraft = () => !artForm.hidden && (
+      fileInput.files.length > 0 || (!editing && Boolean(gameInput.value.trim()))
+    );
+    const preview = el('img', 'studio-artwork-preview');
+    const figure = el('figure', 'studio-artwork-figure');
+    const previewCaption = el('figcaption', '', '현재 이미지');
+    figure.append(previewCaption, preview);
+    preview.alt = '';
+    figure.hidden = true;
+
+    function clearPreview() {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = '';
+      preview.removeAttribute('src');
+      figure.hidden = true;
+    }
+    function fileError(message = '') {
+      fileInput.setCustomValidity(message);
+      if (message) fileInput.setAttribute('aria-invalid', 'true');
+      else fileInput.removeAttribute('aria-invalid');
+      error.textContent = message;
+    }
+    function showCurrentImage() {
+      if (!editing?.imageId) return;
+      previewCaption.textContent = '현재 이미지';
+      preview.src = imageBase + editing.imageId;
+    }
+    preview.addEventListener('load', () => {
+      if (!preview.complete || !preview.naturalWidth) return;
+      figure.hidden = false;
+      if (previewUrl) addArtBtn.disabled = false;
+    });
+    preview.addEventListener('error', () => {
+      if (!preview.hasAttribute('src')) return;
+      if (previewUrl) fileError('이미지를 읽을 수 없습니다. 다른 파일을 선택해 주세요.');
+      clearPreview();
+    });
+    fileInput.addEventListener('change', () => {
+      clearPreview();
+      fileError();
+      uploadedImage = null;
+      addArtBtn.disabled = true;
+      const file = fileInput.files?.[0];
+      fileName.textContent = file?.name || fileGuide;
+      fileName.title = file?.name || '';
+      if (!file) return showCurrentImage();
+      if (!fileInput.accept.split(',').includes(file.type)) return fileError('JPG, PNG, WebP 파일을 선택해 주세요.');
+      if (file.size > maxArtworkBytes) return fileError(`이미지는 ${maxArtworkBytes / 1_000_000}MB까지 연결할 수 있습니다.`);
+      previewUrl = URL.createObjectURL(file);
+      previewCaption.textContent = '선택한 이미지';
+      preview.src = previewUrl;
+    });
+    const fileLabel = el('label', 'studio-file-field');
+    const filePicker = el('span', 'studio-file-picker');
+    filePicker.append(fileInput, el('span', 'studio-file-button', '이미지 선택'), fileName);
+    fileLabel.append(el('span', '', '이미지 파일'), filePicker);
+    const gameLabel = el('label', '', '게임 이름');
+    gameLabel.append(gameInput);
+    const addArtBtn = el('button', 'primary', '이미지 연결');
     addArtBtn.type = 'submit';
-    const wrapL = (txt, n) => { const l = el('label', '', txt); l.append(n); return l; };
-    artForm.append(wrapL('게임 이름', gameInput), wrapL('이미지 파일 (JPG/PNG/WebP)', fileInput), addArtBtn);
+    const cancel = el('button', 'secondary', '취소');
+    const remove = el('button', 'text-danger', '연결 해제');
+    cancel.type = remove.type = 'button';
+    const formTitle = el('h4');
+    const error = el('p', 'studio-artwork-error');
+    error.setAttribute('role', 'alert');
+    error.id = 'studio-artwork-file-error';
+    fileInput.setAttribute('aria-describedby', error.id);
+    const actions = el('div', 'studio-artwork-actions');
+    actions.append(remove, cancel, addArtBtn);
+    artForm.append(formTitle, gameLabel, fileLabel, figure, error, actions);
+    function closeForm() {
+      clearPreview();
+      artForm.reset();
+      trigger.setAttribute('aria-expanded', 'false');
+      artForm.hidden = true;
+      if (shown !== overview) {
+        renderArtworkPanel();
+        focusArtwork(editing?.name);
+      } else {
+        trigger.focus();
+      }
+    }
+    function focusArtwork(name) {
+      const button = Array.from(artworkContainer.querySelectorAll('[data-edit-artwork]'))
+        .find((item) => item.dataset.editArtwork === name);
+      (button || artworkContainer.querySelector('.studio-artwork-heading button'))?.focus({ preventScroll: true });
+    }
+    function openForm(item, button) {
+      if (artForm.getAttribute('aria-busy') === 'true') return;
+      if (hasArtworkDraft() &&
+          !window.confirm('저장하지 않은 이미지 변경을 버릴까요?')) return;
+      if (!artForm.hidden && trigger === button) {
+        closeForm();
+        return;
+      }
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger = button;
+      editing = item;
+      trigger.setAttribute('aria-expanded', 'true');
+      artForm.reset();
+      clearPreview();
+      uploadedImage = null;
+      gameInput.value = item?.name || '';
+      gameLabel.hidden = Boolean(item);
+      fileName.textContent = fileGuide;
+      fileName.title = '';
+      fileError();
+      addArtBtn.disabled = true;
+      showCurrentImage();
+      formTitle.textContent = item ? item.name + ' 이미지 바꾸기' : '새 대표 이미지';
+      addArtBtn.textContent = item ? '변경 저장' : '이미지 연결';
+      remove.hidden = !item;
+      artForm.hidden = false;
+      (item ? fileInput : gameInput).focus();
+    }
+    create.setAttribute('aria-expanded', 'false');
+    create.addEventListener('click', () => openForm(null, create));
+    cancel.addEventListener('click', closeForm);
+    function setSaving(busy) {
+      artForm.setAttribute('aria-busy', String(busy));
+      for (const field of [gameInput, fileInput, addArtBtn, remove, cancel]) field.disabled = busy;
+      addArtBtn.disabled = busy || !previewUrl || !preview.naturalWidth;
+    }
+    remove.addEventListener('click', async () => {
+      if (!editing || !window.confirm(`‘${editing.name}’ 일정과 방송기록에서 대표 이미지 연결을 해제할까요?`)) return;
+      const name = editing.name;
+      setSaving(true);
+      try {
+        await postAction('studio/artwork', { gameName: name, remove: true });
+      } catch (err) {
+        error.textContent = toKoreanStudioError(err, '해제에 실패했습니다.');
+        return;
+      } finally {
+        setSaving(false);
+      }
+      closeForm();
+      try {
+        await onMutated();
+        await refreshOverview();
+        onStatus(name + ' 대표 이미지 연결을 해제했습니다.');
+        artworkContainer.querySelector('.studio-artwork-heading button')?.focus();
+      } catch {
+        onStatus(name + ' 이미지 연결을 해제했습니다. 목록을 새로고침해 확인해 주세요.', true);
+      }
+    });
     artForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const file = fileInput.files?.[0];
+      const gameName = gameInput.value.trim();
       if (!file) return;
-      addArtBtn.disabled = true;
+      if (!gameName) {
+        gameInput.value = '';
+        gameInput.reportValidity();
+        return;
+      }
+      if (addArtBtn.disabled || artForm.getAttribute('aria-busy') === 'true') return;
+      setSaving(true);
+      error.textContent = '';
+      addArtBtn.textContent = '저장 중…';
       try {
-        onStatus('아트워크 이미지를 등록하는 중입니다.');
-        const up = await uploadImageFn(file, gameInput.value.trim());
-        await postAction('studio/artwork', { gameName: gameInput.value.trim(), imageId: up.imageId });
-        await onMutated();
-        await refreshOverview(false);
-        onStatus(`"${gameInput.value.trim()}" 대표 이미지를 저장했습니다.`);
+        onStatus('이미지를 연결하고 있습니다.');
+        if (uploadedImage?.file !== file) {
+          const { imageId } = await uploadImageFn(file, gameName);
+          uploadedImage = { file, imageId };
+        }
+        await postAction('studio/artwork', { gameName, imageId: uploadedImage.imageId });
       } catch (err) {
-        onStatus(toKoreanStudioError(err, '아트워크 등록에 실패했습니다.'), true);
+        const message = uploadedImage?.file === file
+          ? '이미지는 올렸지만 연결하지 못했습니다. 다시 저장해 주세요.'
+          : toKoreanStudioError(err, '이미지를 올리지 못했습니다.');
+        error.textContent = message;
+        onStatus(message, true);
+        return;
       } finally {
-        addArtBtn.disabled = false;
+        setSaving(false);
+        addArtBtn.textContent = editing ? '변경 저장' : '이미지 연결';
+      }
+      closeForm();
+      try {
+        await onMutated();
+        await refreshOverview();
+        focusArtwork(gameName);
+        onStatus(gameName + ' 대표 이미지를 연결했습니다.');
+      } catch {
+        onStatus(gameName + ' 대표 이미지를 연결했습니다. 목록을 새로고침해 확인해 주세요.', true);
       }
     });
     artCard.append(artForm);
 
-    const artGrid = el('div', 'studio-artwork-grid');
+    const artGrid = el('ul', 'studio-artwork-grid');
     for (const item of overview.gameArtwork || []) {
-      const box = el('div', 'studio-artwork-item');
+      const box = el('li', 'studio-artwork-item');
       const img = el('img');
       img.src = `${imageBase}${item.imageId}`;
-      img.alt = item.name;
+      img.alt = '';
       img.loading = 'lazy';
-      const rm = el('button', 'secondary', '연결 해제');
-      rm.type = 'button';
-      rm.addEventListener('click', async () => {
-        rm.disabled = true;
-        try {
-          await postAction('studio/artwork', { gameName: item.name, remove: true });
-          await onMutated();
-          await refreshOverview(false);
-          onStatus(`"${item.name}" 대표 이미지 연결을 해제했습니다.`);
-        } catch (err) {
-          onStatus(toKoreanStudioError(err, '해제에 실패했습니다.'), true);
-        } finally {
-          rm.disabled = false;
-        }
-      });
-      box.append(img, el('strong', '', item.name), rm);
+      const change = el('button', 'secondary studio-artwork-change');
+      change.type = 'button';
+      change.dataset.editArtwork = item.name;
+      change.setAttribute('aria-label', item.name + ' 대표 이미지 바꾸기');
+      change.setAttribute('aria-expanded', 'false');
+      change.append(img, el('strong', '', item.name), el('span', 'studio-artwork-edit-label', '바꾸기'));
+      change.addEventListener('click', () => openForm(item, change));
+      box.append(change);
       artGrid.append(box);
     }
     if (!(overview.gameArtwork || []).length) {
-      artGrid.append(el('p', 'quiet', '직접 등록된 게임 이미지가 아직 없습니다.'));
+      artGrid.append(el('li', 'quiet', '연결된 이미지가 없습니다.'));
     }
     artCard.append(artGrid);
     artworkContainer.append(artCard);
+    if (typeof onOpenScheduleMeta === 'function') {
+      const pageLook = el('section', 'studio-artwork-tools');
+      const title = el('h3', '', '달력 모양');
+      const channel = el('button', 'secondary', '채널 안내');
+      const banner = el('button', 'secondary', '이 달 배너');
+      channel.type = banner.type = 'button';
+      channel.addEventListener('click', () => onOpenScheduleMeta('notice'));
+      banner.addEventListener('click', () => onOpenScheduleMeta('decoration'));
+      pageLook.append(title, channel, banner);
+      artworkContainer.append(pageLook);
+    }
 
-    if (!collabContainer) renderCollabPanel();
+    if (!collabContainer && mode !== 'local-loopback') renderCollabPanel();
     if (cafeContainer === undefined) renderCafePanel();
   }
 
   return {
     refreshOverview,
+    useOverview,
+    showSurface,
     setFilter(nextFilter) {
       filterMode = nextFilter || 'all';
     },
@@ -1433,11 +2072,13 @@ export function mountStudioCurationTabs({
     selectBroadcast(broadcastKey) {
       if (!broadcastKey) return false;
       selectedBroadcastKey = broadcastKey;
+      openBroadcastKey = broadcastKey;
       subMode = 'broadcasts';
       filterMode = 'all';
       renderCurationPanel();
       return true;
     },
     getOverviewData: () => overview,
+    hasUnsavedDrafts: () => broadcastDrafts.size > 0 || activityDrafts.size > 0 || hasArtworkDraft(),
   };
 }

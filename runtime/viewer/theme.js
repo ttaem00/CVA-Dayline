@@ -2,8 +2,15 @@
 (() => {
   const key = document.documentElement.dataset.themeKey || 'cva-dayline-theme';
   const isWidget = typeof location !== 'undefined' && new URLSearchParams(location.search).get('widget') === '1';
-  let theme = 'dark';
-  try { if (!isWidget && localStorage.getItem(key) === 'light') theme = 'light'; } catch {}
+  const widgetAppearance = isWidget ? matchMedia('(prefers-color-scheme: light)') : null;
+  function preferredTheme() {
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch {}
+    return widgetAppearance?.matches ? 'light' : 'dark';
+  }
+  let theme = preferredTheme();
   if (isWidget) {
     document.documentElement.dataset.widget = '1';
   }
@@ -25,6 +32,16 @@
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#16191f' : '#fcf8f1');
   };
   apply();
+  if (widgetAppearance) {
+    const syncWidgetTheme = () => {
+      theme = preferredTheme();
+      apply();
+    };
+    widgetAppearance.addEventListener('change', syncWidgetTheme);
+    window.addEventListener('storage', event => {
+      if (event.key === key || event.key === null) syncWidgetTheme();
+    });
+  }
   if (document.currentScript?.hasAttribute('data-calendar-shell')) {
     const requestedMonth = new URLSearchParams(location.search).get('month');
     const kstMonth = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 7);

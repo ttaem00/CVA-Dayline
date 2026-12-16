@@ -3,131 +3,236 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>합방 시간 맞추기 · DAYLINE</title>
+  <title>합방 조율기 · DAYLINE</title>
   <meta name="theme-color" content="#0d131d">
-  <link rel="stylesheet" href="../assets/fonts/fonts.css?v=82a56b9a75">
-  <link rel="stylesheet" href="meet.css?v=a11847c48c">
-  <script src="../collab-meet-core.js?v=1c98f2512b" defer></script>
-  <script src="meet.js?v=27f2f19b40" defer></script>
+  <link rel="icon" href="../assets/cva-logo.svg" type="image/svg+xml">
+  <script src="../theme.js?v=f717ca4f84"></script>
+  <link rel="stylesheet" href="../assets/fonts/fonts.css?v=7e406e2de8">
+  <link rel="stylesheet" href="meet.css?v=ee67a80ff0">
+  <link rel="stylesheet" href="comparison.css?v=0053fc8a9a">
+  <script type="module" src="entry.js?v=91e0dffbb8"></script>
 </head>
 <body>
   <div class="meet-shell">
     <header class="meet-header">
       <div class="meet-brand">
-        <a class="meet-home-link" href="../" title="방송 달력으로 돌아가기">← 방송 달력</a>
-        <span class="meet-pill">DAYLINE 합방 조율</span>
+        <a class="meet-home-link" href="../" aria-label="방송 달력으로 돌아가기">← 달력</a>
       </div>
       <div class="meet-actions">
-        <button type="button" class="meet-btn secondary" id="btn-new-poll">새 시간표 만들기</button>
+        <button type="button" class="meet-btn secondary" data-theme-toggle>라이트 모드</button>
+        <button type="button" class="meet-btn secondary" id="btn-new-poll" hidden>새 시간표</button>
       </div>
     </header>
 
     <main id="meet-main">
-      <section class="meet-card" id="poll-hero">
-        <h1 id="meet-title">합방 시간 맞추기</h1>
-        <p class="meet-sub" id="meet-sub">로그인 없이 가능한 시간을 드래그로 고른 뒤 디스코드로 답장할 수 있어요.</p>
+      <section class="meet-card meet-hero-banner" id="poll-hero">
+        <img class="meet-hero-art" id="meet-hero-art" alt="" hidden>
+        <h1 id="meet-title">합방 시간표 만들기</h1>
+        <p class="meet-sub" id="meet-sub">후보 시간을 고른 뒤 모집 안내를 공유하세요.</p>
+        <div class="meet-hero-badges" id="meet-hero-badges"></div>
+        <div class="meet-member-slots" id="meet-member-slots"></div>
       </section>
 
       <section class="meet-card hidden" id="creator-panel">
-        <h2>새 합방 후보 시간 만들기</h2>
-        <p class="meet-sub">후보 날짜와 시간대를 드래그해서 고른 뒤 디스코드 공유 링크나 HTML 파일을 바로 만드세요.</p>
-        <div class="meet-form-row">
-          <label>모임 제목<input id="create-title" maxlength="80" value="합방 시간 맞추기"></label>
-          <label>내 닉네임<input id="create-host" maxlength="40" placeholder="예: Creator"></label>
+        <div class="meet-form-row meet-creator-basics">
+          <label class="meet-field-wide">합방 제목<input id="create-title" maxlength="80" placeholder="예: 4인 마크 야생 합방"></label>
           <label>시작 날짜<input id="create-start-date" type="date"></label>
-          <label>며칠 볼까요
+          <label>후보 기간
             <select id="create-days">
-              <option value="7">7일 (이번 주)</option>
+              <option value="7">7일</option>
               <option value="10" selected>10일</option>
-              <option value="14">14일 (2주)</option>
-            </select>
-          </label>
-          <label>시간 범위
-            <select id="create-hours">
-              <option value="12-23" selected>오후 12시 ~ 밤 11시</option>
-              <option value="17-23">저녁 5시 ~ 밤 11시</option>
-              <option value="0-23">하루 전체 (00~23시)</option>
+              <option value="14">14일</option>
             </select>
           </label>
         </div>
-        <label class="meet-full-label">안내 메모 (선택)
-          <input id="create-memo" maxlength="180" placeholder="예: 2~3시간 정도 진행 예정입니다. 되는 시간 편하게 눌러주세요!">
-        </label>
-        <div class="meet-toolbar">
-          <button type="button" class="meet-btn secondary" id="btn-creator-fill">저녁(19~22시) 한번에 선택</button>
-          <button type="button" class="meet-btn secondary" id="btn-creator-clear">선택 비우기</button>
-          <button type="button" class="meet-btn" id="btn-create-copy-discord">📋 디스코드 공유 링크 + 문구 복사</button>
-          <button type="button" class="meet-btn secondary" id="btn-create-download-html">📄 단일 HTML 파일 내려받기</button>
+        <details class="meet-disclosure meet-creator-settings">
+          <summary>모집 세부 설정</summary>
+          <div class="meet-form-row meet-disclosure-options">
+            <label class="meet-field-wide">게임 또는 콘텐츠
+              <select id="create-game">
+                <option value="minecraft">마인크래프트</option>
+                <option value="lol">리그 오브 레전드</option>
+                <option value="valorant">발로란트</option>
+                <option value="overwatch">오버워치</option>
+                <option value="horror">공포게임</option>
+                <option value="party">파티 및 협동 게임</option>
+                <option value="talk" selected>소통 및 합방</option>
+              </select>
+            </label>
+            <label>내 닉네임<input id="create-host" maxlength="40" placeholder="예: 루나"></label>
+            <label>모집 목표 인원
+              <select id="create-party-size">
+                <option value="2">2명</option>
+                <option value="4" selected>4명</option>
+                <option value="5">5명</option>
+                <option value="6">6명</option>
+                <option value="8">8명</option>
+                <option value="10">10명</option>
+              </select>
+            </label>
+            <label>확정 최소 인원
+              <select id="create-min-participants">
+                <option value="2">주최자 포함 2명</option>
+                <option value="target">모집 목표 인원</option>
+              </select>
+            </label>
+            <label>예상 시간
+              <select id="create-duration">
+                <option value="2">약 2시간</option>
+                <option value="3" selected>약 3시간</option>
+                <option value="4">약 4시간</option>
+                <option value="5">5시간 이상</option>
+              </select>
+            </label>
+            <label class="meet-field-wide">메모 (선택)
+              <input id="create-memo" maxlength="180" placeholder="예: 1부 방송 끝나고 모여요">
+            </label>
+          </div>
+        </details>
+        <div class="meet-work-heading">
+          <h2>후보 시간</h2>
+          <div class="meet-share">
+            <span class="meet-selection-count" id="creator-slot-summary" aria-live="polite">선택한 후보 없음</span>
+            <button type="button" class="meet-btn secondary" id="btn-creator-clear" hidden>선택 지우기</button>
+          </div>
+        </div>
+        <p class="meet-sub meet-grid-tip" id="creator-grid-tip">날짜를 체크하면 하루 전체가 선택됩니다. 일부 시간은 칸을 눌러 고르세요.</p>
+        <div class="meet-grid-wrap is-full-day" role="region" aria-label="합방 후보 시간표" aria-describedby="creator-grid-tip"><table class="meet-grid" id="creator-grid"></table></div>
+        <details id="creator-day-notes" class="meet-disclosure" hidden>
+          <summary>기간 내 내 일정</summary>
+          <dl class="meet-day-notes"></dl>
+        </details>
+        <div class="meet-share">
+          <button type="button" class="meet-btn" id="btn-create-copy-discord">모집 링크 복사</button>
+          <details class="meet-disclosure">
+            <summary>다른 공유 방법</summary>
+            <div class="meet-toolbar meet-disclosure-options">
+              <button type="button" class="meet-btn secondary" id="btn-create-copy-png">모집 이미지 복사</button>
+              <button type="button" class="meet-btn secondary" id="btn-create-download-html">시간표 파일 받기</button>
+            </div>
+          </details>
         </div>
         <div class="meet-status" id="creator-status" aria-live="polite"></div>
-        <div class="meet-grid-wrap"><table class="meet-grid" id="creator-grid"></table></div>
+      </section>
+
+      <section class="meet-card hidden" id="host-panel">
+        <div class="meet-work-heading">
+          <h2>받은 응답 비교</h2>
+          <button type="button" class="meet-btn secondary" id="btn-host-copy-invite">모집 링크 복사</button>
+        </div>
+        <div class="meet-status" id="host-share-status" aria-live="polite"></div>
+
+        <details class="meet-disclosure" id="host-input-details" open>
+          <summary>응답 추가</summary>
+          <form class="meet-host-import" id="host-import-form">
+            <label for="host-reply-input">참여자가 보내 준 응답</label>
+            <textarea id="host-reply-input" placeholder="디스코드에서 받은 응답을 붙여넣으세요." rows="3" maxlength="60000" required></textarea>
+            <div class="meet-share">
+              <button type="submit" class="meet-btn" id="btn-host-import">응답 합치기</button>
+            </div>
+          </form>
+        </details>
+        <div class="meet-status" id="host-reply-status" aria-live="polite"></div>
+        <div class="meet-host-results" id="host-results" aria-label="받은 응답과 추천 시간"></div>
+        <div class="meet-host-confirm" id="host-confirm" hidden>
+          <label for="host-confirm-text">확정 안내</label>
+          <textarea id="host-confirm-text" readonly rows="4"></textarea>
+          <div class="meet-share">
+            <button type="button" class="meet-btn" id="btn-host-copy-confirm">확정 안내 복사</button>
+          </div>
+          <div class="meet-status" id="host-confirm-status" aria-live="polite"></div>
+        </div>
+        <details class="meet-disclosure meet-reply-box" id="host-share-options">
+          <summary>시간표 파일 · 복사할 안내</summary>
+          <p class="meet-sub" id="host-share-hint" hidden></p>
+          <div class="meet-share">
+            <button type="button" class="meet-btn secondary" id="btn-host-download">시간표 파일 받기</button>
+          </div>
+          <textarea readonly id="host-invite-text" aria-label="복사할 모집 안내" rows="3"></textarea>
+        </details>
       </section>
 
       <section class="meet-card hidden" id="responder-panel">
-        <div class="meet-form-row">
-          <label>내 닉네임 <span class="req">*</span><input id="guest-name" maxlength="36" placeholder="디스코드나 방송에서 쓰는 이름"></label>
-          <label>한마디 메모 (선택)<input id="guest-note" maxlength="140" placeholder="예: 금요일은 9시 이후면 가능해요"></label>
+        <div class="meet-work-heading">
+          <h2>가능한 시간</h2>
+          <span class="meet-selection-count" id="guest-slot-summary" aria-live="polite">선택한 시간 없음</span>
         </div>
-
-        <details class="meet-import-box" id="import-box">
-          <summary>내 방송 달력(Dayline / .ics) 불러와서 안 되는 시간 자동 표시하기 (선택)</summary>
-          <div class="meet-import-body">
-            <div class="meet-form-row">
-              <label>상대/내 Dayline 주소 또는 public-schedule.json 주소
-                <input id="import-dayline-url" type="url" placeholder="https://example.github.io/dayline/">
-              </label>
-              <div class="meet-btn-end">
-                <button type="button" class="meet-btn secondary" id="btn-fetch-dayline">일정 불러오기</button>
-              </div>
-            </div>
-            <div class="meet-form-row">
-              <label>또는 .ics 캘린더 파일 열기
-                <input id="import-ics-file" type="file" accept=".ics,text/calendar">
-              </label>
-              <div class="meet-btn-end">
-                <button type="button" class="meet-btn secondary" id="btn-clear-busy">불러온 일정 지우기</button>
-              </div>
-            </div>
-            <div class="meet-status" id="import-status" aria-live="polite"></div>
+        <div class="meet-utility meet-grid-controls">
+          <div class="meet-toolbar meet-states" role="group" aria-label="시간 상태 선택">
+            <button type="button" class="meet-btn is-brush-active" id="btn-brush-ok" aria-pressed="true">가능</button>
+            <button type="button" class="meet-btn secondary" id="btn-brush-flex" aria-pressed="false">조율 가능</button>
+            <button type="button" class="meet-btn secondary" id="btn-brush-clear" aria-pressed="false">지우기</button>
           </div>
-        </details>
-
-        <div class="meet-toolbar">
-          <button type="button" class="meet-btn secondary" id="btn-pick-all-cand">후보 시간 모두 선택</button>
-          <button type="button" class="meet-btn secondary" id="btn-pick-free-cand">내 일정 없는 시간만 선택</button>
-          <button type="button" class="meet-btn secondary" id="btn-pick-clear">선택 비우기</button>
-          <button type="button" class="meet-btn secondary" id="btn-toggle-heatmap">👥 모인 인원 겹쳐보기</button>
+          <button type="button" class="meet-btn secondary" id="btn-toggle-all-hours" aria-pressed="false" aria-controls="responder-grid">전체 시간</button>
         </div>
-
-        <div class="meet-legend">
-          <span><i class="dot cand"></i>제안자가 고른 후보 시간</span>
-          <span><i class="dot pick"></i>내가 가능한 시간 (클릭·드래그)</span>
-          <span><i class="dot busy"></i>내 기존 방송·휴방과 겹침</span>
-          <span><i class="dot heat"></i>여럿이 겹치는 시간 (진할수록 많음)</span>
-        </div>
-
+        <p class="meet-sub meet-grid-tip" id="responder-grid-tip">후보 칸을 눌러 고르세요.</p>
         <div class="meet-split">
-          <div class="meet-grid-wrap"><table class="meet-grid" id="responder-grid"></table></div>
-          <aside class="meet-side" id="heatmap-side">
-            <h3>시간대별 가능 인원</h3>
-            <p class="meet-sub" id="slot-hover-detail">시간 칸에 마우스를 올리거나 누르면 가능한 사람 이름을 볼 수 있어요.</p>
+          <div class="meet-grid-wrap" role="region" aria-label="합방 응답 시간표" aria-describedby="responder-grid-tip"><table class="meet-grid" id="responder-grid"></table></div>
+          <aside class="meet-side" id="heatmap-side" hidden>
+            <h3>추천 시간</h3>
             <div class="meet-rec-list" id="meet-rec-list"></div>
+            <p class="meet-sub" id="slot-hover-detail">시간 칸을 누르면 응답을 볼 수 있어요.</p>
+            <button type="button" class="meet-btn secondary" id="btn-copy-summary-png">결과 이미지 복사</button>
           </aside>
         </div>
 
-        <div class="meet-reply-box">
-          <div class="meet-reply-head">
-            <div>
-              <strong>다 골랐다면 아래 버튼으로 디스코드에 바로 붙여넣으세요</strong>
-              <p class="meet-sub">메시지 끝에 응답 코드가 함께 복사되어 호스트가 한 번에 합칠 수 있어요.</p>
-            </div>
-            <button type="button" class="meet-btn" id="btn-copy-reply">💬 내 가능 시간 복사 (디코 전송)</button>
+        <div class="meet-form-row meet-guest-fields">
+          <div class="meet-field">
+            <label for="guest-name">내 닉네임 <span class="req" aria-hidden="true">*</span></label>
+            <input id="guest-name" maxlength="36" placeholder="디스코드·방송 활동 이름" required>
           </div>
-          <div class="meet-status" id="reply-status" aria-live="polite"></div>
-          <textarea id="reply-preview" readonly rows="4" aria-label="복사될 디스코드 응답 미리보기"></textarea>
+          <div class="meet-field">
+            <label for="guest-note">조율 메모 (선택)</label>
+            <input id="guest-note" maxlength="140" placeholder="예: 1부를 일찍 끝내면 9시 가능">
+          </div>
         </div>
+        <div class="meet-share">
+          <button type="button" class="meet-btn" id="btn-copy-reply">응답 복사</button>
+          <button type="button" class="meet-btn secondary" id="btn-copy-unavailable">가능한 시간 없음</button>
+        </div>
+        <div class="meet-status" id="reply-status" aria-live="polite"></div>
+
+        <div class="meet-utility">
+          <button type="button" class="meet-btn secondary" id="btn-toggle-heatmap" aria-pressed="false" aria-controls="heatmap-side">응답 비교 보기</button>
+          <details class="meet-disclosure">
+            <summary>한꺼번에 선택</summary>
+            <div class="meet-toolbar meet-disclosure-options">
+              <button type="button" class="meet-btn secondary" id="btn-pick-all-cand">전체 후보 가능</button>
+              <button type="button" class="meet-btn secondary" id="btn-pick-free-cand" hidden>불러온 일정과 겹치지 않는 후보 선택</button>
+              <button type="button" class="meet-btn secondary" id="btn-pick-clear">선택 모두 비우기</button>
+            </div>
+          </details>
+          <details class="meet-import-box meet-disclosure" id="import-box">
+            <summary>내 일정 불러오기</summary>
+            <div class="meet-import-body">
+              <div class="meet-form-row">
+                <label>내 Dayline 주소
+                  <input id="import-dayline-url" type="url" placeholder="https://example.github.io/dayline/">
+                </label>
+                <div class="meet-btn-end">
+                  <button type="button" class="meet-btn secondary" id="btn-fetch-dayline">일정 표시</button>
+                </div>
+              </div>
+              <div class="meet-form-row">
+                <label>또는 .ics 캘린더 파일 열기
+                  <input id="import-ics-file" type="file" accept=".ics,text/calendar">
+                </label>
+                <div class="meet-btn-end">
+                  <button type="button" class="meet-btn secondary" id="btn-clear-busy">표시 지우기</button>
+                </div>
+              </div>
+              <div class="meet-status" id="import-status" aria-live="polite"></div>
+            </div>
+          </details>
+        </div>
+
+        <details class="meet-disclosure meet-reply-box" id="reply-details">
+          <summary>응답 미리보기</summary>
+          <textarea id="reply-preview" readonly rows="4" aria-label="응답 미리보기"></textarea>
+        </details>
       </section>
     </main>
   </div>
+  <canvas id="collab-summary-canvas" class="hidden" width="960" height="540" aria-hidden="true"></canvas>
 </body>
 </html>

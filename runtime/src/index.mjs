@@ -43,7 +43,7 @@ export { buildScheduledGithubPagesWorkflow, ensurePublishGitignore, GITHUB_PAGES
 export { exportDaylineContentCards, extractAndSaveActivities, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
 export { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
 export { AUTO_CURATE_PROVIDERS, buildAutoCurationPrompt, extractJsonFromLlmText, runAutoCurate } from './auto-curate.mjs';
-export { AUTOMATION_LLMS, generateAutomationConfigs, parseDailyTime } from './automation-templates.mjs';
+export { AUTOMATION_LLMS, generateAutomationConfigs, getAutomationOverview, maskUserHomePath, parseDailyTime } from './automation-templates.mjs';
 export { applyScoringProfile, exportScoringDiagnostics } from './score-profile.mjs';
 export {
   alignSubtitleCues,
@@ -77,9 +77,19 @@ export {
   verifyYoutubeApiKey,
   writeWorkspaceEnvLocal,
 } from './youtube-key-setup.mjs';
-export { applyApprovedCafeCandidates, extractCafeScheduleCandidatesFromPost, getLocalCafeBrowserStatus, openLocalCafeLoginBrowser, scanCafeNotices } from './cafe-notice-reader.mjs';
+export {
+  applyApprovedCafeCandidates,
+  dismissCafePendingCandidates,
+  discoverCafeBoardArticles,
+  extractCafeScheduleCandidatesFromPost,
+  getCafeWatchState,
+  getLocalCafeBrowserStatus,
+  openLocalCafeLoginBrowser,
+  pollCafeNoticeBoard,
+  scanCafeNotices,
+} from './cafe-notice-reader.mjs';
 export { generateCloudPollerScaffold, scaffoldCloudflareLivePoller } from './cloud-poller-template.mjs';
 export { detectImageFormat, importWorkspaceImage } from './image-store.mjs';
 export { findCollabFreeSlots, runCollabFindCli } from './free-slot-finder.mjs';
-export { buildDesktopWidget, configureWindowsStartup, installDesktopWidgetShortcuts, runDesktopWidgetCli } from './desktop-widget.mjs';
+export { buildDesktopWidget, configureWindowsStartup, getDefaultWidgetAppDir, installDesktopWidgetShortcuts, probeWidgetDesktop, runDesktopWidgetCli } from './desktop-widget.mjs';
 export { STUDIO_CLI_COMMANDS, runStudioCliCommand } from './studio-cli.mjs';

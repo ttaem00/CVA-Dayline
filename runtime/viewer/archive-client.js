@@ -62,12 +62,33 @@ export function searchPeriod(mode,value,now=new Date()){
   return {from:value+'-01',to:value+'-'+last};
 }
 
+export function parseYoutubeVideoId(rawUrl){
+  const text=String(rawUrl||'').trim();
+  if(!text)return '';
+  if(/^[A-Za-z0-9_-]{11}$/.test(text))return text;
+  let url;
+  try{url=new URL(text,'https://www.youtube.com');}catch{return '';}
+  const host=url.hostname.toLowerCase();
+  const segs=url.pathname.split('/').filter(Boolean);
+  let id='';
+  if(host==='youtu.be'||host.endsWith('.youtu.be')){
+    id=segs[0]||'';
+  }else if(host==='youtube.com'||host.endsWith('.youtube.com')||host==='youtube-nocookie.com'||host.endsWith('.youtube-nocookie.com')){
+    if(segs[0]==='watch'||url.searchParams.has('v'))id=url.searchParams.get('v')||'';
+    if(!id&&segs.length>=2&&['shorts','live','embed','v'].includes(segs[0]))id=segs[1]||'';
+  }else if(host==='ytimg.com'||host.endsWith('.ytimg.com')){
+    const m=url.pathname.match(/\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})\//);
+    if(m)id=m[1];
+  }
+  return /^[A-Za-z0-9_-]{11}$/.test(id)?id:'';
+}
+
 export function videoKey(link){
-  if(link.kind==='chzzk')return /^https:\/\/chzzk\.naver\.com\/video\/([1-9]\d*)$/.exec(link.url)?.[1] ? 'chzzk:'+link.url.split('/').at(-1) : null;
+  if(!link)return null;
+  if(link.kind==='chzzk')return /^https:\/\/chzzk\.naver\.com\/video\/([1-9]\d*)$/.exec(String(link.url||''))?.[1]?'chzzk:'+String(link.url).split('/').at(-1):null;
   if(link.kind!=='youtube')return null;
-  const url=new URL(link.url);
-  const id=url.hostname==='youtu.be'?url.pathname.slice(1):url.searchParams.get('v');
-  return /^[A-Za-z0-9_-]{11}$/.test(id||'')?'youtube:'+id:null;
+  const id=parseYoutubeVideoId(link.url);
+  return id?'youtube:'+id:null;
 }
 
 export function createArchiveClient(options = {}){
@@ -154,7 +175,12 @@ export function calendarVideoRelations(video) {
 }
 
 export function archiveVideoLink(video,relation){
-  return {kind:video.platform,url:video.url,label:video.title,...(video.platform==='youtube'?{relation:relation.relation}:{}),...(relation.relation==='upload'&&video.publishedOn?{publishedOn:video.publishedOn}:{})};
+  return {kind:video.platform,url:video.url,label:video.title,...(video.platform==='youtube'?{
+    relation:relation.relation,
+    ...(relation.relation==='broadcast_edit' && video.matchStatus==='inferred' && {matchStatus:'inferred'}),
+    ...(video.channelId && {channelId:video.channelId}),
+    ...(video.videoKind && {videoKind:video.videoKind})
+  }:{}),...(relation.relation==='upload'&&video.publishedOn?{publishedOn:video.publishedOn}:{})};
 }
 
 export function durationLabel(seconds){

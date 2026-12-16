@@ -64,7 +64,7 @@ export default {
     const res = await fetch(\`\${CHZZK_API_BASE}/service/v3/channels/\${channelId}/live-detail\`, {
       headers: {
         'Accept': 'application/json',
-        'User-Agent': 'CVA-Dayline-Poller/1.2.1',
+        'User-Agent': 'CVA-Dayline-Poller/1.0.0',
       },
     });
     if (!res.ok) return;

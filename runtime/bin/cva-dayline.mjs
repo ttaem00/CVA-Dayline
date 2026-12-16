@@ -1,23 +1,28 @@
 #!/usr/bin/env node
+import { toKstDate } from '../src/chzzk-sync.mjs';
+import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { applyCuratedActivities, exportCurationCorpus } from '../src/curate.mjs';
 import { runAutoCurate } from '../src/auto-curate.mjs';
 import { generateAutomationConfigs } from '../src/automation-templates.mjs';
 import { createSyncDaemon } from '../src/daemon.mjs';
 import { exportStaticSite } from '../src/export-static.mjs';
-import { discoverStreamerChannels, initWorkspace } from '../src/init.mjs';
+import { discoverStreamerChannels, initWorkspace, parseYoutubeChannelId } from '../src/init.mjs';
 import { importLiveStats } from '../src/live-stats-import.mjs';
 import { syncExternalLiveStats } from '../src/live-stats-sync.mjs';
 import { publishPages, seedHydrateWorkspace } from '../src/publish-pages.mjs';
 import { applyScoringProfile, exportScoringDiagnostics } from '../src/score-profile.mjs';
 import { startDaylineServer } from '../src/server.mjs';
 import { generateServiceConfig } from '../src/service-templates.mjs';
+import { recapRange, runAnnualRecap, validateRecapRequest } from '../src/recap.mjs';
+import { markYoutubeRestart, readProgress, resumeFlags, resumeYoutube, startYoutube, withSlot, youtubeChannelKey, youtubeSweep, youtubeUserCache } from '../src/youtube-retry.mjs';
 import { runSetup } from '../src/setup.mjs';
 import { runStudioCliCommand, STUDIO_CLI_COMMANDS } from '../src/studio-cli.mjs';
 import { runSyncOnce } from '../src/sync.mjs';
 import { applyVodMatchLinks, exportVodMatchCandidates, planLocalSttVodMatch, runLocalSttVodMatch } from '../src/vodmatch-assist.mjs';
-import { runVodMatchVtt } from '../src/vodmatch-vtt.mjs';
+import { reserveYoutubeBatch, runVodMatchVtt, youtubePauseUntil } from '../src/vodmatch-vtt.mjs';
 import { scaffoldCloudflareLivePoller } from '../src/cloud-poller-template.mjs';
-import { redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
+import { inspectGoogleCloudSetup, redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
 
 const REPEATABLE_FLAGS = new Set(['peer']);
 
@@ -34,6 +39,10 @@ function parseCliArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
+    if (token === '-h') {
+      assignFlag('help', true);
+      continue;
+    }
     if (!token.startsWith('--')) {
       positionals.push(token);
       continue;
@@ -55,24 +64,36 @@ function parseCliArgs(argv) {
   return { command: positionals[0] || '', positionals: positionals.slice(1), flags };
 }
 
+function actionFlag(flags, key) {
+  const value = flags[key];
+  if (value === undefined || value === 'false') return false;
+  if (value === true || value === 'true') return true;
+  throw new Error('INVALID_BOOLEAN_OPTION: --' + key);
+}
+
 function usage() {
   console.log(`Usage:
   cva-dayline discover-channels --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>]
-  cva-dayline setup-youtube-key --workspace <dir> [--project <gcp-project>] [--display-name <label>] [--skip-verify]
+  cva-dayline setup-youtube-key --workspace <dir> [--inspect] [--project <gcp-project>] [--create-project] [--account-fingerprint <hash>] [--consent-actions <google_login,select_existing_project,create_new_project,enable_youtube_api,reuse_existing_key,create_restricted_key,force_create_restricted_key>] [--display-name <label>] [--skip-verify]
   cva-dayline set-api-key --workspace <dir> [--open-browser] [--skip-verify]
+  cva-dayline recap --workspace <dir> [--serve] [--auto-resume | --no-auto-resume] [--youtube-mode auto|login|api|public|fast|instant|trickle] [--include-shorts] [--gcp-project <id>] [--create-gcp-project] [--consent-gcp-actions <csv>] (--chzzk <id|url> [--youtube <handle|url>] [--youtube-vod <handle|url>] [--history <chhez|off|csv-path|json-path>] [--name <streamer>] | --records <json> --name <streamer> | --existing [--history <chhez|csv-path|json-path>] [--match-captions | --fetch-captions] [--fetch-artwork]) [--year YYYY] [--no-tool-downloads] [--review]
+  cva-dayline recap --workspace <dir> --existing --fetch-youtube [--year YYYY] [--no-tool-downloads] [--review] [--serve]
+  cva-dayline recap --workspace <dir> --existing --apply-review <json> [--year YYYY] [--serve]
   cva-dayline setup --workspace <dir> --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--youtube-api-key-file <path>] [--no-serve] [--out <dist-dir>] [--base-path /repo]
   cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--youtube-api-key-file <path>] [--ytdlp-slow-enrich]
   cva-dayline sync --workspace <dir> [--loki-dir <dir>] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--youtube-api-key-file <path>] [--full-backfill] [--skip-live-stats]
   cva-dayline sync-live-stats --workspace <dir>
   cva-dayline seed-hydrate --workspace <dir> [--seed <public-seed.json.gz>] [--if-empty]
-  cva-dayline serve --workspace <dir> [--port 18791]
+  cva-dayline serve --workspace <dir> [--port 18791] [--public]
   cva-dayline daemon --workspace <dir> [--interval-ms 3600000] [--live-poll-ms 240000] [--port 18791] [--youtube-api-key-file <path>]
   cva-dayline service-config --workspace <dir> [--platform windows|macos|linux] [--interval-ms 3600000] [--port 18791] [--write] [--out <dir>]
-  cva-dayline automation-config --workspace <dir> [--llm all|codex|claude|antigravity|gemini] [--time 12:00] [--timezone Asia/Seoul] [--platform windows|macos|linux] [--export-out <dir>] [--write] [--out <dir>]
+  cva-dayline automation-config --workspace <dir> [--llm all|codex|claude|antigravity|gemini] [--time 12:00] [--timezone Asia/Seoul] [--platform windows|macos|linux] [--export-out <dir>] [--write] [--install|--uninstall] [--out <dir>]
+    --install/--uninstall: --llm codex|claude|gemini 중 한 가지 필수. ZIP 이동 후 같은 도구로 --install을 다시 실행하세요.
+  cva-dayline automation-status --workspace <dir>
   cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--skip-vodmatch] [--full] [--max-broadcasts 25] [--max-edits 30] [--youtube-api-key-file <path>] [--export-out <dir>] [--base-path /repo]
   cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink]
   cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
-  cva-dayline curate-export --workspace <dir> [--incremental | --pack-overview-only] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
+  cva-dayline curate-export --workspace <dir> [--incremental | --pack-overview-only] [--after <previous-corpus.json>] [--from YYYY-MM-DD --to YYYY-MM-DD] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
   cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
   cva-dayline score-export --workspace <dir> [--months 12] [--out <diagnostics.json>]
   cva-dayline score-apply --workspace <dir> --input <scoring-profile.json> [--no-recompute]
@@ -83,6 +104,7 @@ function usage() {
   cva-dayline vodmatch-stt --workspace <dir> --confirm-heavy-stt [--months 3] [--max-broadcasts 10]
   cva-dayline publish-pages --workspace <dir> --target github|cloudflare [--out <dir>] [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink] [--schedule] [--cron "0 */6 * * *"] [--workflow-out <path>] [--workspace-rel <dir>] [--project-name <cf-name>] [--deploy]
   cva-dayline plan-list --workspace <dir> [--month YYYY-MM]
+  cva-dayline plan-smart-add --workspace <dir> --text "수 7시 저챗, 목 휴방" [--base-date YYYY-MM-DD] [--dry-run] [--draft]
   cva-dayline plan-upsert --workspace <dir> --date YYYY-MM-DD --title <text> [--kind broadcast|off] [--status confirmed|tentative] [--time HH:MM] [--condition <text>] [--details <text>] [--game <name>] [--image-file <imgPath>] [--draft]
   cva-dayline plan-remove --workspace <dir> --id <eventId> [--draft]
   cva-dayline schedule-meta --workspace <dir> [--notice <text>] [--streamer <name>] [--deco-month YYYY-MM] [--deco-title <text>] [--deco-theme orange|...] [--deco-file <imgPath>] [--remove] [--draft]
@@ -97,16 +119,196 @@ function usage() {
   cva-dayline withdraw --workspace <dir> --type broadcast|video|activity --key <id> [--restore]
   cva-dayline artwork-set --workspace <dir> --game <name> (--file <imgPath> | --image-id <id> | --remove)
   cva-dayline cafe-scan --workspace <dir> --url <cafeUrl> [--cdp-port 9222] [--author <nick>] [--out <candidates.json>]
+  cva-dayline cafe-watch --workspace <dir> [--url <boardUrl>] [--author <nick>] [--apply-mode banner_confirm|auto_apply]
   cva-dayline cafe-apply --workspace <dir> [--input <candidates.json>] [--ids <id1,id2>] --confirm [--draft]
   cva-dayline collab-find [--workspace <dir>] [--peer <url-or-file> ...] [--from YYYY-MM-DD] [--days 14] [--min-minutes 120] [--window 18:00-24:00] [--no-tentative] [--out <slots.json>]
   cva-dayline widget --workspace <dir> [--port 18791] [--opacity 0.85] [--build] [--self-test] [--package-zip <zipPath>] [--startup enable|disable] [--no-launch]`);
+}
+
+function canResume(state) {
+  const {status,year,startedAt,channel} = state;
+  if (!['waiting','collecting','failed'].includes(status) || !Number.isSafeInteger(startedAt) ||
+      startedAt <= 0 || startedAt > Date.now() || typeof channel !== 'string' ||
+      !channel.split('/').slice(1).some(Boolean)) return false;
+  if (year !== undefined && (typeof year !== 'string' || !/^20\d\d$/.test(year) || year > toKstDate(startedAt).slice(0,4))) return false;
+  const range = recapRange(year, startedAt);
+  return state.from === range.from && state.end === range.end;
+}
+
+async function savedCollection(workspace) {
+  const saved = await readProgress(join(workspace,'state','youtube-resume.json'));
+  if (!saved || !canResume(saved)) return;
+  const sweep = await youtubeSweep({workspace,existing:true,year:saved.year},Date.now());
+  if (sweep.startedAt === saved.startedAt && sweep.channel === saved.channel) return saved;
+}
+
+async function localCalendar(workspace, port, sweepStartedAt, { publicViewerOnly = false } = {}) {
+  // Reading the calendar never starts collection. A POST can only continue this workspace.
+  sweepStartedAt ??= (await savedCollection(workspace))?.startedAt;
+  async function resumeSweep(saved) {
+    if (!canResume(saved)) throw new Error('RECAP_RANGE_MISMATCH');
+    return runRecap({
+      workspace,
+      existing: true,
+      'fetch-youtube': true,
+      review: true,
+      'auto-resume': true,
+      ...(saved.year ? { year: saved.year } : {}),
+      ...(saved.youtubeMode ? { 'youtube-mode': saved.youtubeMode } : {}),
+      ...(saved.includeShorts ? { 'include-shorts': true } : {}),
+    }, saved);
+  }
+  return startDaylineServer({workspace,port,liveFetch:fetch,sweepStartedAt,resumeSweep,enableYoutubeConnect:!publicViewerOnly,publicViewerOnly});
+}
+
+async function serveWorkspace(workspace, port, sweepStartedAt, { publicViewerOnly = false } = {}) {
+  const srv = await localCalendar(workspace, port, sweepStartedAt, { publicViewerOnly });
+  const shutdown = () => { void srv.close().finally(() => process.exit(0)); };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+  return srv;
+}
+
+async function runRecap(flags, saved) {
+  const { serve = false, 'auto-resume': explicitAutoResume, 'no-auto-resume': noAutoResume = false, ...source } = flags;
+  const online = Boolean(source.chzzk || source['fetch-youtube'] || source['fetch-captions']);
+  if (noAutoResume !== false && noAutoResume !== true) throw new Error('RECAP_INVALID_OPTION: --no-auto-resume');
+  if (explicitAutoResume !== undefined && explicitAutoResume !== true) throw new Error('RECAP_AUTO_RESUME_REQUIRES_COLLECTION');
+  if (explicitAutoResume === true && !online) throw new Error('RECAP_AUTO_RESUME_REQUIRES_COLLECTION');
+  if (explicitAutoResume === true && noAutoResume === true) throw new Error('RECAP_INVALID_OPTION: --auto-resume and --no-auto-resume conflict');
+  if (serve !== false && serve !== true) throw new Error('RECAP_INVALID_OPTION: --serve');
+  const autoResume = explicitAutoResume === true
+    ? true
+    : (noAutoResume === true ? false : Boolean(serve && online));
+  const review = source.review;
+  const input = source['apply-review'];
+  delete source.review;
+  delete source['apply-review'];
+  const existingOnly = source.existing === true && Object.keys(source).every(k => ['existing','workspace','year'].includes(k));
+  if ((review !== undefined && review !== true) || (input !== undefined &&
+      (!existingOnly || typeof input !== 'string' || !input.trim() || review))) {
+    throw new Error('RECAP_INVALID_REVIEW_OPTIONS');
+  }
+  if (autoResume) {
+    validateRecapRequest(source);
+    recapRange(source.year, Date.now());
+  }
+  const youtubeCacheDir = youtubeUserCache();
+  const execute = async () => {
+    let origin, pending;
+    let ready = false;
+    async function publishResult(result, stage = result.youtubeResume?.stage) {
+      if (saved) return;
+      if (serve && result.status === 'ready' && ready) return;
+      const empty = serve && result.status === 'no_records';
+      const previous = empty && existingOnly && !input && !review ? await savedCollection(result.workspace) : undefined;
+      const waiting = empty && (autoResume ? stage === 'catalog' : previous?.stage === 'catalog' && previous.year === source.year);
+      if (serve && (result.status === 'ready' || waiting)) {
+        origin ??= (await serveWorkspace(result.workspace, 0, sweepStartedAt ?? previous?.startedAt)).origin;
+        result.origin = origin;
+        if (waiting) {
+          result.statusUrl = new URL('/api/studio/youtube-progress', origin).href;
+          result.links.progress = new URL('/studio/', origin).href;
+          // New jobs do not have a readable progress file until the first report.
+          if (autoResume && !restart.workspace) {
+            pending = result;
+            return;
+          }
+        } else {
+          ready = true;
+          for (const [key, path] of Object.entries(result.links)) result.links[key] = new URL(path, origin).href;
+        }
+      }
+      console.log(JSON.stringify(result));
+    }
+    const paused = () => youtubePauseUntil(join(source.workspace, 'state'), Date.now(), false, youtubeCacheDir);
+    const report = saved ? undefined : info => {
+      if (pending) {
+        console.log(JSON.stringify(pending));
+        pending = undefined;
+      }
+      console.error(JSON.stringify({youtubeResume:info,origin}));
+    };
+    const tabCache = autoResume ? new Map() : undefined;
+    const restart = autoResume ? await youtubeSweep(source,Date.now()) : undefined;
+    if (saved && (!restart?.workspace || restart.startedAt !== saved.startedAt || restart.channel !== saved.channel)) {
+      throw new Error('RECAP_CHANNEL_MISMATCH');
+    }
+    const sweepStartedAt = restart?.startedAt;
+    const firstStep = resumeFlags(source, restart);
+    // A refresh may omit both URLs and still collect from the saved channel.
+    // Check inside the workspace lock before spending a shared YouTube slot.
+    const hasYoutube = streamer => Boolean(streamer?.youtubeChannelId || streamer?.youtubeVodChannelId);
+    const chzzkOnly = firstStep.chzzk && !firstStep.youtube && !firstStep['youtube-vod'] &&
+      typeof firstStep.workspace === 'string' &&
+      !hasYoutube((await readProgress(join(firstStep.workspace,'cva-dayline.workspace.json')))?.streamer);
+    const run = (args = source, prepareReview = review, previewPauseUntil) => runAnnualRecap(args, {
+      review:prepareReview, contextFirst:prepareReview, reviewInput:input, youtubeCacheDir:chzzkOnly ? undefined : youtubeCacheDir,
+      automatic:autoResume, tabCache, sweepStartedAt, previewPauseUntil,
+      reviewCitations:Boolean(autoResume && (source.chzzk || restart?.sourceKey)),
+      onChannelReady: streamer => {
+        if (chzzkOnly && hasYoutube(streamer)) throw new Error('RECAP_CHANNEL_MISMATCH');
+        if (!restart) return;
+        const current = youtubeChannelKey(streamer);
+        if (restart.channel && current !== restart.channel) throw new Error('RECAP_CHANNEL_MISMATCH');
+        restart.channel = current;
+      },
+    });
+    const busy = () => { throw new Error('YOUTUBE_BUSY: 다른 달력이 수집 중입니다. 그 작업이 끝난 뒤 다시 시도하세요.'); };
+    const collect = args => withSlot(youtubeCacheDir, async () => {
+      if (autoResume && !await reserveYoutubeBatch(youtubeCacheDir, Date.now())) return null;
+      if (args === firstStep) await markYoutubeRestart(restart,Date.now());
+      return run(args);
+    }, autoResume ? () => null : busy);
+    if (serve && firstStep.existing && restart?.workspace) {
+      // Show the saved calendar immediately, without spending a network slot.
+      // A restart preview must not replace the packet a host is still reviewing.
+      const preview = await run({workspace:source.workspace,existing:true,
+        ...(source.year ? {year:source.year} : {})}, false);
+      await markYoutubeRestart(restart,Date.now(),preview.sources);
+      await publishResult(preview, restart.stage);
+    }
+    async function collectFirst() {
+      // A new calendar with direct IDs can show CHZZK during a provider pause.
+      // Handle resolution and every subsequent batch still require a shared slot.
+      if (serve && firstStep.chzzk && !restart.workspace &&
+          [firstStep.youtube, firstStep['youtube-vod']].filter(Boolean).every(parseYoutubeChannelId) &&
+          !existsSync(join(firstStep.workspace, 'cva-dayline.workspace.json'))) {
+        const until = await paused();
+        if (until > Date.now()) return run(firstStep, review, until);
+      }
+      return collect(firstStep);
+    }
+    const result = !online || chzzkOnly ? await run()
+      : autoResume ? await startYoutube({ collect:collectFirst, paused, report, restart })
+      : await collect(source);
+    const resume = autoResume && (result.youtubeResume || result.sources.youtube || result.sources.captions);
+    if (resume) result.resumeFile = join(result.workspace, 'state', 'youtube-resume.json');
+    await publishResult(result);
+    if (resume) {
+      await resumeYoutube(result, source, {
+        paused, report, startedAt:sweepStartedAt, expectedChannel:restart.channel,
+        collect, onUpdate:async update => {
+          // A later replay can be the first evidence of a broadcast.
+          if (serve && update.status === 'ready') await publishResult(update);
+        },
+      }).catch(error => {
+        if (!ready) throw error;
+        console.error('유튜브 자동 재개를 중지했습니다. 달력은 계속 열려 있습니다.', redactSecrets(error?.message || String(error)));
+      });
+    }
+  };
+  if (online && typeof source.workspace === 'string') {
+    const key = join(source.workspace, 'state', 'youtube-resume.json');
+    await withSlot(key,execute,()=>{throw new Error('YOUTUBE_WAITING: 이 달력의 수집이 이미 실행 중입니다.');});
+  } else await execute();
 }
 
 async function main() {
   const { command, flags } = parseCliArgs(process.argv.slice(2));
   const workspace = String(flags.workspace || process.cwd());
 
-  if (!command || command === 'help' || flags.help) {
+  if (!command || command === 'help' || command === '-h' || flags.help) {
     usage();
     return;
   }
@@ -123,8 +325,31 @@ async function main() {
   }
 
   if (command === 'setup-youtube-key') {
+    if (flags.inspect) {
+      const inspected = await inspectGoogleCloudSetup({ workspaceDir: workspace });
+      console.log(redactSecrets(JSON.stringify(inspected, null, 2)));
+      return;
+    }
+    const hasConsentActionsFlag = Object.hasOwn(flags, 'consent-actions');
+    const rawActions = typeof flags['consent-actions'] === 'string'
+      ? flags['consent-actions'].split(',').map((s) => s.trim()).filter(Boolean)
+      : (hasConsentActionsFlag ? [] : undefined);
+    const projectId = String(flags.project || flags['project-id'] || '').trim();
+    const createNewProject = Boolean(flags['create-project']);
+    const expectedAccountFingerprint = String(flags['account-fingerprint'] || '').trim();
+    const consent = hasConsentActionsFlag
+      ? {
+          projectId,
+          createNewProject,
+          approvedActions: rawActions || [],
+          ...(expectedAccountFingerprint ? { accountFingerprint: expectedAccountFingerprint, expectedAccountFingerprint } : {}),
+        }
+      : null;
     const res = await runSetupYoutubeKey(workspace, {
-      projectId: flags.project || flags['project-id'] || '',
+      projectId,
+      createNewProject,
+      consent,
+      expectedAccountFingerprint,
       displayName: flags['display-name'] || 'CVA-Dayline YouTube Data API',
       skipVerify: Boolean(flags['skip-verify']),
     });
@@ -144,6 +369,8 @@ async function main() {
     console.log(redactSecrets(JSON.stringify(res, null, 2)));
     return;
   }
+
+  if (command === 'recap') return runRecap(flags);
 
   if (command === 'setup') {
     const res = await runSetup(workspace, {
@@ -230,22 +457,18 @@ async function main() {
 
   if (command === 'serve') {
     const port = Number(flags.port || 18791);
-    const srv = await startDaylineServer({ workspace, port });
-    console.log(JSON.stringify({ ok: true, origin: srv.origin }));
-    const shutdown = () => {
-      void srv.close().finally(() => process.exit(0));
-    };
-    process.on('SIGINT', shutdown);
-    process.on('SIGTERM', shutdown);
+    const publicViewerOnly = Boolean(flags.public || flags['viewer-only']);
+    const srv = await serveWorkspace(workspace, port, undefined, { publicViewerOnly });
+    console.log(JSON.stringify({ ok: true, origin: srv.origin, ...(publicViewerOnly ? { viewerOnly: true } : {}) }));
     return;
   }
 
   if (command === 'daemon') {
     const intervalMs = Number(flags['interval-ms'] || 3_600_000);
-    const livePollIntervalMs = flags['live-poll-ms'] ? Number(flags['live-poll-ms']) : 120_000;
+    const livePollIntervalMs = flags['live-poll-ms'] ? Number(flags['live-poll-ms']) : 75_000;
     const liveOpenPollIntervalMs = flags['live-open-poll-ms'] ? Number(flags['live-open-poll-ms']) : 75_000;
     const port = flags.port !== undefined ? Number(flags.port) : 18791;
-    const srv = port > 0 ? await startDaylineServer({ workspace, port }) : null;
+    const srv = port > 0 ? await localCalendar(workspace,port) : null;
     const daemon = createSyncDaemon({
       workspace,
       intervalMs,
@@ -253,7 +476,7 @@ async function main() {
       liveOpenPollIntervalMs,
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
     });
-    const stop = daemon.start({ runImmediately: true });
+    const stop = daemon.start({ runImmediately: true, keepAlive: true });
     console.log(JSON.stringify({ ok: true, intervalMs, livePollIntervalMs, liveOpenPollIntervalMs, origin: srv?.origin || null }));
     const shutdown = () => {
       stop();
@@ -278,7 +501,7 @@ async function main() {
       platform: flags.platform,
       intervalMs: flags['interval-ms'],
       port: flags.port,
-      writeFiles: Boolean(flags.write),
+      writeFiles: actionFlag(flags, 'write'),
       outDir: flags.out || flags.outDir,
     });
     console.log(JSON.stringify(res, null, 2));
@@ -293,7 +516,7 @@ async function main() {
       outDir,
       basePath: String(flags['base-path'] || ''),
       baselineManifest: String(flags['baseline-manifest'] || ''),
-      allowShrink: Boolean(flags['allow-shrink']),
+      allowShrink: actionFlag(flags, 'allow-shrink'),
     });
     console.log(JSON.stringify(res, null, 2));
     return;
@@ -313,6 +536,9 @@ async function main() {
       outPath,
       incrementalOnly: Boolean(flags.incremental),
       packOverviewOnly: Boolean(flags['pack-overview-only']),
+      after: flags.after,
+      from: flags.from,
+      to: flags.to,
       ...(flags['max-broadcasts'] !== undefined ? { maxBroadcasts: Number(flags['max-broadcasts']) } : {}),
       ...(flags['max-edits'] !== undefined ? { maxEdits: Number(flags['max-edits']) } : {}),
     });
@@ -360,7 +586,9 @@ async function main() {
       timezone: String(flags.timezone || ''),
       platform: String(flags.platform || ''),
       exportOut: String(flags['export-out'] || ''),
-      writeFiles: Boolean(flags.write),
+      writeFiles: actionFlag(flags, 'write'),
+      installOsTask: actionFlag(flags, 'install'),
+      uninstallOsTask: actionFlag(flags, 'uninstall'),
       outDir: String(flags.out || flags.outDir || ''),
     });
     console.log(JSON.stringify(res, null, 2));
@@ -442,13 +670,13 @@ async function main() {
       outDir: flags.out || flags.outDir,
       basePath: flags['base-path'],
       baselineManifest: String(flags['baseline-manifest'] || ''),
-      allowShrink: Boolean(flags['allow-shrink']),
-      schedule: Boolean(flags.schedule),
+      allowShrink: actionFlag(flags, 'allow-shrink'),
+      schedule: actionFlag(flags, 'schedule'),
       cron: flags.cron,
       workflowOut: flags['workflow-out'],
       workspaceRel: flags['workspace-rel'],
       projectName: flags['project-name'],
-      deploy: Boolean(flags.deploy),
+      deploy: actionFlag(flags, 'deploy'),
     });
     console.log(JSON.stringify(res, null, 2));
     return;

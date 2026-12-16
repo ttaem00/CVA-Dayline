@@ -1,9 +1,18 @@
+import { kstTodayDate as kstDate, addDaysIso } from './kst-date.js';
+
+export { kstDate };
+
 // A calendar date passing archives an announcement; it never proves a broadcast ended.
-export function kstDate(now = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit'
-  }).formatToParts(now);
-  return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type).value).join('-');
+
+// Freshness depends on the last observation, not how long the stream has been open.
+export function calendarLiveState({current, liveNow} = {}, now = Date.now()) {
+  if (current ? current.status !== 'OPEN' : liveNow?.active !== true) return null;
+  const checked = current?.checkedAtMs ?? liveNow?.checkedAtMs;
+  if (!Number.isSafeInteger(checked) || now - checked > 300_000 || checked > now + 60_000) return null;
+  const start = current?.openedAtMs ?? Date.parse(liveNow?.startAt);
+  if (!Number.isSafeInteger(start) || start <= 0 || start > checked) return {startDate:'', startTime:''};
+  const stamp = new Date(start + 9 * 3_600_000).toISOString();
+  return {startDate:stamp.slice(0,10), startTime:stamp.slice(11,16)};
 }
 
 export function partitionPlans(events, today = kstDate()) {
@@ -27,6 +36,9 @@ export function pastDayOutcome(events, records, date, today = kstDate(), observa
   const confirmedOff=events.some(event=>eventKind(event)==='off' && event.status==='confirmed');
   const observedBroadcast=observation?.status==='broadcast';
   const overnight=hasCarryover || Boolean(observedBroadcast && observation.overnight);
+  if(observedBroadcast && observation.started===null && !observation.overnight && !records.length && !replayStarted){
+    return {status:'broadcast',label:'방송 확인',details:'이날 방송이 진행됐지만 시작 시각은 확인되지 않았어요.',overnight};
+  }
   if(records.length || observation?.started || (observedBroadcast && !observation.overnight)){
     const details=confirmedOff ? '이날 휴방 공지와 방송 기록이 모두 있어요.' : '이날 시작한 방송이 확인됐습니다.';
     return {status:'broadcast',label:'방송 있었음',details,overnight};
@@ -52,16 +64,61 @@ export function pastDayOutcome(events, records, date, today = kstDate(), observa
 
 export function observedDateRange(outcomes) {
   const dates=Object.keys(outcomes||{}).sort();
-  return dates.length>1 ? {first:dates[0],last:dates.at(-1)} : null;
+  const firstRecordedDate=dates.find(date=>outcomes[date]?.firstRecordedDate===date);
+  if(!firstRecordedDate && dates.length<2)return null;
+  return {first:dates[0],last:dates.at(-1),...(firstRecordedDate ? {firstRecordedDate} : {})};
+}
+
+const kstClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone:'Asia/Seoul', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+});
+
+export function carryoverEnd(date, endAt) {
+  const end = Date.parse(endAt);
+  const midnight = Date.parse(date+'T00:00:00+09:00');
+  if (!(end > midnight)) return null;
+  const endDay = kstDate(end);
+  return {date:endDay, clock:kstClock.format(end), spansDay:endDay > date};
 }
 
 export function projectDayOutcome(events, dayRecords, date, monthRecords, observation,
-  {today = kstDate(), links = [], restReady = false, restRange = null, observedOutlooks = null} = {}) {
-  if(date>=today)return date===today && observedOutlooks?.size
+  {today = kstDate(), links = [], restReady = false, restRange = null, observedOutlooks = null, evidenceOnly = false, live = null, inferredRestMode = 'rest'} = {}) {
+  if(live && date===today){
+    const {startDate,startTime,liveUrl}=live;
+    const details=startDate && startDate<today
+      ? (startDate===addDaysIso(today,-1) ? '전날부터' : startDate.slice(5).replace('-','/')+'부터')
+      : startTime ? startTime+' 시작' : '';
+    return {status:'live',label:'방송 중',details,startedToday:startDate===today,liveUrl};
+  }
+  // The viewer may know the stream ended before a replay is published.
+  // Keep the broadcast on its start day, not the day the VOD appears.
+  if(evidenceOnly && date<=today && !dayRecords.length && observation?.status==='broadcast'){
+    const {startAt,endAt}=observation.ended || {};
+    if(Date.parse(endAt)>Date.parse(startAt) && kstDate(Date.parse(startAt))===date){
+      const start=kstClock.format(Date.parse(startAt)),end=kstClock.format(Date.parse(endAt));
+      const endDay=kstDate(Date.parse(endAt));
+      const prefix=endDay===date ? '' : endDay===addDaysIso(date,1) ? '다음 날 ' : endDay.slice(5).replace('-','/')+' ';
+      return {status:'broadcast',label:'방송 종료',startedToday:date===today,
+        clock:start,details:start+' 시작 · '+prefix+end+' 종료'};
+    }
+    if(date===today && !observation.started && !events.length && observation.carryovers?.length){
+      const rows=observation.carryovers;
+      const last=rows.reduce((a,b)=>Date.parse(a.endAt)>Date.parse(b.endAt)?a:b);
+      const end=carryoverEnd(date,last.endAt);
+      const label=last.date===addDaysIso(date,-1)?'전날 방송':'이전 방송';
+      const started=Date.parse(last.startAt);
+      if(end && !end.spansDay && Number.isFinite(started) && kstDate(started)===last.date && last.date<date)
+        return {status:'continuation',label,clock:end.clock,overnight:true,
+        details:label+'이 '+end.clock+'까지 이어졌어요.',overnightRecords:rows};
+    }
+  }
+  // A CLOSE can lack the end timestamp. Keep the proven start until the replay arrives.
+  const confirmedStart=evidenceOnly && !dayRecords.length && observation?.status==='broadcast' && observation.started===true;
+  if(date>=today)return date===today && (observedOutlooks?.size || confirmedStart)
     ? {status:'broadcast',label:'방송 확인',details:'이날 시작한 방송이 확인됐어요.'} : null;
   const midnight=Date.parse(date+'T00:00:00+09:00');
-  const overnightRecords=observation?.carryovers?.length ? observation.carryovers :
-    monthRecords.filter(record=>record.date<date && Date.parse(record.endAt)>midnight);
+  const candidates=observation?.carryovers?.length ? observation.carryovers : monthRecords;
+  const overnightRecords=candidates.filter(record=>record.date<date && Date.parse(record.endAt)>midnight);
   const replayStarted=links.some(link=>{
     const replay=link.kind==='chzzk' || (link.kind==='youtube' && link.relation==='broadcast_replay');
     if(!replay || !link.archiveBroadcastStartAt)return false;
@@ -70,9 +127,45 @@ export function projectDayOutcome(events, dayRecords, date, monthRecords, observ
   });
   const outcome=pastDayOutcome(events,dayRecords,date,today,observation,{
     replayStarted,hasCarryover:overnightRecords.length>0,
-    showEmptyPastRest:restReady && Boolean(events.length || observation || overnightRecords.length ||
+    showEmptyPastRest:!evidenceOnly && restReady && Boolean(events.length || observation || overnightRecords.length ||
       (restRange && date>restRange.first && date<restRange.last))
   });
+  // Do not turn an upload, a failed fetch or an empty archive into confirmed time off.
+  if(evidenceOnly && restReady && !events.length && !dayRecords.length &&
+     !outcome?.overnight && (!outcome || outcome.status==='unverified') && !observation?.started){
+    const context={overnight:false,overnightRecords};
+    if(observation?.reason==='dated_replay' || links.some(link=>link.relation==='replay_hint')){
+      return {...context,status:'replay_hint',label:'다시보기',details:'다시보기 정보에 이날이 방송일로 표시돼 있어요. 원방송 시각은 확인되지 않았어요.'};
+    }
+    const uploaded=links.some(link=>link.kind==='youtube' && link.relation==='upload');
+    const nearStart=offset=>monthRecords.some(record=>record.date===addDaysIso(date,offset));
+    const before=nearStart(-1) || nearStart(-2);
+    const after=nearStart(1)||nearStart(2);
+    // A short gap bounded by broadcast records is a suggestion, never an observation.
+    if((!observation && before && after) || observation?.reason==='between_broadcasts'){
+      const label = inferredRestMode === 'likely_rest' ? '휴방 추정' : '휴방';
+      return {...context,status:'likely_rest',label,
+        details:'이날 새로 시작한 방송 기록이 없어요. 휴방 공지나 하루 전체 관측으로 확인된 날은 아니에요.'};
+    }
+    if(uploaded)return {...context,status:'no_record',label:'휴방 미확인',
+      details:'영상이 공개된 날이에요. 이날 방송이 있었는지는 확인되지 않았어요.'};
+    // No recording does not establish time off. Leave an entirely unloaded
+    // month alone, including months outside the archive.
+    if(restRange?.firstRecordedDate && date<restRange.firstRecordedDate)return null;
+    if(monthRecords.some(r=>r.date?.slice(0,7)===date.slice(0,7))){
+      return {...context,status:'no_record',label:'기록 없음',
+        details:'이날 시작한 방송 기록을 찾지 못했어요. 휴방 여부는 확인되지 않았어요.'};
+    }
+  }
+  if(evidenceOnly && outcome?.status==='unverified'){
+    if(!outcome.overnight)return events.length ? {...outcome,status:'announcement',label:'지난 공지'} : null;
+    const latest=overnightRecords.reduce((last,row)=>!last || Date.parse(row.endAt)>Date.parse(last.endAt) ? row : last,null);
+    const label=latest && latest.date!==addDaysIso(date,-1) ? '이전 방송' : '전날 방송';
+    const end=latest && carryoverEnd(date,latest.endAt);
+    const clock=end && !end.spansDay ? end.clock : '';
+    const details=clock ? label+'이 '+clock+'까지 이어졌어요.' : label+'이 이날까지 이어졌어요.';
+    return {status:'continuation',label,details,clock,overnight:true,overnightRecords};
+  }
   return outcome?.overnight ? {...outcome,overnightRecords} : outcome;
 }
 

@@ -379,6 +379,17 @@ h3 { font-size: 16px; line-height: 1.5; font-weight: 650; }
   line-height: 1.35;
   box-shadow: var(--shadow-control);
 }
+/* Keep the loading announcement out of the layout. Errors and retry stay in normal flow. */
+#app-status:has(~ #report[data-loading="true"]) {
+  position: fixed;
+  inset-inline: 0;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 10;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  margin: 0 auto;
+  pointer-events: none;
+}
 .load-state::before {
   content: '';
   width: 14px;
@@ -1165,8 +1176,20 @@ h3 { font-size: 16px; line-height: 1.5; font-weight: 650; }
   pointer-events: none;
   opacity: 0.72;
 }
-#report[data-loading="true"] .topic-collections-wrap {
-  display: none;
+/* Reuse the four real filter rows so the map starts below them on the first paint. */
+#report[data-loading="true"] .collection-pills:empty {
+  min-height: 30px;
+  background: repeating-linear-gradient(90deg, var(--skel-block) 0 84px, transparent 84px 92px) left center / 80% 22px no-repeat;
+}
+#report[data-loading="true"] #unified-total-count:empty { width: 8ch; min-height: 1.6em; }
+#report[data-loading="true"] #map-count:empty { width: min(19em, 100%); min-height: 1.6em; }
+#report[data-loading="true"] #period-label:empty { width: 26ch; }
+@media (max-width: 680px) {
+  #report[data-loading="true"] .collection-pills:empty {
+    flex-basis: 100%;
+    min-height: 32px;
+  }
+  #report[data-loading="true"] .search-disclosure > .search-box { display: none; }
 }
 #report[data-loading="true"] #map-labels > *,
 #report[data-loading="true"] #map-scroller > *,
@@ -1201,8 +1224,9 @@ h3 { font-size: 16px; line-height: 1.5; font-weight: 650; }
   transform: translateX(-100%);
   animation: dayline-skeleton-shimmer 1.3s ease-in-out infinite;
 }
+/* Fixed lanes (218px), a thumbnail row (~114px) and one activity row (34px). */
+#report[data-loading="true"] .map-layout { min-height: 366px; }
 #report[data-loading="true"] #map-labels {
-  min-height: 258px;
   border-radius: 8px;
   background-image:
     linear-gradient(var(--skel-block), var(--skel-block)),
@@ -1210,10 +1234,9 @@ h3 { font-size: 16px; line-height: 1.5; font-weight: 650; }
     linear-gradient(var(--skel-block), var(--skel-block)),
     linear-gradient(var(--skel-block), var(--skel-block));
   background-size: 46px 14px, 42px 12px, 34px 12px, 40px 12px;
-  background-position: 8px 42px, 8px 110px, 8px 156px, 8px 212px;
+  background-position: 8px 50px, 8px 128px, 8px 202px, 8px 282px;
 }
 #report[data-loading="true"] #map-scroller {
-  min-height: 258px;
   border: 1px solid var(--line-soft);
   background-image:
     linear-gradient(var(--skel-block), var(--skel-block)),
@@ -1223,8 +1246,8 @@ h3 { font-size: 16px; line-height: 1.5; font-weight: 650; }
     linear-gradient(var(--skel-block), var(--skel-block)),
     linear-gradient(90deg, var(--skel-block) 0 18%, transparent 18% 23%, var(--skel-block) 23% 47%, transparent 47% 54%, var(--skel-block) 54% 82%, transparent 82%),
     linear-gradient(90deg, var(--skel-block) 0 8px, transparent 8px 24px, var(--skel-block) 24px 32px, transparent 32px 48px, var(--skel-block) 48px 56px, transparent 56px 72px, var(--skel-block) 72px 80px, transparent 80px 96px);
-  background-size: 92px 62px, 92px 62px, 92px 62px, 92px 62px, 100% 2px, 88% 12px, 96px 56px;
-  background-position: 24px 16px, 184px 16px, 344px 16px, 504px 16px, 0 108px, 24px 136px, 16px 176px;
+  background-size: 92px 62px, 92px 62px, 92px 62px, 92px 62px, 100% 2px, 88% 12px, 96px 90px;
+  background-position: 24px 16px, 184px 16px, 344px 16px, 504px 16px, 0 134px, 24px 202px, 16px 234px;
   background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, repeat-x;
 }
 #report[data-loading="true"] #quick-videos-body {

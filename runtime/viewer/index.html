@@ -6,21 +6,26 @@
   <meta name="theme-color" content="#ffb44b">
   <meta name="description" content="방송 일정과 다시보기 탐색 뷰어.">
   <title>Creator 방송 달력 · CVA DAYLINE</title>
-  <link rel="icon" href="./assets/cva-logo.svg" type="image/svg+xml">
+  <link rel="icon" href="./assets/cva-micro.svg" type="image/svg+xml">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link id="dayline-fonts-css" rel="stylesheet" href="./assets/fonts/fonts.css?v=82a56b9a75" media="print">
-  <link rel="stylesheet" href="./style.css?v=350eb94910">
-  <link rel="stylesheet" href="./polish.css?v=6821c4f916">
-  <link rel="stylesheet" href="./editorial.css?v=bcbf47f131">
-  <link rel="stylesheet" href="./visual-props.css?v=aa92f26302">
-  <link rel="stylesheet" href="./dayline.css?v=b5e791d5ed">
-  <link rel="stylesheet" href="./dayline-light.css?v=1fccf95332">
-  <link rel="stylesheet" href="./dayline-install.css?v=4324c0e651">
-  <script src="./theme.js?v=c5078af2c4" data-calendar-shell></script>
-  <script src="./channel-pack/browser-pack.js?v=9dd0c80ff9" defer></script>
-  <script src="./calendar.bundle.min.js?v=2380b5e82a" type="module"></script>
+  <link rel="preload" as="font" href="./assets/fonts/pretendard-subset/PretendardVariable.subset.91.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="./assets/fonts/pretendard-subset/PretendardVariable.subset.89.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="./assets/fonts/pretendard-subset/PretendardVariable.subset.88.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="./assets/fonts/pretendard-subset/PretendardVariable.subset.90.woff2" type="font/woff2" crossorigin>
+  <link id="dayline-fonts-css" rel="stylesheet" href="./assets/fonts/fonts.css?v=7e406e2de8" media="print">
+  <link rel="stylesheet" href="./style.css?v=196ed0e38f">
+  <link rel="stylesheet" href="./polish.css?v=b0a04315ef">
+  <link rel="stylesheet" href="./editorial.css?v=78f119f43a">
+  <link rel="stylesheet" href="./visual-props.css?v=d4690d86fa">
+  <link rel="stylesheet" href="./dayline.css?v=f65881cfa7">
+  <link rel="stylesheet" href="./dayline-light.css?v=dbd3c18552">
+  <link rel="stylesheet" href="./quick-plan.css?v=aaa7b1691d">
+  <link rel="stylesheet" href="./dayline-install.css?v=0e08a604fb">
+  <script src="./theme.js?v=f717ca4f84" data-calendar-shell></script>
+  <script src="./channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
+  <script src="./calendar.bundle.min.js?v=9af090f0ed" type="module"></script>
   </head>
-<body>
+<body class="dayline-calendar">
   <a class="skip-link" href="#main">일정으로 건너뛰기</a>
   <header class="topbar preview-topbar">
     <a class="brand preview-brand" href="./" aria-label="DAYLINE 방송 달력 홈"><img src="./assets/dayline-symbol.svg" width="32" height="32" alt=""><strong>DAYLINE</strong><span>by CVA</span></a>
@@ -41,11 +46,11 @@
         <p class="eyebrow">dayline</p>
         <div class="hero-heading">
           <h1 id="hero-title"><span>Creator</span> 방송 달력</h1>
-          <button id="next-broadcast" class="hero-next" type="button" disabled aria-label="다음 방송 상세 보기"><span id="next-broadcast-meta">다음 방송</span><strong id="next-broadcast-title">일정을 확인하고 있어요</strong></button>
+          <button id="next-broadcast" class="hero-next" type="button" disabled><span id="next-broadcast-meta">다음 방송</span><strong id="next-broadcast-title">일정을 확인하고 있어요</strong></button>
         </div>
         <div class="hero-meta"><div id="schedule-summary" class="status-line" aria-live="polite">게시된 일정을 불러오는 중입니다.</div></div>
       </div>
-      <img class="hero-art" src="./assets/cva-logo.svg" width="96" height="96" alt="Creator">
+      <img class="hero-art" src="./assets/cva-logo.svg" width="96" height="96" alt="">
     </section>
 
     <section class="archive-discovery" aria-label="방송 기록 검색">
@@ -55,10 +60,10 @@
             <svg class="archive-search-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <circle cx="10.5" cy="10.5" r="6.8"></circle><path d="m16 16 4.6 4.6"></path>
             </svg>
-            <input id="archive-query" type="search" name="q" aria-label="기록 검색" maxlength="100" placeholder="방송·게임·영상 제목으로 검색" autocomplete="off" enterkeyhint="search" autocapitalize="none" spellcheck="false">
+            <input id="archive-query" type="search" name="q" aria-label="기록 검색" maxlength="100" placeholder="방송·게임·영상 검색" autocomplete="off" enterkeyhint="search" autocapitalize="none" spellcheck="false">
             <button class="archive-search-clear" type="button" aria-label="검색어 지우기" hidden><span class="archive-clear-glyph" aria-hidden="true">×</span></button>
             <details class="archive-search-options">
-              <summary class="archive-search-more" role="button" aria-label="검색 옵션 더보기" title="검색 옵션 더보기" aria-expanded="false" aria-controls="archive-options-panel">⋯</summary>
+              <summary class="archive-search-more" role="button" aria-label="검색 기간 선택" title="검색 기간 선택" aria-expanded="false" aria-controls="archive-options-panel">기간</summary>
             </details>
           </div>
           <button class="archive-search-submit" type="submit">검색</button>
@@ -97,9 +102,11 @@
           <span class="status-chip actual">완료</span><span class="status-chip off">휴방</span>
         </div>
         <p id="records-status" class="quiet" role="status"></p>
+        <button id="retry-widget-records" class="dw-ctl-btn" type="button" hidden>다시 시도</button>
         <div id="content-legend" class="content-legend" aria-label="이 달의 콘텐츠"></div>
         <aside id="notice-slot"></aside>
       </div>
+      <p id="calendar-coverage" class="quiet" role="status" hidden>이 달은 수집된 방송 기록이 없어 휴방 여부를 알 수 없어요.</p>
       <div id="calendar" class="calendar-wrap" aria-busy="true">
         <div class="calendar theme-orange calendar-placeholder" aria-hidden="true"></div>
       </div>
@@ -118,7 +125,6 @@
 
     <section class="notification-panel" aria-labelledby="notification-title">
       <div>
-        <p class="eyebrow">STAY IN THE LOOP</p>
         <h2 id="notification-title" tabindex="-1">일정 알림 받기</h2>
         <p>일정 변경, 확정 방송 15분 전, 실제 방송 시작 중 받을 알림을 선택해 주세요.</p>
         <p class="quiet">알림은 이 기기에서 직접 허용해야 시작됩니다. 원할 때 언제든 해제할 수 있어요.</p>
@@ -156,7 +162,7 @@
     <span>© TTaem CVA · Broadcast Schedule<br>전략적 팀 전투 이미지 © Riot Games · <a href="https://www.riotgames.com/en/legal">Legal Jibber Jabber 정책</a>에 따라 사용하며, Riot Games의 승인이나 후원을 받지 않습니다.</span>
     <span><a href="#notification-title">알림 받기</a> · 방송 일정은 변경될 수 있습니다.</span>
   </footer>
-  <dialog id="app-install-dialog" aria-labelledby="app-install-title">
+  <dialog id="app-install-dialog" closedby="any" aria-labelledby="app-install-title">
     <header class="app-install-dialog-head">
       <div class="app-install-dialog-title">
         <img src="./assets/cva-logo.svg" width="40" height="40" alt="" loading="lazy">
@@ -201,24 +207,25 @@
     </details>
     <button id="app-install-continue" type="button" class="primary" hidden>앱 설치</button>
   </dialog>
-  <dialog id="calendar-subscribe-dialog" class="editor-dialog subscribe-dialog" aria-labelledby="calendar-subscribe-title">
+  <dialog id="calendar-subscribe-dialog" closedby="any" class="editor-dialog subscribe-dialog" aria-labelledby="calendar-subscribe-title">
     <div class="dialog-heading">
       <h2 id="calendar-subscribe-title">내 캘린더에 방송 일정 구독</h2>
       <button id="calendar-subscribe-close" type="button" class="dialog-close" aria-label="달력 구독 닫기">×</button>
     </div>
-    <p class="quiet">Google 캘린더, Apple 캘린더, Windows 일정 앱에 확정·미확정·휴방 일정을 자동 구독하거나 합방 조율용 공개 피드를 복사합니다.</p>
-    <p id="subscribe-loopback-note" class="quiet" hidden>현재 로컬(127.0.0.1) 주소입니다. 외부 캘린더 자동 동기화를 쓰려면 GitHub/Cloudflare Pages 공개 주소에서 구독하거나 아래 .ics 파일을 직접 가져오세요.</p>
+    <p id="subscribe-loopback-note" class="quiet" hidden>이 PC의 일정은 파일로 가져올 수 있습니다. 다른 기기에서 자동 구독하려면 공개된 달력 주소가 필요합니다.</p>
     <div class="subscribe-actions-grid">
-      <a id="subscribe-webcal-link" class="primary subscribe-link-btn" href="./schedule.ics">기본 캘린더 앱으로 구독</a>
-      <a id="subscribe-download-ics" class="secondary subscribe-link-btn" href="./schedule.ics" download="schedule.ics">.ics 달력 파일 내려받기</a>
-      <button id="subscribe-copy-ics" class="secondary" type="button">Google 캘린더용 .ics URL 복사</button>
-      <a class="secondary subscribe-link-btn" href="https://calendar.google.com/calendar/r/settings/addbyurl" target="_blank" rel="noopener noreferrer">Google 캘린더 URL 추가 ↗</a>
+      <a id="subscribe-webcal-link" class="primary subscribe-link-btn" href="./schedule.ics">캘린더 앱에서 구독</a>
+      <a id="subscribe-download-ics" class="secondary subscribe-link-btn" href="./schedule.ics" download="schedule.ics">일정 파일 받기 (.ics)</a>
+      <button id="subscribe-copy-ics" class="secondary" type="button">구독 주소 복사</button>
+      <a id="subscribe-google-link" class="secondary subscribe-link-btn" href="https://calendar.google.com/calendar/r/settings/addbyurl" target="_blank" rel="noopener noreferrer">Google 캘린더에서 구독 ↗</a>
     </div>
-    <label class="subscribe-url-field">합방 빈 시간 탐색용 공개 일정 (public-schedule.json)<input id="subscribe-feed-url" type="text" readonly></label>
+    <h3 class="subscribe-share-heading">합방에 내 일정 가져가기</h3>
+    <p class="quiet">합방 조율기의 일정 가져오기에서 이 파일을 선택하세요.</p>
     <div class="subscribe-copy-row">
-      <button id="subscribe-copy-feed" class="secondary" type="button">공개 일정 URL 복사</button>
-      <span id="calendar-subscribe-status" class="quiet" role="status" aria-live="polite"></span>
+      <a class="secondary subscribe-link-btn" href="./public-schedule.json" download="dayline-schedule.json">Dayline 일정 받기 (.json)</a>
+      <button id="subscribe-copy-feed" class="secondary" type="button">공개 일정 주소 복사</button>
     </div>
+    <p id="calendar-subscribe-status" class="quiet" role="status"></p>
   </dialog>
 </body>
 </html>

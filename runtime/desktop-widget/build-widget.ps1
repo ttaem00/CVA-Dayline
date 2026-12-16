@@ -2,16 +2,24 @@ param(
     [string]$OutDir = '',
     [string]$Configuration = 'Release',
     [switch]$SelfContained,
+    [switch]$FrameworkDependent,
     [string]$PackageZip = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $OutDir) {
-    $OutDir = Join-Path $scriptDir 'dist'
+    if ($env:LOCALAPPDATA) {
+        $OutDir = Join-Path $env:LOCALAPPDATA 'CVA-Dayline\app'
+    } else {
+        $OutDir = Join-Path $scriptDir 'dist'
+    }
 }
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+
+# Default to self-contained publish unless explicitly overridden with -FrameworkDependent.
+$useSelfContained = if ($FrameworkDependent) { $false } elseif ($PSBoundParameters.ContainsKey('SelfContained')) { [bool]$SelfContained } else { $true }
 
 $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
 $builtWith = ''
@@ -23,8 +31,8 @@ if ($dotnetCmd) {
         '-r', 'win-x64',
         '-o', $OutDir
     )
-    if ($SelfContained) {
-        $pubArgs += @('--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true')
+    if ($useSelfContained) {
+        $pubArgs += @('--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:EnableCompressionInSingleFile=true')
     } else {
         $pubArgs += @('--self-contained', 'false')
     }
@@ -32,7 +40,7 @@ if ($dotnetCmd) {
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet publish failed with exit code $LASTEXITCODE"
     }
-    $builtWith = 'dotnet-webview2'
+    $builtWith = if ($useSelfContained) { 'dotnet-webview2-self-contained' } else { 'dotnet-webview2-framework-dependent' }
 } else {
     $fxDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
     $csc = Join-Path $fxDir 'csc.exe'
@@ -57,6 +65,11 @@ if (-not (Test-Path -LiteralPath $exePath)) {
     throw "Expected DaylineWidget.exe was not produced at $exePath"
 }
 
+$srcIco = Join-Path $scriptDir 'dayline-widget.ico'
+if (Test-Path -LiteralPath $srcIco) {
+    Copy-Item -LiteralPath $srcIco -Destination (Join-Path $OutDir 'dayline-widget.ico') -Force
+}
+
 if ($PackageZip) {
     $zipFull = [System.IO.Path]::GetFullPath($PackageZip)
     $zipParent = Split-Path -Parent $zipFull
@@ -68,6 +81,7 @@ if ($PackageZip) {
 $result = [ordered]@{
     ok = $true
     builtWith = $builtWith
+    selfContained = $useSelfContained
     outDir = $OutDir
     exePath = $exePath
     packageZip = $PackageZip

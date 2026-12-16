@@ -1,21 +1,26 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pollChzzkLiveStatus, toKstDate, toKstIso } from './chzzk-sync.mjs';
+import { pollCafeNoticeBoard } from './cafe-notice-reader.mjs';
+import { broadcastTimestamp, pollChzzkLiveStatus, toKstDate, toKstIso } from './chzzk-sync.mjs';
 import { importLiveStats } from './live-stats-import.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
 import { computeAndSaveQuantitativeCurations } from './vodmatch-lite.mjs';
 import { runVodMatchVtt } from './vodmatch-vtt.mjs';
+import { readProgress, writeProgress } from './youtube-retry.mjs';
 
 export function createSyncDaemon({
   workspace,
   intervalMs = 3_600_000,
-  livePollIntervalMs = 120_000,
+  // Two 45s timer ticks, with slack below the 120s offline-evidence limit.
+  livePollIntervalMs = 75_000,
   liveOpenPollIntervalMs = 75_000,
+  cafePollIntervalMs = null,
   youtubeApiKeyFile = '',
   syncFn = runSyncOnce,
   livePollFn = null,
+  cafePollFn = pollCafeNoticeBoard,
   importLiveStatsFn = importLiveStats,
   fetchFn = globalThis.fetch,
   vodmatchVttFn = runVodMatchVtt,
@@ -26,11 +31,35 @@ export function createSyncDaemon({
 } = {}) {
   let inFlight = null;
   let liveInFlight = null;
+  let cafeInFlight = null;
   let timer = null;
   let liveTimer = null;
+  let cafeTimer = null;
+  let heartbeatTimer = null;
+  let heartbeatWrite = Promise.resolve();
   let lastLivePollMs = 0;
+  let lastCafePollMs = 0;
   let lastLiveWasOpen = false;
   let stopped = false;
+
+  // Sync, Cafe and the liveness timer can finish together. Preserve each
+  // timestamp and never expose a partially written status to Studio.
+  function writeHeartbeat(patch = {}) {
+    const now = nowFn();
+    heartbeatWrite = heartbeatWrite.then(async () => {
+      const paths = resolveWorkspacePaths(workspace);
+      await mkdir(paths.stateDir, { recursive: true });
+      const hbPath = join(paths.stateDir, 'daemon-heartbeat.json');
+      await writeProgress(hbPath, {
+        ...await readProgress(hbPath),
+        pid: process.pid,
+        updatedAt: new Date(now).toISOString(),
+        updatedAtMs: now,
+        ...patch,
+      });
+    }).catch(() => {}); // A failed status write must not stop collection.
+    return heartbeatWrite;
+  }
 
   async function inspectVodmatchEligibility(hasUpserts) {
     const paths = resolveWorkspacePaths(workspace);
@@ -46,6 +75,15 @@ export function createSyncDaemon({
     if (!String(streamer?.youtubeVodChannelId || '').trim()) {
       return { eligible: false, reason: 'no_replay_channel', streamer };
     }
+    try {
+      const reviewPath = join(paths.stateDir, 'annual-review.json');
+      if (existsSync(reviewPath)) {
+        const reviewDoc = JSON.parse(await readFile(reviewPath, 'utf8'));
+        if (reviewDoc?.mode === 'context-first' && reviewDoc?.reviewStatus === 'awaiting_host_review') {
+          return { eligible: false, reason: 'awaiting_host_review', streamer };
+        }
+      }
+    } catch {}
     if (hasUpserts) {
       return { eligible: true, reason: 'new_upserts', streamer };
     }
@@ -136,6 +174,7 @@ export function createSyncDaemon({
             vodmatchVtt = { skipped: true, reason: check.reason };
           }
         }
+        await writeHeartbeat({ lastSyncAtMs: nowMs, lastSyncAt: new Date(nowMs).toISOString() });
         return {
           ok: true,
           ran: true,
@@ -160,32 +199,32 @@ export function createSyncDaemon({
     const nowMs = nowFn();
     const minWaitMs = Math.max(
       15_000,
-      Number(lastLiveWasOpen ? (liveOpenPollIntervalMs || 75_000) : (livePollIntervalMs || 120_000)),
+      Number(lastLiveWasOpen ? (liveOpenPollIntervalMs || 75_000) : (livePollIntervalMs || 75_000)),
     );
     if (!extraOptions.force && lastLivePollMs > 0 && (nowMs - lastLivePollMs) < minWaitMs) {
       return { ok: true, skipped: true, reason: 'live_poll_interval', nowMs };
     }
 
-    const paths = resolveWorkspacePaths(workspace);
-    let channelId = '';
-    if (existsSync(paths.configPath)) {
-      try {
-        const cfg = JSON.parse(await readFile(paths.configPath, 'utf8'));
-        channelId = String(cfg?.streamer?.channelId || '').trim();
-      } catch {
-        channelId = '';
-      }
-    }
-    if (!/^[0-9a-f]{32}$/i.test(channelId)) {
-      return { ok: true, skipped: true, reason: 'no_channel_id' };
-    }
-
     liveInFlight = (async () => {
+      const paths = resolveWorkspacePaths(workspace);
+      const configuredChannel = async () => {
+        const cfg = JSON.parse(await readFile(paths.configPath, 'utf8'));
+        return String(cfg?.streamer?.channelId || '').trim();
+      };
+      const channelId = await configuredChannel().catch(() => '');
+      if (!/^[0-9a-f]{32}$/i.test(channelId)) {
+        return { ok: true, skipped: true, reason: 'no_channel_id' };
+      }
       lastLivePollMs = nowMs;
       const sessionPath = join(paths.stateDir, 'live-viewer-session.json');
       let prevSession = { active: false };
       if (existsSync(sessionPath)) {
-        try { prevSession = JSON.parse(await readFile(sessionPath, 'utf8')) || { active: false }; } catch { prevSession = { active: false }; }
+        try {
+          prevSession = JSON.parse(await readFile(sessionPath, 'utf8')) || { active: false };
+        } catch (error) {
+          // Legacy session files could be interrupted mid-write.
+          if (!(error instanceof SyntaxError)) throw error;
+        }
       }
 
       const store = await openDaylineStore(workspace, { rootDir });
@@ -197,58 +236,51 @@ export function createSyncDaemon({
       } finally {
         store.close();
       }
-      if (!statusRes) {
+      if (!['OPEN', 'CLOSE'].includes(statusRes?.status)) {
         return { ok: true, skipped: true, reason: 'live_status_unavailable' };
       }
 
-      const isSameSession = Boolean(
-        prevSession.active
-        && statusRes.status === 'OPEN'
-        && (!prevSession.liveId || !statusRes.liveId || prevSession.liveId === statusRes.liveId),
-      );
-      const endedPreviousSession = Boolean(
-        prevSession.active
-        && (
-          statusRes.status !== 'OPEN'
-          || (prevSession.liveId && statusRes.liveId && prevSession.liveId !== statusRes.liveId)
-        ),
-      );
-
-      let endedSyncResult = null;
-      let endedMaterialized = null;
+      if (await configuredChannel() !== channelId) {
+        return { ok: true, skipped: true, reason: 'channel_changed' };
+      }
+      const pending = Array.isArray(prevSession.pendingEnds) ? prevSession.pendingEnds : [];
+      const wasActive = prevSession.active && prevSession.channelId === channelId;
+      const sameId = !prevSession.liveId || !statusRes.liveId || prevSession.liveId === statusRes.liveId;
+      const isSameSession = wasActive && statusRes.status === 'OPEN' && sameId;
+      const endedPreviousSession = Boolean(wasActive && !isSameSession);
       if (endedPreviousSession && prevSession.startAt) {
-        const finalAvg = prevSession.sampleCount > 0 ? Math.round(prevSession.sumViewers / prevSession.sampleCount) : null;
-        const startMs = Date.parse(prevSession.startAt);
-        const safeEndMs = Number.isFinite(startMs) ? Math.max(nowMs, startMs + 60_000) : nowMs;
-        const endIso = toKstIso(safeEndMs);
-        endedMaterialized = await importLiveStatsFn(workspace, {
-          payload: [{
+        const startMs = broadcastTimestamp(prevSession.startAt);
+        // A replacement stream bounds the previous session, but its own close
+        // time cannot describe that previous stream.
+        const boundary = broadcastTimestamp(statusRes.status === 'OPEN'
+          ? statusRes.openDateKst : sameId ? statusRes.closeDateKst : null);
+        const endMs = boundary > startMs && boundary >= prevSession.lastSampleMs && boundary <= nowMs
+          ? boundary : nowMs;
+        const endAt = toKstIso(endMs);
+        if (broadcastTimestamp(endAt) > startMs) {
+          pending.push({
+            channelId,
             liveId: prevSession.liveId || '',
-            localDate: prevSession.localDate || toKstDate(prevSession.startAt) || toKstDate(nowMs),
+            localDate: toKstDate(startMs),
             startAt: prevSession.startAt,
-            endAt: endIso,
-            peakViewers: prevSession.peakViewers > 0 ? prevSession.peakViewers : null,
-            avgViewers: finalAvg && finalAvg > 0 ? finalAvg : null,
+            endAt,
+            peakViewers: prevSession.peakViewers || null,
+            avgViewers: prevSession.sampleCount > 0 ? Math.round(prevSession.sumViewers / prevSession.sampleCount) : null,
             title: prevSession.title || '',
             category: prevSession.category || '',
-            tags: Array.isArray(prevSession.tags) ? prevSession.tags : [],
-            changes: Array.isArray(prevSession.changes) ? prevSession.changes : [],
-          }],
-          materializeMissingRecords: true,
-          skipRecompute: false,
-          rootDir,
-          nowMs,
-        }).catch(() => null);
-        if (extraOptions.triggerSyncOnClose !== false) {
-          endedSyncResult = await checkTick({ force: true }).catch(() => null);
+            tags: prevSession.tags || [],
+            changes: prevSession.changes || [],
+          });
         }
       }
+
+      let nextSession = { active: false, channelId, lastEndedAtMs: nowMs };
 
       await mkdir(paths.stateDir, { recursive: true });
       if (statusRes.status === 'OPEN') {
         lastLiveWasOpen = true;
         const ccu = Number(statusRes.concurrentUserCount || 0);
-        const openIso = statusRes.openDateKst || toKstIso(nowMs);
+        const openIso = statusRes.openDateKst || null;
         const localDate = toKstDate(openIso) || toKstDate(nowMs);
         const base = isSameSession ? prevSession : {
           active: true,
@@ -286,8 +318,10 @@ export function createSyncDaemon({
             ...(nextTags.length ? { tags: nextTags } : {}),
           });
         }
-        const nextSession = {
+        nextSession = {
           ...base,
+          startAt: base.startAt || openIso,
+          localDate: toKstDate(base.startAt || openIso) || base.localDate,
           active: true,
           channelId,
           liveId: statusRes.liveId || base.liveId || '',
@@ -302,61 +336,137 @@ export function createSyncDaemon({
           tags: [...allTagSet].slice(0, 25),
           changes,
         };
-        await writeFile(sessionPath, JSON.stringify(nextSession, null, 2) + '\n', 'utf8');
-        return {
-          ok: true,
-          liveStatus: 'OPEN',
-          liveId: nextSession.liveId,
-          peakViewers: nextSession.peakViewers,
-          sampleCount: nextSession.sampleCount,
-          tags: nextSession.tags,
-          ...(endedMaterialized ? { endedMaterialized } : {}),
-          ...(endedSyncResult ? { endedSyncTriggered: true, endedSyncResult } : {}),
-        };
+      } else {
+        lastLiveWasOpen = false;
       }
 
-      lastLiveWasOpen = false;
-      if (endedPreviousSession || existsSync(sessionPath)) {
-        await writeFile(sessionPath, JSON.stringify({ active: false, lastEndedAtMs: nowMs }, null, 2) + '\n', 'utf8');
+      // Commit the transition before importing. Retrying an ended broadcast
+      // must not advance its end clock or overwrite a newly opened stream.
+      delete nextSession.pendingEnds;
+      const saveSession = async remaining => {
+        const state = remaining.length ? { ...nextSession, pendingEnds: remaining } : nextSession;
+        const tmp = sessionPath + '.' + process.pid + '.tmp';
+        await writeFile(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');
+        await rename(tmp, sessionPath);
+      };
+      if (nextSession.active || endedPreviousSession) await saveSession(pending);
+      const payload = pending.filter(row => row.channelId === channelId);
+      let endedMaterialized = null;
+      if (payload.length) {
+        endedMaterialized = await importLiveStatsFn(workspace, {
+          payload, materializeMissingRecords: true, skipRecompute: false, rootDir, nowMs,
+        }).catch(() => null);
+        if (endedMaterialized?.ok !== true) {
+          return { ok: false, liveStatus: statusRes.status, endedSession: endedPreviousSession,
+            reason: 'live_import_pending', pendingCount: payload.length };
+        }
+        await saveSession(pending.filter(row => row.channelId !== channelId));
       }
       return {
         ok: true,
         liveStatus: statusRes.status,
-        endedSession: endedPreviousSession,
+        ...(nextSession.active ? {
+          liveId: nextSession.liveId,
+          peakViewers: nextSession.peakViewers,
+          sampleCount: nextSession.sampleCount,
+          tags: nextSession.tags,
+        } : { endedSession: endedPreviousSession }),
         ...(endedMaterialized ? { endedMaterialized } : {}),
-        ...(endedSyncResult ? { endedSyncTriggered: true, endedSyncResult } : {}),
       };
     })().finally(() => {
+      // Full VOD refresh can take longer than the next live polling interval.
       liveInFlight = null;
+    }).then(async result => {
+      if (result.endedMaterialized && extraOptions.triggerSyncOnClose !== false) {
+        const sync = await checkTick({ force: true }).catch(() => null);
+        if (sync) return { ...result, endedSyncTriggered: true, endedSyncResult: sync };
+      }
+      return result;
     });
 
     return liveInFlight;
   }
 
-  function start({ pollMs = 30_000, runImmediately = false } = {}) {
+  async function checkCafeTick(extraOptions = {}) {
+    if (stopped) return { skipped: true, reason: 'stopped' };
+    if (cafeInFlight) return cafeInFlight;
+    const nowMs = nowFn();
+    const paths = resolveWorkspacePaths(workspace);
+    let cafeCfg = {};
+    if (existsSync(paths.configPath)) {
+      try {
+        const cfg = JSON.parse(await readFile(paths.configPath, 'utf8'));
+        cafeCfg = cfg?.cafe || {};
+      } catch {
+        cafeCfg = {};
+      }
+    }
+    if (cafeCfg.enabled !== true || !String(cafeCfg.noticeBoardUrl || '').trim()) {
+      return { ok: true, skipped: true, reason: 'cafe_not_enabled' };
+    }
+    const configuredMs = Math.max(60_000, Number(cafeCfg.pollIntervalMinutes || 30) * 60_000);
+    const waitMs = extraOptions.cafePollIntervalMs || cafePollIntervalMs || configuredMs;
+    if (!extraOptions.force && lastCafePollMs > 0 && (nowMs - lastCafePollMs) < waitMs) {
+      return { ok: true, skipped: true, reason: 'cafe_poll_interval', nowMs };
+    }
+    cafeInFlight = (async () => {
+      lastCafePollMs = nowMs;
+      const res = await cafePollFn(workspace, {
+        fetchFn,
+        rootDir,
+        forceRescan: Boolean(extraOptions.forceRescan),
+      }).catch((err) => ({ ok: false, reason: err?.message || 'CAFE_WATCH_FAILED' }));
+      await writeHeartbeat({ lastCafeCheckAtMs: nowMs, lastCafeCheckAt: new Date(nowMs).toISOString() });
+      return res;
+    })().finally(() => {
+      cafeInFlight = null;
+    });
+    return cafeInFlight;
+  }
+
+  function start({ pollMs = 30_000, runImmediately = false, keepAlive = false } = {}) {
     stopped = false;
+    void writeHeartbeat({ startedAt: new Date(nowFn()).toISOString(), intervalMs });
     if (runImmediately) {
       void checkTick({ force: true }).catch(() => {});
       void checkLiveTick({ force: true, triggerSyncOnClose: false }).catch(() => {});
+      void checkCafeTick({ force: true }).catch(() => {});
     }
     if (timer) clearInterval(timer);
     timer = setInterval(() => {
       void checkTick().catch(() => {});
     }, Math.max(50, pollMs));
-    if (typeof timer.unref === 'function') timer.unref();
+    // A standalone daemon can run without an HTTP listener (--port 0).
+    if (!keepAlive) timer.unref?.();
 
-    const adaptiveLiveTickMs = Math.max(50, Math.min(liveOpenPollIntervalMs || 75_000, livePollIntervalMs || 120_000, Math.max(45_000, pollMs)));
+    // Studio expires the heartbeat after three minutes. A normal sync can
+    // be an hour away, and neither the live nor Cafe poll has to run.
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(writeHeartbeat, 60_000);
+    heartbeatTimer.unref?.();
+
+    const adaptiveLiveTickMs = Math.max(50, Math.min(liveOpenPollIntervalMs || 75_000, livePollIntervalMs || 75_000, 45_000));
     if (liveTimer) clearInterval(liveTimer);
     liveTimer = setInterval(() => {
       void checkLiveTick().catch(() => {});
     }, adaptiveLiveTickMs);
     if (typeof liveTimer.unref === 'function') liveTimer.unref();
 
+    if (cafeTimer) clearInterval(cafeTimer);
+    cafeTimer = setInterval(() => {
+      void checkCafeTick().catch(() => {});
+    }, Math.max(60_000, pollMs));
+    if (typeof cafeTimer.unref === 'function') cafeTimer.unref();
+
     return () => stop();
   }
 
   function stop() {
     stopped = true;
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
     if (timer) {
       clearInterval(timer);
       timer = null;
@@ -365,15 +475,20 @@ export function createSyncDaemon({
       clearInterval(liveTimer);
       liveTimer = null;
     }
+    if (cafeTimer) {
+      clearInterval(cafeTimer);
+      cafeTimer = null;
+    }
   }
 
   return {
     checkTick,
     checkLiveTick,
+    checkCafeTick,
     start,
     stop,
     isRunning() {
-      return Boolean(inFlight || liveInFlight);
+      return Boolean(inFlight || liveInFlight || cafeInFlight);
     },
   };
 }

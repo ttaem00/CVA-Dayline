@@ -65,7 +65,7 @@ export async function loadSharedEngine(rootDir = CVA_DAYLINE_ROOT) {
   if (rootDir === CVA_DAYLINE_ROOT && cachedPromise) return cachedPromise;
   const loader = async () => {
     const layout = resolveRuntimeLayout(rootDir);
-    const [periodApi, adaptiveScoring, archiveApi, collectorProvider, discoveryStore, model, studioApi, publicScheduleFeed, channelPackLib, categoryAliases] = await Promise.all([
+    const [periodApi, adaptiveScoring, archiveApi, collectorProvider, discoveryStore, model, studioApi, publicScheduleFeed, channelPackLib, categoryAliases, {toKstIso}] = await Promise.all([
       import(pathToFileURL(layout.periodApiPath).href),
       import(pathToFileURL(layout.adaptiveScoringPath).href),
       import(pathToFileURL(layout.archiveApiPath).href),
@@ -76,10 +76,26 @@ export async function loadSharedEngine(rootDir = CVA_DAYLINE_ROOT) {
       import(pathToFileURL(layout.publicScheduleFeedPath).href),
       import(pathToFileURL(layout.channelPackIndexPath).href),
       import(pathToFileURL(layout.categoryAliasesPath).href),
+      import('./chzzk-sync.mjs'),
     ]);
     return {
       layout,
-      periodApi,
+      periodApi: {
+        ...periodApi,
+        async publicPeriod(db, params, now, meta, options) {
+          const period = await periodApi.publicPeriod(db, params, now, meta, { ...options, requireReplayClock: true });
+          // Restart coalescing emits UTC. The calendar, timeline and exports read KST clock fields.
+          for (const row of period.broadcasts || []) {
+            for (const key of ['startedAt','endedAt']) {
+              const stamp = row[key];
+              if (!stamp?.endsWith('Z')) continue;
+              const kst = toKstIso(stamp);
+              if (kst) row[key] = kst.replace('+09:00', (stamp.match(/\.\d+(?=Z$)/)?.[0] || '') + '+09:00');
+            }
+          }
+          return period;
+        },
+      },
       adaptiveScoring,
       archiveApi,
       collectorProvider,

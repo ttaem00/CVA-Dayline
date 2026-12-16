@@ -68,6 +68,9 @@ if (typeof dialog.showModal === 'function' && !matchMedia('(display-mode: standa
     syncInstallButtons();
     entry.hidden = true;
     if (dialog.open) dialog.close();
-    if (restoreFocus) document.getElementById('notification-title').focus({ preventScroll: true });
+    if (restoreFocus) {
+      const target = document.getElementById('notification-title') || document.getElementById('calendar-subscribe-open');
+      target.focus({ preventScroll: true });
+    }
   });
 }

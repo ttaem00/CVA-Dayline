@@ -1,24 +1,53 @@
 import http from 'node:http';
+import { recordGameLabel, withReviewedGames } from './game-evidence.mjs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
+import { readActivityBuckets, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
+import { disableStudioWindowsSchedule, generateAutomationConfigs, getAutomationOverview, validateWindowsTaskOptions } from './automation-templates.mjs';
 import {
   applyApprovedCafeCandidates,
+  dismissCafePendingCandidates,
+  getCafeWatchState,
   getLocalCafeBrowserStatus,
   openLocalCafeLoginBrowser,
+  pollCafeNoticeBoard,
   scanCafeNotices,
 } from './cafe-notice-reader.mjs';
+import { scaffoldCloudflareLivePoller } from './cloud-poller-template.mjs';
 import { loadSharedEngine } from './deps.mjs';
-import { refreshWorkspaceSeedSnapshot } from './export-static.mjs';
+import { pollChzzkLiveStatus, toKstDate } from './chzzk-sync.mjs';
+import { configureWindowsStartup } from './desktop-widget.mjs';
+import {
+  calendarDays,
+  collectWithdrawnKeys,
+  hasArtworkFileOnDisk,
+  includeEndedBroadcast,
+  orderCalendarReplays,
+  refreshWorkspaceSeedSnapshot,
+  sanitizeScheduleLinks,
+  stripWithdrawnFromRecordLinks,
+} from './export-static.mjs';
+import { syncWorkspaceViewerAssets } from './init.mjs';
 import { importWorkspaceImage, MAX_STUDIO_IMAGE_BYTES } from './image-store.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+import { runSyncOnce } from './sync.mjs';
+import { youtubePauseUntil } from './vodmatch-vtt.mjs';
+import { createYoutubeConnectController } from './youtube-connect.mjs';
+import { redactSecrets } from './youtube-key-setup.mjs';
+import { readProgress, retryDelay, youtubeChannelKey, youtubeSlotBusy, youtubeUserCache } from './youtube-retry.mjs';
 
 const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg', '.txt']);
 const MAX_STATIC_CACHE = 128;
+
+// Share only a fingerprint with the desktop host, never a user's folder path.
+export function widgetWorkspaceId(workspace) {
+  const root = resolve(workspace);
+  return createHash('sha256').update(process.platform === 'win32' ? root.toUpperCase() : root).digest('hex');
+}
 
 function computeWeakEtag(buf) {
   const digest = createHash('sha1').update(buf).digest('base64url').slice(0, 16);
@@ -54,13 +83,13 @@ const MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
-const HEAD_BOOT_CSP_HASH = "'sha256-r6BzimCOyixOkQ4lp6f+ypyBu8aPtr40K4S5074b08A='";
+const HEAD_BOOT_CSP_HASH = "'sha256-kP4RJJJmja6MiJ2Tz3EWfkp16Swh4uvx4KWzJrJ7/Dw='";
 
 export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
-  'Content-Security-Policy': `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://nng-phinf.pstatic.net https://video-phinf.pstatic.net data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+  'Content-Security-Policy': `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
 });
 
 export function isAllowedLoopbackHost(hostHeader, boundPort = null) {
@@ -77,6 +106,20 @@ export function isAllowedLoopbackHost(hostHeader, boundPort = null) {
 export function isLoopbackSocketAddress(addr = '') {
   const clean = String(addr || '').trim().toLowerCase();
   return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1';
+}
+
+export function isProxiedRequest(req) {
+  const h = req?.headers || {};
+  return Boolean(
+    h['x-forwarded-for']
+    || h['x-forwarded-host']
+    || h['x-forwarded-proto']
+    || h.forwarded
+    || h['cf-connecting-ip']
+    || h['true-client-ip']
+    || h['x-real-ip']
+    || h['fly-client-ip'],
+  );
 }
 
 export function isValidLoopbackOrigin(originHeader, boundPort = null) {
@@ -195,9 +238,35 @@ async function resolveStaticFile(webDirReal, channelPackDirReal, pathname, { stu
       ...(webDirReal ? [{ baseReal: webDirReal, rel: assetRel }] : []),
       ...(viewerTemplateReal ? [{ baseReal: viewerTemplateReal, rel: assetRel }] : []),
     ];
+  } else if (
+    rel.startsWith('period/images/')
+    || rel.startsWith('timeline/images/')
+    || rel.startsWith('period/assets/')
+    || rel.startsWith('timeline/assets/')
+  ) {
+    const isAssets = rel.includes('/assets/');
+    const marker = isAssets ? '/assets/' : '/images/';
+    const assetRel = (isAssets ? 'assets/' : 'images/') + rel.slice(rel.indexOf(marker) + marker.length);
+    roots = [
+      ...(webDirReal ? [{ baseReal: webDirReal, rel: assetRel }] : []),
+      ...(viewerTemplateReal ? [{ baseReal: viewerTemplateReal, rel: assetRel }] : []),
+    ];
   } else if (rel.startsWith('studio/')) {
     roots = studioDirReal ? [{ baseReal: studioDirReal, rel: rel.slice('studio/'.length) }] : [];
-  } else if (rel === 'studio.css' || rel === 'studio-curation-ui.js' || rel === 'collab-meet-core.js' || rel.startsWith('meet/')) {
+  } else if (
+    rel === 'studio.css'
+    || rel === 'studio-curation-ui.js'
+    || rel === 'studio-client.js'
+    || rel === 'quick-plan.js'
+    || rel === 'smart-schedule-parser.js'
+    || rel === 'collab-meet-core.js'
+    || rel.startsWith('meet/')
+  ) {
+    roots = [
+      ...(webDirReal ? [{ baseReal: webDirReal, rel }] : []),
+      ...(viewerTemplateReal ? [{ baseReal: viewerTemplateReal, rel }] : []),
+    ];
+  } else if (rel.startsWith('images/') || rel.startsWith('assets/')) {
     roots = [
       ...(webDirReal ? [{ baseReal: webDirReal, rel }] : []),
       ...(viewerTemplateReal ? [{ baseReal: viewerTemplateReal, rel }] : []),
@@ -228,51 +297,180 @@ async function resolveStaticFile(webDirReal, channelPackDirReal, pathname, { stu
   return null;
 }
 
+export async function readWorkspacePack(paths, engine) {
+  const packFiles = [
+    join(paths.channelPackDir, 'streamer.config.json'),
+    join(paths.channelPackDir, 'taxonomy.json'),
+    join(paths.channelPackDir, 'curation-overrides.json'),
+  ];
+  if (packFiles.every((p) => existsSync(p))) {
+    const [streamer, taxonomy, curation] = await Promise.all(
+      packFiles.map(async (p) => JSON.parse(await readFile(p, 'utf8'))),
+    );
+    const scoringPath = join(paths.channelPackDir, 'scoring-profile.json');
+    const scoringProfile = existsSync(scoringPath)
+      ? JSON.parse(await readFile(scoringPath, 'utf8'))
+      : null;
+    return engine.channelPackLib.normalizeChannelPack({
+      schemaVersion: 1,
+      streamer,
+      taxonomy,
+      curation,
+      ...(scoringProfile ? { scoringProfile } : {}),
+    });
+  }
+  return null;
+}
+
+// Standalone viewers do not install a daemon. A visible calendar can request
+// the current broadcast, but a preview is never a recorded observation.
+function viewerLivePreview(fetchFn) {
+  let cached;
+  return async (channelId, now) => {
+    if (!fetchFn || !/^[0-9a-f]{32}$/i.test(channelId)) return null;
+    if (cached?.channelId === channelId && now >= cached.at && now - cached.at < 55_000) return cached.request;
+    const timeout = AbortSignal.timeout(3500);
+    const request = pollChzzkLiveStatus(channelId, {
+      nowMs: now,
+      fetchFn: (url, options) => fetchFn(url, {...options, signal:timeout}),
+    });
+    cached = {channelId, at:now, request};
+    return request;
+  };
+}
+
+async function latestLiveObservation(store, stateDir, channelId, now, preview) {
+  const local = await storedLiveObservation(store, stateDir, channelId, now);
+  if (!preview || (local && now - local.checkedAtMs < 55_000)) return local || {current:null};
+  const sample = await preview(channelId, now);
+  // A newer daemon observation, including CLOSE, wins during an in-flight request.
+  const recent = await storedLiveObservation(store, stateDir, channelId, Date.now());
+  if (recent && recent.checkedAtMs >= (sample ? Date.parse(sample.observedAtIso) : now)) return recent;
+  if (!sample) return {current:null};
+  if (sample.status !== 'OPEN') {
+    const ended = sample.closeDateKst && {startAt:sample.openDateKst, endAt:sample.closeDateKst};
+    return {current:null, ended};
+  }
+  return liveResponse(channelId, {status:'OPEN', liveId:sample.liveId || null,
+    checkedAtMs:Date.parse(sample.observedAtIso), openedAtMs:sample.openDateKst ? Date.parse(sample.openDateKst) : null}, {
+    title:sample.liveTitle, category:sample.liveCategoryValue, tags:sample.tags,
+    concurrentViewers:sample.concurrentUserCount, peakViewers:null,
+  });
+}
+
+async function storedLiveObservation(store, stateDir, channelId, now) {
+  const db = store.sqlite;
+  const row = db.prepare('SELECT status, live_id AS liveId, opened_at_ms AS openedAtMs, checked_at_ms AS checkedAtMs FROM live_observation WHERE id=1').get();
+  let session;
+  try {
+    session = JSON.parse(await readFile(join(stateDir, 'live-viewer-session.json'), 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+  }
+  if (session?.channelId && session.channelId !== channelId) session = null;
+  const closed = session?.active === false || session?.status === 'CLOSE';
+  const sample = closed ? session.lastEndedAtMs : session?.lastSampleMs ?? Date.parse(session?.observedAt);
+  const fresh = stamp => Number.isSafeInteger(stamp) && stamp <= now && now - stamp <= 300000;
+  const useSession = fresh(sample) && (closed || session?.active === true || session?.status === 'OPEN') &&
+    (!fresh(row?.checkedAtMs) || sample > row.checkedAtMs || (closed && sample === row.checkedAtMs));
+  if (!useSession && !fresh(row?.checkedAtMs)) return null;
+  const checkedAtMs = useSession ? sample : row.checkedAtMs;
+  if (useSession ? closed : row.status !== 'OPEN') return {current:null, checkedAtMs};
+  const liveId = (useSession ? session.liveId : row.liveId) || null;
+  const started = useSession ? Date.parse(session.startAt || session.startedAt) : row.openedAtMs;
+  const openedAtMs = Number.isSafeInteger(started) && started > 0 && started <= checkedAtMs ? started : null;
+  const current = {status:'OPEN', liveId, openedAtMs, checkedAtMs};
+  // Metadata can only enrich the same observed stream. It never extends its lifetime.
+  const same = useSession || (liveId && session?.liveId === liveId && !closed && fresh(sample));
+  const snap = !same && liveId && db.prepare(
+    'SELECT concurrent_viewers,live_title,live_category,live_tags_json FROM cva_dayline_live_snapshots ' +
+    'WHERE channel_id=? AND live_id=? AND observed_ms BETWEEN ? AND ? ORDER BY observed_ms DESC LIMIT 1'
+  ).get(channelId,liveId,now - 300000,checkedAtMs);
+  const tags = same ? session.activeTags || session.tags : JSON.parse(snap?.live_tags_json || '[]');
+  const count = same ? session.currentViewers ?? session.concurrentViewers : snap?.concurrent_viewers;
+  return liveResponse(channelId, current, {
+    title:(same ? session.title : snap?.live_title) || '',
+    category:(same ? session.category : snap?.live_category) || '',
+    tags:Array.isArray(tags) ? tags : [],
+    concurrentViewers:Number.isFinite(count) ? count : null,
+    peakViewers:same && Number.isFinite(session.peakViewers) ? session.peakViewers : null,
+  });
+}
+
+function liveResponse(channelId, current, metadata) {
+  const {liveId, checkedAtMs, openedAtMs} = current;
+  return {checkedAtMs, current, liveNow:{
+    ...metadata, active:true, channelId, liveId, checkedAtMs, startAt:openedAtMs ? new Date(openedAtMs).toISOString() : null,
+    liveUrl:/^[0-9a-f]{32}$/i.test(channelId) ? 'https://chzzk.naver.com/live/' + channelId : '',
+  }};
+}
+
 export async function startDaylineServer({
   workspace,
   host = '127.0.0.1',
   port = 18791,
   rootDir = undefined,
+  liveFetch,
+  youtubeCacheDir = youtubeUserCache(),
+  sweepStartedAt,
+  resumeSweep,
+  enableYoutubeConnect = false,
+  youtubeConnectController = null,
+  publicViewerOnly = false,
 } = {}) {
+  const preview = liveFetch ? viewerLivePreview(liveFetch) : null;
+  let witnessedStart;
   const paths = resolveWorkspacePaths(workspace);
   const engine = await loadSharedEngine(rootDir);
+  await syncWorkspaceViewerAssets(workspace, { rootDir }).catch(() => {});
   const store = await openDaylineStore(workspace, { rootDir });
-  const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
+  let wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
+  const readLatestWsCfg = async () => {
+    if (!existsSync(paths.configPath)) return wsCfg;
+    try {
+      wsCfg = JSON.parse(await readFile(paths.configPath, 'utf8'));
+    } catch {}
+    return wsCfg;
+  };
+  const sweepFile = join(paths.stateDir, 'youtube-resume.json');
+  let resuming = false;
+  let resumeFailed = false;
+  async function savedCollection() {
+    const state = await readProgress(sweepFile);
+    if (!state || state.startedAt !== sweepStartedAt ||
+        state.channel !== youtubeChannelKey((await readLatestWsCfg()).streamer)) return null;
+    const pending = resumeSweep && ['waiting','collecting','failed'].includes(state.status);
+    const paused = pending && !resuming && !await youtubeSlotBusy(sweepFile);
+    return {state,paused};
+  }
   const webDirReal = existsSync(paths.webDir) ? await realpath(paths.webDir) : null;
   const channelPackDirReal = existsSync(paths.channelPackDir) ? await realpath(paths.channelPackDir) : null;
   const studioDirReal = engine.layout.studioDir && existsSync(engine.layout.studioDir) ? await realpath(engine.layout.studioDir) : null;
   const viewerTemplateReal = existsSync(engine.layout.viewerTemplateDir) ? await realpath(engine.layout.viewerTemplateDir) : null;
   const studioCsrfToken = randomBytes(32).toString('hex');
   const studioLoopbackOnly = isAllowedLoopbackHost(host);
+  const allowLocalStudioSurface = studioLoopbackOnly && !publicViewerOnly;
 
-  async function loadChannelPack() {
-    const packFiles = [
-      join(paths.channelPackDir, 'streamer.config.json'),
-      join(paths.channelPackDir, 'taxonomy.json'),
-      join(paths.channelPackDir, 'curation-overrides.json'),
-    ];
-    if (packFiles.every((p) => existsSync(p))) {
-      const [streamer, taxonomy, curation] = await Promise.all(
-        packFiles.map(async (p) => JSON.parse(await readFile(p, 'utf8'))),
-      );
-      const scoringPath = join(paths.channelPackDir, 'scoring-profile.json');
-      const scoringProfile = existsSync(scoringPath)
-        ? JSON.parse(await readFile(scoringPath, 'utf8'))
-        : null;
-      return engine.channelPackLib.normalizeChannelPack({
-        schemaVersion: 1,
-        streamer,
-        taxonomy,
-        curation,
-        ...(scoringProfile ? { scoringProfile } : {}),
-      });
-    }
-    return null;
-  }
+  const loadChannelPack = async () => withReviewedGames(store, await readWorkspacePack(paths, engine));
 
   let boundPort = port;
   const responseCache = new Map();
   const staticCache = new Map();
+  const invalidateAfterStudioWrite = async (refreshTax = false) => {
+    responseCache.clear();
+    staticCache.clear();
+    if (refreshTax) {
+      const buckets = await readActivityBuckets(store.DB);
+      await syncTaxonomyAndPackFiles(paths.root, { ...buckets, exclusiveBuckets: true, rootDir });
+    }
+    await refreshWorkspaceSeedSnapshot(workspace, { rootDir }).catch(() => {});
+  };
+  const ytConnect = youtubeConnectController || createYoutubeConnectController({
+    workspace,
+    store,
+    rootDir,
+    onMutated: () => invalidateAfterStudioWrite(true),
+  });
   const readRevision = async () => {
     try {
       return await engine.discoveryStore.computeCorpusRevision(store.DB);
@@ -299,15 +497,56 @@ export async function startDaylineServer({
         return sendJson(res, 403, { error: 'FORBIDDEN_PATH' }, {}, req);
       }
 
+      const proxiedRequest = isProxiedRequest(req);
+      const hardViewerOnly = !allowLocalStudioSurface || proxiedRequest || !isLoopbackSocketAddress(req.socket?.remoteAddress);
+      const viewerPreviewQuery = url.searchParams.get('viewer') === '1';
+      const isViewerSurfaceRequest = hardViewerOnly || viewerPreviewQuery;
+      const isBlockedRootStudioAsset = hardViewerOnly && (
+        url.pathname === '/studio.css'
+        || url.pathname === '/studio-curation-ui.js'
+        || url.pathname === '/studio-client.js'
+        || url.pathname === '/quick-plan.js'
+      );
+
+      if (isBlockedRootStudioAsset) {
+        return sendJson(res, 403, { error: 'FORBIDDEN_VIEWER_MODE' }, {}, req);
+      }
+
       if (url.pathname.startsWith('/api/studio') || url.pathname === '/studio' || url.pathname.startsWith('/studio/')) {
-        if (!studioLoopbackOnly || !isLoopbackSocketAddress(req.socket?.remoteAddress)) {
-          return sendJson(res, 403, { error: 'STUDIO_LOOPBACK_ONLY' }, {}, req);
+        if (hardViewerOnly) {
+          return sendJson(res, 403, {
+            error: (publicViewerOnly || proxiedRequest) ? 'FORBIDDEN_VIEWER_MODE' : 'STUDIO_LOOPBACK_ONLY',
+          }, {}, req);
         }
         if (url.pathname === '/studio' && ['GET', 'HEAD'].includes(req.method || '')) {
           res.writeHead(308, { ...LOCAL_SECURITY_HEADERS, Location: `/studio/${url.search}` });
           return res.end();
         }
         if (url.pathname.startsWith('/api/studio')) {
+          if (url.pathname === '/api/studio/youtube-progress' && req.method === 'GET' && sweepStartedAt) {
+            const headers = {'Cache-Control':'no-store'};
+            const job = await savedCollection();
+            if (!job) return sendJson(res,200,null,headers);
+            const {state,paused} = job;
+            const count = list => list.reduce((total,v) => total + (Number.isSafeInteger(v?.count) ? v.count : 0),0);
+            const videos = Array.isArray(state.videos) ? state.videos : [];
+            return sendJson(res,200,{
+              status:state.status, stage:state.stage, nextAt:state.nextAt,
+              ...(paused ? {resumeId:sweepStartedAt,resumeFailed} : {}),
+              ...(resuming ? {inApp:true} : {}),
+              from:state.from, end:state.end, total:count(videos),
+              edits:count(videos.filter(v=>v.kind === 'youtube_edit')),
+              replays:count(videos.filter(v=>v.kind === 'youtube_full_replay')),
+              shorts:count(videos.filter(v=>v.kind === 'youtube_short')),
+              feedOnly:Boolean(state.catalog?.feedOnly), partial:Boolean(state.catalog?.partialListing),
+              pendingDates:state.catalog?.pendingDateChecks || 0,
+              recheckList:state.catalog?.recheckList || 0,
+              missingFromList:state.catalog?.missingFromList || 0,
+              missingFromWatch:state.catalog?.missingFromWatch || 0,
+              editsToReview:Number.isSafeInteger(state.review?.editsToReview) ? state.review.editsToReview : 0,
+              listChecked:Boolean(state.catalog?.exhausted),
+            },headers);
+          }
           if (url.pathname === '/api/studio/session' && req.method === 'GET') {
             return sendJson(res, 200, {
               ok: true,
@@ -318,15 +557,43 @@ export async function startDaylineServer({
               publicBaseUrl: wsCfg?.pages?.publicBaseUrl || wsCfg?.publicBaseUrl || '',
             }, {}, req);
           }
+          if (url.pathname === '/api/studio/youtube-connect/status' && req.method === 'GET') {
+            const status = await ytConnect.getStatus({
+              refreshGcloud: url.searchParams.get('refresh') === '1',
+            });
+            return sendJson(res, 200, status, { 'Cache-Control': 'no-store' }, req);
+          }
+          if (url.pathname === '/api/studio/youtube-connect/preview' && req.method === 'GET') {
+            const preview = ytConnect.previewSetup ? await ytConnect.previewSetup({ refresh: true }) : { ok: true };
+            return sendJson(res, 200, preview, { 'Cache-Control': 'no-store' }, req);
+          }
           if (url.pathname === '/api/studio/overview' && req.method === 'GET') {
+            const latestCfg = await readLatestWsCfg();
             const payload = await engine.studioApi.getStudioOverview(store.DB, url.searchParams, {
-              streamerName: wsCfg?.streamer?.name || 'Creator',
+              streamerName: latestCfg?.streamer?.name || 'Creator',
             });
             return sendJson(res, 200, payload, {}, req);
           }
           if (url.pathname === '/api/studio/cafe-browser-status' && req.method === 'GET') {
             const status = await getLocalCafeBrowserStatus(workspace);
             return sendJson(res, 200, status, {}, req);
+          }
+          if (url.pathname === '/api/studio/cafe-watch-state' && req.method === 'GET') {
+            const status = await getCafeWatchState(workspace);
+            return sendJson(res, 200, { ok: true, ...status }, {}, req);
+          }
+          if (url.pathname === '/api/studio/automation/status' && req.method === 'GET') {
+            const status = getAutomationOverview(workspace, { store, liveServerRunning: true });
+            if (url.searchParams.get('includeCounts') === '0') {
+              return sendJson(res, 200, await status, {}, req);
+            }
+            const [autoStatus, overview] = await Promise.all([
+              status,
+              readLatestWsCfg().then((latestCfg) => engine.studioApi.getStudioOverview(store.DB, new URLSearchParams(), {
+                streamerName: latestCfg?.streamer?.name || 'Creator',
+              })),
+            ]);
+            return sendJson(res, 200, { ...autoStatus, counts: overview.counts }, {}, req);
           }
           if (req.method !== 'POST') {
             return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, POST' }, req);
@@ -344,27 +611,12 @@ export async function startDaylineServer({
 
           const streamerName = wsCfg?.streamer?.name || 'Creator';
           const channelId = wsCfg?.streamer?.channelId || '';
-          const invalidateAfterStudioWrite = async (refreshTax = false) => {
-            responseCache.clear();
-            staticCache.clear();
-            if (refreshTax) {
-              const { results: liveActs } = await store.DB.prepare(
-                `SELECT activity_id, activity_type, source_ids_json FROM dayline_activities WHERE withdrawn = 0`,
-              ).all().catch(() => ({ results: [] }));
-              const buckets = { storyIds: [], collabIds: [], serverIds: [], tournamentIds: [], watchpartyIds: [] };
-              for (const r of liveActs || []) {
-                let sIds = [];
-                try { sIds = JSON.parse(r.source_ids_json || '[]'); } catch {}
-                if (sIds.includes('watchparty')) buckets.watchpartyIds.push(r.activity_id);
-                else if (r.activity_type === 'event') buckets.storyIds.push(r.activity_id);
-                else if (r.activity_type === 'collab') buckets.collabIds.push(r.activity_id);
-                else if (r.activity_type === 'server') buckets.serverIds.push(r.activity_id);
-                else if (r.activity_type === 'tournament') buckets.tournamentIds.push(r.activity_id);
-              }
-              await syncTaxonomyAndPackFiles(paths.root, { ...buckets, exclusiveBuckets: true, rootDir }).catch(() => {});
-            }
-            await refreshWorkspaceSeedSnapshot(workspace, { rootDir }).catch(() => {});
-          };
+
+          if (url.pathname === '/api/studio/youtube-connect/start') {
+            const body = await readJsonBody(req, 4096);
+            const status = await ytConnect.start(body);
+            return sendJson(res, 200, status, { 'Cache-Control': 'no-store' }, req);
+          }
 
           if (url.pathname === '/api/studio/images') {
             const rawBuf = await readRequestBuffer(req, MAX_STUDIO_IMAGE_BYTES);
@@ -373,11 +625,136 @@ export async function startDaylineServer({
             });
             return sendJson(res, 200, upRes, {}, req);
           }
+          if (url.pathname === '/api/studio/youtube-resume' && resumeSweep) {
+            const body = await readJsonBody(req,256);
+            const job = await savedCollection();
+            if (!job?.paused || resuming || body?.resumeId !== sweepStartedAt) {
+              return sendJson(res,409,{error:'YOUTUBE_RESUME_CONFLICT'}, {}, req);
+            }
+            // Only the original local job is resumable. No paths, flags or URLs from the request.
+            resuming = true;
+            resumeFailed = false;
+            resumeSweep(job.state).catch(() => { resumeFailed = true; }).finally(() => { resuming = false; });
+            return sendJson(res,202,{ok:true}, {'Cache-Control':'no-store'}, req);
+          }
           const body = await readJsonBody(req);
           if (url.pathname === '/api/studio/plan/upsert') {
             const out = await engine.studioApi.upsertSchedulePlanOp(store.DB, body, { streamerName, editorEmail: 'local-studio' });
             await invalidateAfterStudioWrite(false);
             return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/plan/batch-upsert') {
+            const out = await engine.studioApi.batchUpsertSchedulePlansOp(store.DB, body, { streamerName, editorEmail: 'local-studio' });
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/plan/quick-mutate') {
+            const out = await engine.studioApi.moveOrCloneSchedulePlanOp(store.DB, body, { streamerName, editorEmail: 'local-studio' });
+            await invalidateAfterStudioWrite(false);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/resolve-link') {
+            const rawUrl = String(body?.url || '').trim();
+            const targetDate = String(body?.targetDate || '').trim();
+            let parsed;
+            try { parsed = new URL(rawUrl); } catch { return sendJson(res, 400, { error: 'INVALID_LINK' }, {}, req); }
+            if (parsed.protocol !== 'https:') return sendJson(res, 400, { error: 'INVALID_LINK' }, {}, req);
+            const host = parsed.hostname.toLowerCase();
+            const p = parsed.pathname;
+            let resolved = null;
+
+            if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(host)) {
+              const videoId = host === 'youtu.be'
+                ? p.slice(1).split('/')[0]
+                : (p === '/watch' ? parsed.searchParams.get('v') : p.match(/^\/(?:live|shorts)\/([A-Za-z0-9_-]{11})$/)?.[1]);
+              if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) {
+                return sendJson(res, 400, { error: 'INVALID_LINK' }, {}, req);
+              }
+              const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+              const row = await store.DB.prepare(
+                `SELECT video_id, video_kind, title, published_on, metadata_json FROM dayline_archive_videos WHERE platform = 'youtube' AND video_id = ? LIMIT 1`,
+              ).bind(videoId).first().catch(() => null);
+              let label = row?.title || '';
+              let thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+              let relation = row?.video_kind === 'youtube_full_replay' ? 'broadcast_replay' : 'broadcast_edit';
+              let publishedOn = row?.published_on || '';
+              if (!label && !await youtubePauseUntil(paths.stateDir, Date.now(), false, youtubeCacheDir)) {
+                try {
+                  const oe = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`, {
+                    signal: AbortSignal.timeout(4000), redirect: 'error', credentials: 'omit',
+                  });
+                  if (oe.ok) {
+                    const data = await oe.json();
+                    label = String(data?.title || '').trim();
+                    if (data?.thumbnail_url) thumbnailUrl = String(data.thumbnail_url);
+                  } else {
+                    if ([401,403,429].includes(oe.status) || (oe.status >= 500 && oe.headers.has('retry-after'))) {
+                      const now = Date.now();
+                      await youtubePauseUntil(paths.stateDir,now,true,youtubeCacheDir,retryDelay(oe.headers,now));
+                    }
+                    await oe.body?.cancel();
+                  }
+                } catch {
+                  // The link still works when its optional title is unavailable.
+                }
+              }
+              if (publishedOn && targetDate && publishedOn === targetDate && /풀|replay|full/i.test(label) === false) {
+                relation = 'broadcast_edit';
+              }
+              resolved = {
+                kind: 'youtube',
+                videoId,
+                url: canonicalUrl,
+                label: (label || '유튜브 영상').slice(0, 80),
+                relation,
+                ...(publishedOn ? { publishedOn } : {}),
+                thumbnailUrl,
+              };
+            } else if (host === 'chzzk.naver.com' && /^\/video\/\d+$/.test(p)) {
+              const vidNo = p.slice('/video/'.length);
+              const canonicalUrl = `https://chzzk.naver.com/video/${vidNo}`;
+              const row = await store.DB.prepare(
+                `SELECT title, details_json FROM broadcast_records WHERE record_id = ? LIMIT 1`,
+              ).bind(vidNo).first().catch(() => null);
+              let label = row?.title || '';
+              let thumbnailUrl = '';
+              if (!label) {
+                try {
+                  const resApi = await fetch(`https://api.chzzk.naver.com/service/v2/videos/${vidNo}`, {
+                    headers: { 'User-Agent': 'CVA-Dayline/1.0' },
+                    signal: AbortSignal.timeout(4000),
+                  });
+                  if (resApi.ok) {
+                    const payload = await resApi.json();
+                    label = String(payload?.content?.videoTitle || '').trim();
+                    thumbnailUrl = String(payload?.content?.thumbnailImageUrl || '').trim();
+                  }
+                } catch {}
+              }
+              resolved = {
+                kind: 'chzzk',
+                videoId: vidNo,
+                url: canonicalUrl,
+                label: (label || '치지직 다시보기').slice(0, 80),
+                thumbnailUrl,
+              };
+            } else if (host === 'cafe.naver.com') {
+              const m = p.match(/^\/(?:f-e|ca-fe)\/cafes\/(\d+)\/articles\/(\d+)$/);
+              const club = m?.[1] || (p === '/ArticleRead.nhn' ? parsed.searchParams.get('clubid') : null);
+              const article = m?.[2] || (p === '/ArticleRead.nhn' ? parsed.searchParams.get('articleid') : null);
+              if (!/^\d+$/.test(club || '') || !/^\d+$/.test(article || '')) {
+                return sendJson(res, 400, { error: 'INVALID_LINK' }, {}, req);
+              }
+              resolved = {
+                kind: 'cafe',
+                url: `https://cafe.naver.com/f-e/cafes/${club}/articles/${article}`,
+                label: '네이버 카페 공지',
+                thumbnailUrl: '',
+              };
+            } else {
+              return sendJson(res, 400, { error: 'INVALID_LINK' }, {}, req);
+            }
+            return sendJson(res, 200, { ok: true, link: resolved }, {}, req);
           }
           if (url.pathname === '/api/studio/plan/remove') {
             const out = await engine.studioApi.removeSchedulePlanOp(store.DB, body, { streamerName, editorEmail: 'local-studio' });
@@ -449,6 +826,92 @@ export async function startDaylineServer({
             responseCache.clear();
             return sendJson(res, 200, out, {}, req);
           }
+          if (url.pathname === '/api/studio/cafe-watch-dismiss') {
+            const out = await dismissCafePendingCandidates(workspace, Array.isArray(body?.candidateIds) ? body.candidateIds : ['__ALL__']);
+            return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/automation/save') {
+            const windowsScheduleEnabled = body?.windowsScheduleEnabled;
+            if (!body || typeof body !== 'object' || Array.isArray(body) ||
+                ['startupEnabled', 'configureLlm'].some(key => body[key] !== undefined && typeof body[key] !== 'boolean')) {
+              return sendJson(res, 400, { error: 'INVALID_AUTOMATION_SETTING' }, {}, req);
+            }
+            try {
+              validateWindowsTaskOptions(body);
+            } catch (error) {
+              return sendJson(res, 400, { error: error.message }, {}, req);
+            }
+            if ((windowsScheduleEnabled || body.installOsTask || body.uninstallOsTask) && body.configureLlm === false) {
+              return sendJson(res, 400, { error: 'WINDOWS_SCHEDULE_REQUIRES_TOOL_SETTINGS' }, {}, req);
+            }
+            if (body?.cafe && typeof body.cafe === 'object') {
+              const latestCfg = await readLatestWsCfg();
+              const cafe = {
+                ...(latestCfg.cafe || {}),
+                enabled: Boolean(body.cafe.enabled),
+                noticeBoardUrl: String(body.cafe.noticeBoardUrl || '').trim(),
+                designatedAuthor: String(body.cafe.designatedAuthor || '').trim(),
+                applyMode: body.cafe.applyMode === 'auto_apply' ? 'auto_apply' : 'banner_confirm',
+                pollIntervalMinutes: Math.max(5, Math.min(180, Number(body.cafe.pollIntervalMinutes || 30))),
+              };
+              const nextCfg = { ...latestCfg, cafe };
+              await writeFile(paths.configPath, JSON.stringify(nextCfg, null, 2) + '\n', 'utf8');
+              wsCfg = nextCfg;
+            }
+
+            if (body?.startupEnabled !== undefined && process.platform === 'win32') {
+              try {
+                configureWindowsStartup({ enable: body.startupEnabled, workspace, port: boundPort });
+              } catch (error) {
+                const reason = {
+                  WIDGET_STARTUP_SCOPE_CONFLICT: '다른 달력의 자동 시작이 등록되어 있습니다. 기존 달력에서 먼저 해제해 주세요.',
+                  DESKTOP_WIDGET_EXE_MISSING: '바탕화면 위젯을 먼저 설치해 주세요.',
+                  DESKTOP_WIDGET_CLI_MISSING: '설치한 위젯의 실행 파일을 찾을 수 없습니다. 위젯을 다시 설치해 주세요.',
+                }[error.message];
+                return sendJson(res, 409, { error: reason || 'Windows의 위젯 자동 시작 설정을 변경하지 못했습니다.' }, {}, req);
+              }
+            }
+            let windowsTasksRegistered;
+            if (body?.configureLlm !== false) {
+              const automation = await generateAutomationConfigs(workspace, {
+                llm: String(body?.llm || 'all'),
+                time: String(body?.dailyTime || '12:00'),
+                writeFiles: true,
+                installOsTask: body.installOsTask,
+                uninstallOsTask: body.uninstallOsTask,
+                windowsScheduleEnabled,
+                rootDir,
+              });
+              windowsTasksRegistered = automation.windowsTasksRegistered;
+            } else if (windowsScheduleEnabled === false) {
+              const latestCfg = await readLatestWsCfg();
+              await disableStudioWindowsSchedule(workspace, latestCfg?.streamer?.slug);
+              windowsTasksRegistered = [];
+            }
+            const status = await getAutomationOverview(workspace, { store, liveServerRunning: true, windowsTasksRegistered });
+            return sendJson(res, 200, status, {}, req);
+          }
+          if (url.pathname === '/api/studio/automation/run-now') {
+            const target = String(body?.target || 'sync');
+            let actionResult = null;
+            if (target === 'cafe') {
+              actionResult = await pollCafeNoticeBoard(workspace, {
+                enabled: true,
+                applyMode: 'banner_confirm',
+                forceRescan: true,
+                rootDir,
+              });
+            } else if (target === 'poller') {
+              actionResult = await scaffoldCloudflareLivePoller(workspace, {
+                outDir: join(paths.root, 'dayline-poller'),
+              });
+            } else {
+              actionResult = await runSyncOnce(workspace, { rootDir, youtubeCacheDir });
+              await invalidateAfterStudioWrite(false);
+            }
+            const status = await getAutomationOverview(workspace, { store, liveServerRunning: true });
+            return sendJson(res, 200, { ok: true, target, actionResult, status }, {}, req);
+          }
           if (url.pathname === '/api/studio/collab-find') {
             const localFeed = await engine.publicScheduleFeed.buildPublicScheduleFeed(store.DB, {
               streamer: streamerName,
@@ -489,8 +952,15 @@ export async function startDaylineServer({
       }
 
       if (url.pathname === '/api/health') {
+        if (isViewerSurfaceRequest) {
+          return sendJson(res, 200, {
+            ok: true, mode: 'local-api', viewerOnly: true,
+          }, { 'Cache-Control': 'no-store' }, req);
+        }
         const daemonState = await store.getDaemonState();
-        return sendJson(res, 200, { ok: true, mode: 'local-api', daemonState }, {}, req);
+        return sendJson(res, 200, {
+          ok: true, mode: 'local-api', viewerOnly: false, workspaceId: widgetWorkspaceId(paths.root), daemonState,
+        }, { 'Cache-Control': 'no-store' }, req);
       }
       if (url.pathname === '/api/period') {
         const rev = await readRevision();
@@ -500,15 +970,20 @@ export async function startDaylineServer({
         if (hit !== undefined) {
           return sendJson(res, 200, hit, { 'X-Dayline-Cache': 'HIT', ...pubHeaders }, req);
         }
-        const rawReq = url.searchParams.get('raw') === '1';
-        if (rawReq) url.searchParams.delete('raw');
+        const rawReq = !isViewerSurfaceRequest && url.searchParams.get('raw') === '1';
+        if (url.searchParams.has('raw')) url.searchParams.delete('raw');
         const channelPack = await loadChannelPack();
+        const webImagesDir = join(paths.webDir, 'images');
+        const tplImagesDir = join(engine.layout.viewerTemplateDir, 'images');
         const payload = await engine.periodApi.publicPeriod(
           store.DB,
           url.searchParams,
           Date.now(),
           null,
-          channelPack ? { channelPack } : {},
+          {
+            ...(channelPack ? { channelPack } : {}),
+            hasImageFile: (imgId) => hasArtworkFileOnDisk(imgId, webImagesDir, tplImagesDir),
+          },
         );
         const wirePayload = rawReq ? payload : engine.periodApi.compactPeriodPayload(payload);
         return sendCachedJson(res, req, rev, cacheKey, wirePayload, pubHeaders);
@@ -527,6 +1002,7 @@ export async function startDaylineServer({
           url.searchParams,
           channelPack ? { channelPack } : {},
         );
+        orderCalendarReplays(payload.items);
         return sendCachedJson(res, req, rev, cacheKey, payload, pubHeaders);
       }
       if (url.pathname === '/api/archive') {
@@ -591,8 +1067,9 @@ export async function startDaylineServer({
         const row = await store.DB.prepare(
           'SELECT published_version, published_json, published_at FROM schedule_state WHERE id = 1'
         ).first();
+        const withdrawnKeys = row?.published_json ? await collectWithdrawnKeys(store) : new Set();
         return sendCachedJson(res, req, rev, '/api/schedule', {
-          schedule: row?.published_json ? JSON.parse(row.published_json) : null,
+          schedule: row?.published_json ? sanitizeScheduleLinks(JSON.parse(row.published_json), withdrawnKeys) : null,
           version: row?.published_version || 0,
           publishedAt: row?.published_at || null,
         }, { 'X-Corpus-Revision': rev });
@@ -610,13 +1087,14 @@ export async function startDaylineServer({
           return sendJson(res, 200, hit, { 'X-Dayline-Cache': 'HIT', ...pubHeaders }, req);
         }
         const isGreetingOrEmpty = (t) => {
-          const s = String(t || '').trim();
-          return !s || /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|ㅎㅇ|하이|안녕(?:하세요|하세기|하세욤)?|안뇽|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(s);
+          const s = String(t || '').normalize('NFKC').trim();
+          if (!s || /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|ㅎㅇ|하이|안녕(?:하세요|하세기|하세욤)?|안뇽|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(s)) {
+            return true;
+          }
+          const core = s.match(/[\uAC00-\uD7A3\u3131-\u318E\u3040-\u30FF\u4E00-\u9FFFA-Za-z0-9]/g) || [];
+          return core.length < 2;
         };
-        const isRealTitle = (t) => {
-          const s = String(t || '').trim();
-          return Boolean(s && !/^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보)$/.test(s));
-        };
+        const isRealTitle = (t) => !isGreetingOrEmpty(t);
         let results;
         try {
           ({ results } = await store.DB.prepare(`
@@ -638,25 +1116,46 @@ export async function startDaylineServer({
             ORDER BY start_at ASC LIMIT 2000
           `).bind(month + '-%', Date.now()).all());
         }
+        const [pack, withdrawnKeys] = await Promise.all([loadChannelPack(), collectWithdrawnKeys(store)]);
         const records = (results || []).flatMap(({ visualJson, detailsJson, curatedTitle, vodTitle, activityTitle, activityType, curationWithdrawn, ...r }) => {
           const details = JSON.parse(detailsJson || '{}');
-          if (details?.withdrawn === true || curationWithdrawn === 1) return [];
+          if (details?.withdrawn === true || curationWithdrawn === 1 || withdrawnKeys.has(r.id) || withdrawnKeys.has(`${r.source}:${r.id}`) || (details.broadcastId && withdrawnKeys.has(details.broadcastId))) return [];
           const cTitle = isRealTitle(curatedTitle) ? String(curatedTitle).trim() : '';
           const vTitle = isRealTitle(vodTitle) ? String(vodTitle).trim() : '';
           const aTitle = typeof activityTitle === 'string' && activityTitle.trim() ? activityTitle.trim() : '';
           const aType = typeof activityType === 'string' && activityType.trim() ? activityType.trim() : '';
+          const visual = JSON.parse(visualJson || '{}');
           const rawTitle = r.title;
+          const changeFallbackTitle = Array.isArray(details.changes)
+            ? details.changes.map(c => (isRealTitle(c?.title) ? String(c.title).trim() : '')).find(Boolean) || ''
+            : '';
+          const catFallbackLabel = (() => {
+            const cats = [r.category, ...(Array.isArray(details.changes) ? details.changes.map(c => c?.category) : [])]
+              .map(c => String(c || '').trim())
+              .filter(c => c && !/^(?:unknown|미분류)$/i.test(c))
+              .map(c => (/^(?:talk|just\s*chatting)$/i.test(c) ? '저챗 · 소통' : c));
+            return [...new Set(cats)].slice(0, 3).join(' · ');
+          })();
           let resolvedTitle = rawTitle;
           if (cTitle && (cTitle !== rawTitle || isGreetingOrEmpty(rawTitle))) resolvedTitle = cTitle;
           else if (vTitle && isGreetingOrEmpty(rawTitle)) resolvedTitle = vTitle;
-          else if (!isRealTitle(rawTitle) && (cTitle || vTitle)) resolvedTitle = cTitle || vTitle;
+          else if (isGreetingOrEmpty(rawTitle) && (changeFallbackTitle || catFallbackLabel)) {
+            resolvedTitle = changeFallbackTitle || catFallbackLabel;
+          } else if (!isRealTitle(rawTitle) && (cTitle || vTitle || changeFallbackTitle || catFallbackLabel)) {
+            resolvedTitle = cTitle || vTitle || changeFallbackTitle || catFallbackLabel;
+          }
+          const gameLabel = recordGameLabel(r, details, pack, visual);
           return [{
             ...r,
-            ...details,
-            visual: JSON.parse(visualJson || '{}'),
+            ...engine.archiveApi.sanitizePublicRecordDetails(details),
+            links: stripWithdrawnFromRecordLinks(details.links || [], withdrawnKeys),
+            clockKnown: details.clockKnown !== false,
+            ...(details.recoveredFromDeletedChzzk || r.source === 'youtube_replay' ? { reconstructed: true } : {}),
+            visual,
+            ...gameLabel,
             title: resolvedTitle,
             ...(resolvedTitle !== rawTitle ? { rawTitle } : {}),
-            ...(cTitle ? { displayTitle: cTitle } : {}),
+            ...(cTitle || (resolvedTitle !== rawTitle && resolvedTitle) ? { displayTitle: cTitle || resolvedTitle } : {}),
             ...(aTitle ? { activityTitle: aTitle } : {}),
             ...(aType ? { activityType: aType } : {}),
           }];
@@ -667,10 +1166,14 @@ export async function startDaylineServer({
         const { results } = await store.DB.prepare(
           'SELECT game_name AS name, image_id AS imageId FROM schedule_game_artwork ORDER BY game_key'
         ).all();
+        const webImagesDir = join(paths.webDir, 'images');
+        const tplImagesDir = join(engine.layout.viewerTemplateDir, 'images');
+        const hasDiskImg = (imgId) => hasArtworkFileOnDisk(imgId, webImagesDir, tplImagesDir);
+        const filteredRows = (results || []).filter((row) => hasDiskImg(row?.imageId));
         const mergedMap = new Map();
         try {
           const contentHelpers = await import(pathToFileURL(join(engine.layout.viewerTemplateDir, 'content.js')).href);
-          for (const row of results || []) {
+          for (const row of filteredRows) {
             const key = contentHelpers.gameArtworkKey(row?.name || '');
             if (key && row?.imageId && !mergedMap.has(key)) mergedMap.set(key, { name: row.name, imageId: row.imageId });
           }
@@ -678,6 +1181,7 @@ export async function startDaylineServer({
           const sched = schedRow?.published_json ? JSON.parse(schedRow.published_json) : null;
           for (const ev of sched?.events || []) {
             if (!ev || ev.kind === 'off' || !ev.visual?.imageId || contentHelpers.isSharedArtwork(ev.visual.imageId)) continue;
+            if (!hasDiskImg(ev.visual.imageId)) continue;
             const name = contentHelpers.normalizeGameName(ev.gameName || ev.visual?.displayName || contentHelpers.extractNamedActivityPrefix(ev.title || ''));
             const key = name ? contentHelpers.gameArtworkKey(name) : '';
             if (key && !contentHelpers.sharedGameArtwork(name) && !mergedMap.has(key)) {
@@ -686,152 +1190,40 @@ export async function startDaylineServer({
           }
           return sendJson(res, 200, { games: [...mergedMap.values()] });
         } catch {
-          return sendJson(res, 200, { games: results || [] });
+          return sendJson(res, 200, { games: filteredRows });
         }
       }
       if (url.pathname === '/api/observations') {
         const month = url.searchParams.get('month') || '';
         const nowMs = Date.now();
         const channelId = wsCfg?.streamer?.channelId || '';
-        const kstDateFromMs = (ms) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
-        const days = [];
-        let current = null;
-        let liveNow = null;
-
-        const sessionPath = join(paths.stateDir, 'live-viewer-session.json');
-        if (existsSync(sessionPath)) {
-          try {
-            const sess = JSON.parse(await readFile(sessionPath, 'utf8'));
-            const sessMs = Number(sess?.lastSampleMs || Date.parse(sess?.observedAt || '') || 0);
-            const isSessActive = sess?.active === true || String(sess?.status || '').toUpperCase() === 'OPEN';
-            if (isSessActive && (!sessMs || nowMs - sessMs <= 15 * 60_000)) {
-              const effChannelId = sess.channelId || channelId;
-              const effViewers = sess.currentViewers ?? sess.concurrentViewers;
-              liveNow = {
-                active: true,
-                liveId: sess.liveId || '',
-                channelId: effChannelId,
-                title: sess.title || '',
-                category: sess.category || '',
-                tags: Array.isArray(sess.activeTags) ? sess.activeTags : (Array.isArray(sess.tags) ? sess.tags : []),
-                concurrentViewers: Number.isFinite(Number(effViewers)) ? Number(effViewers) : null,
-                peakViewers: Number.isFinite(Number(sess.peakViewers)) ? Number(sess.peakViewers) : null,
-                startAt: sess.startAt || sess.startedAt || null,
-                checkedAtMs: sessMs || nowMs,
-                liveUrl: /^[0-9a-f]{32}$/i.test(effChannelId) ? `https://chzzk.naver.com/live/${effChannelId}` : '',
-              };
-              const openedMs = Date.parse(sess.startAt || sess.startedAt || '');
-              current = {
-                status: 'OPEN',
-                liveId: sess.liveId || null,
-                openedAtMs: Number.isFinite(openedMs) ? openedMs : nowMs,
-                checkedAtMs: sessMs || nowMs,
-              };
+        try {
+          const [live, days] = await Promise.all([
+            latestLiveObservation(store, paths.stateDir, channelId, nowMs, preview),
+            /^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month) ? calendarDays(store, month, nowMs) : [],
+          ]);
+          // Offline viewers don't write the archive. Fill the interval between
+          // a verified CLOSE and VOD publication without synthesizing a replay.
+          const {ended, current, liveNow} = live;
+          if (ended) includeEndedBroadcast(days, month, ended, nowMs);
+          // A viewer-only session may see OPEN then CLOSE without either a VOD
+          // or an end time. Remember just the observed start day in memory.
+          if (current?.openedAtMs) witnessedStart = {channelId, date:toKstDate(current.openedAtMs)};
+          if (!current && witnessedStart?.channelId === channelId && witnessedStart.date.slice(0,7) === month) {
+            const day = days.find(d=>d.date === witnessedStart.date);
+            if (!day) {
+              days.push({date:witnessedStart.date, status:'broadcast', started:true});
+              days.sort((a,b)=>a.date.localeCompare(b.date));
+            } else if (!day.started) {
+              day.status='broadcast';
+              day.started=true;
+              delete day.reason;
             }
-          } catch {}
+          }
+          return sendJson(res, 200, {month, days, current, liveNow}, {'Cache-Control':'no-store'});
+        } catch {
+          return sendJson(res, 500, { error: 'OBSERVATIONS_UNAVAILABLE' });
         }
-
-        if (/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) {
-          try {
-            const monthStart = Date.parse(`${month}-01T00:00:00+09:00`);
-            const monthEnd = Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1) - 9 * 3_600_000;
-            const monthEndStr = `${kstDateFromMs(monthEnd)}T00:00:00+09:00`;
-            const [curRow, dayRows, recRows] = await Promise.all([
-              store.DB.prepare('SELECT status, live_id AS liveId, opened_at_ms AS openedAtMs, checked_at_ms AS checkedAtMs FROM live_observation WHERE id = 1').first().catch(() => null),
-              store.DB.prepare('SELECT * FROM live_observation_days WHERE date LIKE ? ORDER BY date').bind(`${month}-%`).all().catch(() => ({ results: [] })),
-              store.DB.prepare(
-                `SELECT br.source, COALESCE(json_extract(br.details_json,'$.broadcastStartAt'), br.start_at) AS start_at, br.end_at, br.updated_at
-                 FROM broadcast_records br
-                 WHERE br.ended_ms > ? AND br.ended_ms <= ?
-                   AND COALESCE(json_extract(br.details_json,'$.broadcastStartAt'), br.start_at) < ?
-                   AND COALESCE(json_extract(br.details_json,'$.withdrawn'), 0) <> 1
-                   AND NOT EXISTS (
-                     SELECT 1 FROM dayline_curations dc
-                     WHERE dc.withdrawn = 1
-                       AND dc.broadcast_key IN ('chzzk:' || br.record_id, 'record:' || br.source || ':' || br.record_id)
-                   )`,
-              ).bind(monthStart, nowMs, monthEndStr).all().catch(() => ({ results: [] })),
-            ]);
-            if (!current && curRow?.status === 'OPEN') {
-              current = curRow;
-            }
-            if (!liveNow && curRow?.status === 'OPEN') {
-              const latestSnap = await store.DB.prepare(
-                `SELECT live_id, observed_ms, concurrent_viewers, live_title, live_category, live_tags_json
-                 FROM cva_dayline_live_snapshots
-                 WHERE observed_ms >= ?
-                 ORDER BY observed_ms DESC LIMIT 1`,
-              ).bind(nowMs - 6 * 3_600_000).first().catch(() => null);
-              if (latestSnap) {
-                let snapTags = [];
-                try { snapTags = JSON.parse(latestSnap.live_tags_json || '[]'); } catch { snapTags = []; }
-                liveNow = {
-                  active: true,
-                  liveId: latestSnap.live_id || curRow.liveId || '',
-                  channelId,
-                  title: latestSnap.live_title || '',
-                  category: latestSnap.live_category || '',
-                  tags: Array.isArray(snapTags) ? snapTags : [],
-                  concurrentViewers: Number.isFinite(Number(latestSnap.concurrent_viewers)) ? Number(latestSnap.concurrent_viewers) : null,
-                  peakViewers: null,
-                  startAt: Number.isFinite(Number(curRow.openedAtMs)) ? new Date(curRow.openedAtMs).toISOString() : null,
-                  checkedAtMs: Number(latestSnap.observed_ms || curRow.checkedAtMs || nowMs),
-                  liveUrl: /^[0-9a-f]{32}$/i.test(channelId) ? `https://chzzk.naver.com/live/${channelId}` : '',
-                };
-              }
-            }
-            const byDate = new Map();
-            for (const row of dayRows?.results || []) {
-              let ev = {};
-              try { ev = JSON.parse(row.evidence_json || '{}'); } catch { ev = {}; }
-              const start = Date.parse(`${row.date}T00:00:00+09:00`);
-              const end = start + 86_400_000;
-              const status = row.had_open ? 'broadcast' : 'unverified';
-              const overnight = Boolean(row.overnight);
-              const ids = Array.isArray(ev.liveIds) ? ev.liveIds.filter(Boolean) : [];
-              const started = !row.had_open ? false : (!overnight || (ev.openChecks > 0 && ids.length > 1) ? true : (ev.openChecks > 0 && overnight && ids.length <= 1 ? false : null));
-              byDate.set(row.date, {
-                date: row.date,
-                status,
-                overnight,
-                started,
-                checkedAtMs: row.checked_at_ms,
-                ...(status === 'unverified' ? { reason: end > nowMs ? 'day_not_finished' : 'incomplete_observation' } : {}),
-              });
-            }
-            const carryoversByDate = new Map();
-            for (const rec of recRows?.results || []) {
-              const sMs = Date.parse(rec.start_at);
-              const eMs = Date.parse(rec.end_at);
-              if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
-              const origDate = kstDateFromMs(sMs);
-              for (let d = Math.max(Date.parse(`${origDate}T00:00:00+09:00`), monthStart); d < Math.min(eMs, monthEnd); d += 86_400_000) {
-                const dt = kstDateFromMs(d);
-                const prev = byDate.get(dt);
-                const overnight = sMs < d;
-                if (!overnight && rec.source !== 'collector' && !prev) continue;
-                const started = overnight ? (prev ? prev.started : false) : true;
-                byDate.set(dt, {
-                  date: dt,
-                  status: 'broadcast',
-                  overnight: Boolean(prev?.overnight || overnight),
-                  started,
-                  checkedAtMs: Math.max(prev?.checkedAtMs || 0, Date.parse(rec.updated_at) || 0),
-                });
-                if (!overnight) continue;
-                if (!carryoversByDate.has(dt)) carryoversByDate.set(dt, new Map());
-                const m = carryoversByDate.get(dt);
-                const ex = m.get(sMs);
-                if (!ex || eMs > Date.parse(ex.endAt)) m.set(sMs, { date: origDate, startAt: rec.start_at, endAt: rec.end_at });
-              }
-            }
-            for (const [dt, m] of carryoversByDate) {
-              byDate.get(dt).carryovers = [...m.entries()].sort((a, b) => a[0] - b[0]).map(([, r]) => r);
-            }
-            days.push(...[...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)));
-          } catch {}
-        }
-        return sendJson(res, 200, { month, days, current, ...(liveNow ? { liveNow } : {}) });
       }
 
       if (['/period', '/timeline', '/meet'].includes(url.pathname)) {
@@ -846,18 +1238,44 @@ export async function startDaylineServer({
       const ext = extname(filePath).toLowerCase();
       const contentType = MIME_BY_EXT[ext] || 'application/octet-stream';
       const fileStat = await stat(filePath);
-      let entry = staticCache.get(filePath);
+      const htmlVariant = ext === '.html' ? (hardViewerOnly ? 'public:' : (viewerPreviewQuery ? 'preview:' : 'local:')) : '';
+      const staticCacheKey = `${htmlVariant}${filePath}`;
+      let entry = staticCache.get(staticCacheKey);
       if (!entry || entry.mtimeMs !== fileStat.mtimeMs || entry.size !== fileStat.size) {
-        const bytes = await readFile(filePath);
+        let bytes = await readFile(filePath);
+        if (hardViewerOnly && ext === '.html') {
+          bytes = Buffer.from(bytes.toString().replace('</head>',
+            '  <meta name="dayline-viewer-only" content="true">\n</head>'));
+        }
+        // Only the local recap or its restored calendar owns this status. Never write it into the viewer or its export.
+        if (sweepStartedAt && !isViewerSurfaceRequest && allowLocalStudioSurface && ext === '.html' &&
+            ['/', '/index.html', '/studio/', '/studio/index.html'].includes(url.pathname)) {
+          bytes = Buffer.from(bytes.toString().replace('</head>',
+            '<link rel="stylesheet" href="/studio/youtube-progress.css"><script type="module" src="/studio/youtube-progress.js"></script></head>'));
+        }
+        const latestCfgForConnect = await readLatestWsCfg();
+        const hasYoutubeChannels = Boolean(latestCfgForConnect?.streamer?.youtubeChannelId || latestCfgForConnect?.streamer?.youtubeVodChannelId);
+        if (!isViewerSurfaceRequest && allowLocalStudioSurface && ext === '.html' && (enableYoutubeConnect || hasYoutubeChannels)) {
+          const isViewerSurface = ['/period/', '/period/index.html', '/timeline/', '/timeline/index.html', '/studio/', '/studio/index.html'].includes(url.pathname)
+            || (enableYoutubeConnect && ['/', '/index.html'].includes(url.pathname));
+          if (isViewerSurface) {
+            bytes = Buffer.from(bytes.toString().replace('</head>',
+              '<link rel="stylesheet" href="/studio/youtube-connect.css"><script type="module" src="/studio/youtube-connect.js"></script></head>'));
+          }
+        }
         const gz = bytes.length >= 1024 && COMPRESSIBLE_EXTS.has(ext) ? gzipSync(bytes, { level: 6 }) : null;
-        const etag = `W/"${fileStat.size}-${Math.round(fileStat.mtimeMs)}"`;
+        const etag = `W/"${bytes.length}-${Math.round(fileStat.mtimeMs)}"`;
         entry = { mtimeMs: fileStat.mtimeMs, size: fileStat.size, bytes, gz, etag };
         if (staticCache.size >= MAX_STATIC_CACHE) {
           staticCache.delete(staticCache.keys().next().value);
         }
-        staticCache.set(filePath, entry);
+        staticCache.set(staticCacheKey, entry);
       }
-      const isStudioAsset = url.pathname.startsWith('/studio/') || url.pathname === '/studio.css' || url.pathname === '/studio-curation-ui.js';
+      const isStudioAsset = url.pathname.startsWith('/studio/')
+        || url.pathname === '/studio.css'
+        || url.pathname === '/studio-curation-ui.js'
+        || url.pathname === '/studio-client.js'
+        || url.pathname === '/quick-plan.js';
       const cacheControl = ext === '.html' || isStudioAsset
         ? 'no-store'
         : (url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
@@ -890,7 +1308,11 @@ export async function startDaylineServer({
       if (req.method === 'HEAD') return res.end();
       return res.end(bodyBuf);
     } catch (error) {
-      return sendJson(res, error?.statusCode || 500, { error: error?.message || 'INTERNAL_ERROR' });
+      const msg = String(error?.message || '');
+      const status = error?.statusCode || (/^INVALID_(?:PERIOD|ARCHIVE)_/.test(msg) ? 400 : 500);
+      const isPublicReq = publicViewerOnly || isProxiedRequest(req) || !isLoopbackSocketAddress(req.socket?.remoteAddress || '');
+      const safeError = (isPublicReq && status >= 500) ? 'INTERNAL_ERROR' : redactSecrets(msg || 'INTERNAL_ERROR');
+      return sendJson(res, status, { error: safeError });
     }
   });
 
@@ -909,12 +1331,17 @@ export async function startDaylineServer({
       const rev = await readRevision();
       const channelPack = await loadChannelPack();
       const m12Params = new URLSearchParams({ months: '12' });
+      const webImagesDir = join(paths.webDir, 'images');
+      const tplImagesDir = join(engine.layout.viewerTemplateDir, 'images');
       const p12 = await engine.periodApi.publicPeriod(
         store.DB,
         m12Params,
         Date.now(),
         null,
-        channelPack ? { channelPack } : {},
+        {
+          ...(channelPack ? { channelPack } : {}),
+          hasImageFile: (imgId) => hasArtworkFileOnDisk(imgId, webImagesDir, tplImagesDir),
+        },
       );
       responseCache.set(`${rev}:/api/period?months=12`, JSON.stringify(engine.periodApi.compactPeriodPayload(p12)));
       const a30 = await engine.archiveApi.publicArchive(store.DB, new URLSearchParams({ limit: '30' }), Date.now(), channelPack ? { channelPack } : {});

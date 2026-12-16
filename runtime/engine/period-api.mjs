@@ -1,3 +1,4 @@
+import { CONTENT as BUILTIN_VIEWER_CONTENT, visualFor as builtinVisualFor } from '../viewer/content.js';
 import { projectBroadcastRecords } from '../viewer/records.js';
 import {
   CATEGORY_ALIAS_GROUPS,
@@ -9,6 +10,7 @@ import {
 } from '../viewer/category-aliases.js';
 import { compileRegexList, DEFAULT_CHANNEL_PACK, normalizeChannelPack, publicChannelPack } from '../viewer/channel-pack/index.js';
 import { computeCorpusRevision, isAllowedPublicUrl } from './discovery-store.mjs';
+import { isPublicScene, sanitizePublicVideoMetadata } from './archive.mjs';
 import {
   blendWeightedMetricScores,
   computeAdaptiveTierCutoffs,
@@ -280,6 +282,9 @@ function observationAgeBucket(publishedOn, observedAt) {
   return 'ge30d';
 }
 
+// Keep unclassified segments in the source timeline, never as a game label.
+const isMissingCategory = value => /^(?:미분류|unknown)$/iu.test(String(value).trim());
+
 function buildConciseBroadcastContext({ categories = [], gameChapters = [], changes = [], durationSeconds = null }) {
   const ordered = [];
   for (const ch of gameChapters) {
@@ -287,6 +292,7 @@ function buildConciseBroadcastContext({ categories = [], gameChapters = [], chan
     if (label && label !== '소통' && !ordered.includes(label)) ordered.push(label);
   }
   for (const change of changes) {
+    if (isMissingCategory(change.category)) continue;
     const label = categoryDisplayLabel(canonicalCategory(change.category || ''));
     if (label && label !== '소통' && !ordered.includes(label)) ordered.push(label);
   }
@@ -308,33 +314,112 @@ function isPublicOriginUrl(url) {
   return isAllowedPublicUrl(url);
 }
 
-function sanitizeThumbnail(thumbnail, fallbackUrl, originalVodId) {
+const PUBLIC_CDN_THUMB_RE = /^https:\/\/(?:(?:i|img)\d*\.ytimg\.com|(?:[a-z0-9-]+\.)*pstatic\.net|livecloud-thumb\.akamaized\.net)\//i;
+const LOCAL_ARTWORK_THUMB_RE = /^\.\.\/(?:images|assets)\/[\w.-]+\.(?:avif|gif|jpg|jpeg|png|webp|svg)$/i;
+const VALID_THUMB_ORIGINS = new Set(['user_custom', 'chzzk_original', 'youtube_replay', 'youtube_edit', 'game_artwork']);
+
+function normalizeThumbUrl(url) {
+  if (typeof url !== 'string') return '';
+  if (/^https:\/\/livecloud-thumb\.akamaized\.net\//i.test(url)) {
+    return url.replace(/\{type\}|%7Btype%7D/gi, '480');
+  }
+  return url;
+}
+
+function isYoutubeThumbHost(url = '') {
+  try {
+    return /^(?:(?:i|img)\d*\.ytimg\.com)$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function inferThumbOrigin({ origin = '', localPath = '', sourceUrl = '', sourceIds = [] } = {}) {
+  if (origin && VALID_THUMB_ORIGINS.has(origin)) return origin;
+  if (localPath) {
+    if (localPath.startsWith('../assets/') || localPath.startsWith('../images/')) {
+      return (sourceIds || []).some(s => String(s).startsWith('studio:')) ? 'user_custom' : 'game_artwork';
+    }
+    return 'game_artwork';
+  }
+  if (sourceUrl) {
+    if (isYoutubeThumbHost(sourceUrl)) {
+      return (sourceIds || []).some(s => String(s).startsWith('youtube-replay:')) ? 'youtube_replay' : 'youtube_edit';
+    }
+    if (PUBLIC_CDN_THUMB_RE.test(sourceUrl)) return 'chzzk_original';
+  }
+  return '';
+}
+
+function sanitizeThumbnail(thumbnail, fallbackUrl, originalVodId, fallbackMeta = null) {
   if (thumbnail && typeof thumbnail === 'object') {
-    const url = thumbnail.sourceUrl || thumbnail.url || '';
+    const localPath = typeof thumbnail.localPath === 'string' && LOCAL_ARTWORK_THUMB_RE.test(thumbnail.localPath) ? thumbnail.localPath : null;
+    const url = normalizeThumbUrl(thumbnail.sourceUrl || thumbnail.url || '');
+    const srcIds = Array.isArray(thumbnail.sourceIds) ? thumbnail.sourceIds : [];
+    const origin = inferThumbOrigin({ origin: thumbnail.origin, localPath, sourceUrl: url, sourceIds: srcIds });
+    const allowVodId = !origin || origin === 'chzzk_original' || origin === 'user_custom';
+    const safeVodId = allowVodId ? String(thumbnail.originalVodId || originalVodId || '') : '';
+    const srcVideoId = thumbnail.sourceVideoId ? String(thumbnail.sourceVideoId) : '';
+    if (localPath) {
+      return {
+        ...(thumbnail.highlightId ? { highlightId: thumbnail.highlightId } : {}),
+        ...(origin ? { origin } : {}),
+        ...(thumbnail.rightsStatus ? { rightsStatus: thumbnail.rightsStatus } : { rightsStatus: 'public-cdn' }),
+        ...(thumbnail.localReadback === true ? { localReadback: true } : {}),
+        ...(thumbnail.sha256 ? { sha256: thumbnail.sha256 } : {}),
+        ...(safeVodId ? { originalVodId: safeVodId } : {}),
+        ...(srcVideoId ? { sourceVideoId: srcVideoId } : {}),
+        ...(Number.isFinite(thumbnail.timestampSeconds) ? { timestampSeconds: thumbnail.timestampSeconds } : {}),
+        ...(thumbnail.displayCrop ? { displayCrop: thumbnail.displayCrop } : {}),
+        localPath,
+        ...(typeof url === 'string' && url.startsWith('https://') ? { sourceUrl: url } : {}),
+        sourceIds: srcIds
+      };
+    }
     if (typeof url === 'string' && url.startsWith('https://')) {
-      const safeVodId = String(thumbnail.originalVodId || originalVodId || '');
       const hasProvenance = /^[a-f0-9]{64}$/i.test(thumbnail.sha256 || '') && safeVodId && Number.isFinite(thumbnail.timestampSeconds);
-      if (hasProvenance || /^https:\/\/(?:(?:i|img)\d*\.ytimg\.com|(?:[a-z0-9-]+\.)*pstatic\.net)\//i.test(url)) {
+      if (hasProvenance || PUBLIC_CDN_THUMB_RE.test(url)) {
         return {
           ...(thumbnail.highlightId ? { highlightId: thumbnail.highlightId } : {}),
+          ...(origin ? { origin } : {}),
           ...(thumbnail.rightsStatus ? { rightsStatus: thumbnail.rightsStatus } : { rightsStatus: 'public-cdn' }),
           ...(thumbnail.localReadback === true ? { localReadback: true } : {}),
           ...(thumbnail.sha256 ? { sha256: thumbnail.sha256 } : {}),
           ...(safeVodId ? { originalVodId: safeVodId } : {}),
+          ...(srcVideoId ? { sourceVideoId: srcVideoId } : {}),
           ...(Number.isFinite(thumbnail.timestampSeconds) ? { timestampSeconds: thumbnail.timestampSeconds } : {}),
           ...(thumbnail.displayCrop ? { displayCrop: thumbnail.displayCrop } : {}),
           sourceUrl: url,
-          sourceIds: Array.isArray(thumbnail.sourceIds) ? thumbnail.sourceIds : []
+          sourceIds: srcIds
         };
       }
     }
   }
-  if (typeof fallbackUrl === 'string' && /^https:\/\/(?:(?:i|img)\d*\.ytimg\.com|(?:[a-z0-9-]+\.)*pstatic\.net)\//i.test(fallbackUrl) && originalVodId) {
+  const cleanFallback = normalizeThumbUrl(fallbackUrl);
+  const fbOrigin = fallbackMeta?.origin || inferThumbOrigin({
+    localPath: LOCAL_ARTWORK_THUMB_RE.test(cleanFallback) ? cleanFallback : '',
+    sourceUrl: cleanFallback,
+    sourceIds: fallbackMeta?.sourceIds || [],
+  });
+  const attachVodId = fbOrigin === 'chzzk_original' || fbOrigin === 'user_custom';
+  if (typeof cleanFallback === 'string' && LOCAL_ARTWORK_THUMB_RE.test(cleanFallback)) {
     return {
       rightsStatus: 'public-cdn',
-      originalVodId: String(originalVodId),
-      sourceUrl: fallbackUrl,
-      sourceIds: []
+      ...(fbOrigin ? { origin: fbOrigin } : {}),
+      ...(attachVodId && originalVodId ? { originalVodId: String(originalVodId) } : {}),
+      ...(fallbackMeta?.sourceVideoId ? { sourceVideoId: String(fallbackMeta.sourceVideoId) } : {}),
+      localPath: cleanFallback,
+      sourceIds: Array.isArray(fallbackMeta?.sourceIds) ? fallbackMeta.sourceIds : []
+    };
+  }
+  if (typeof cleanFallback === 'string' && PUBLIC_CDN_THUMB_RE.test(cleanFallback)) {
+    return {
+      rightsStatus: 'public-cdn',
+      ...(fbOrigin ? { origin: fbOrigin } : {}),
+      ...(attachVodId && originalVodId ? { originalVodId: String(originalVodId) } : {}),
+      ...(fallbackMeta?.sourceVideoId ? { sourceVideoId: String(fallbackMeta.sourceVideoId) } : {}),
+      sourceUrl: cleanFallback,
+      sourceIds: Array.isArray(fallbackMeta?.sourceIds) ? fallbackMeta.sourceIds : []
     };
   }
   return null;
@@ -402,10 +487,9 @@ function sanitizeScenes(rawScenes, defaultVodId, publicSources, fallbackThumbUrl
   if (!Array.isArray(rawScenes)) return [];
   const out = [];
   for (const scene of rawScenes) {
-    if (!scene || !scene.id || scene.approvalStatus !== 'approved' || scene.matchStatus === 'held' || scene.matchStatus === 'withdrawn') continue;
+    if (!scene?.id || !isPublicScene(scene, { withdrawnKeys, withdrawnUrls })) continue;
     const vodId = String(scene.originalVodId || defaultVodId || '');
     if (vodId && withdrawnKeys?.has(vodId.startsWith('youtube:') ? vodId : 'chzzk:' + vodId)) continue;
-    if (scene.editVideoId && withdrawnKeys?.has('youtube:' + scene.editVideoId)) continue;
     if ((String(scene.id).startsWith('highlight-') || String(scene.id).startsWith('loki:')) && publicSummaryVodNos && vodId && !publicSummaryVodNos.has(vodId)) {
       continue;
     }
@@ -418,7 +502,6 @@ function sanitizeScenes(rawScenes, defaultVodId, publicSources, fallbackThumbUrl
               ? `https://chzzk.naver.com/video/${vodId}?currentTime=${seekSecondInInterval(offsetSeconds)}`
               : null));
     if (!url || withdrawnUrls?.has(url) || !Number.isFinite(offsetSeconds) || offsetSeconds < 0) continue;
-    if (scene.editUrl && withdrawnUrls?.has(scene.editUrl)) continue;
     const sourceId = scene.sourceIds?.[0] || `scene:${scene.id}`;
     if (!publicSources.has(sourceId)) {
       publicSources.set(sourceId, { id: sourceId, title: scene.title || scene.shortTitle || '방송 장면', url });
@@ -534,7 +617,7 @@ function sanitizeMetrics(rawSnapshot, publicSources, broadcastId) {
   return out;
 }
 
-function queryOptions(params) {
+export function periodQueryOptions(params) {
   for (const key of params.keys()) {
     if (!PERIOD_PARAMS.has(key) || params.getAll(key).length !== 1) {
       throw new Error('INVALID_PERIOD_QUERY');
@@ -587,7 +670,7 @@ async function digestShortHex(input) {
 }
 
 export async function getPeriodMeta(db, params = new URLSearchParams(), now = Date.now()) {
-  const { from: requestedFrom, end: requestedEnd, defaultMonths, broadcast: requestedBroadcast } = queryOptions(params);
+  const { from: requestedFrom, end: requestedEnd, defaultMonths, broadcast: requestedBroadcast } = periodQueryOptions(params);
   const apiObsCutoffIso = new Date(now - 30 * DAY_MS).toISOString();
   try {
     const row = await db.prepare(
@@ -661,6 +744,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const channelPack = normalizeChannelPack(options.channelPack || DEFAULT_CHANNEL_PACK);
   const scoringProfile = normalizeScoringProfile(options.scoringProfile ?? channelPack.scoringProfile ?? channelPack.streamer?.scoringProfile ?? null);
   const packCacheTag = [
+    ...(options.requireReplayClock ? ['replay-clock'] : []),
     channelPack.streamer.slug,
     channelPack.streamer.channelId || '',
     scoringProfile.tauHours,
@@ -700,7 +784,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const replayTitleRegexes = compileRegexList(channelPack.streamer.replayChannelTitlePatterns || []);
   const specialCategoryGuards = channelPack.taxonomy.specialEventCategoryGuards || {};
   const lolTournamentEventSet = new Set(channelPack.taxonomy.lolTournamentEvents || []);
-  const { from: requestedFrom, end: requestedEnd, defaultMonths, broadcast: requestedBroadcast } = queryOptions(params);
+  const { from: requestedFrom, end: requestedEnd, defaultMonths, broadcast: requestedBroadcast } = periodQueryOptions(params);
   const fpInfo = precomputedMeta || await getPeriodMeta(db, params, now);
   const cacheKeyWithPack = fpInfo ? `${fpInfo.cacheKey}|pack:${packCacheTag}` : '';
   let dbCache = PERIOD_PAYLOAD_CACHE.get(db);
@@ -801,11 +885,53 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       reconciliationsRes,
       observationsRes
     ],
-    corpusRevision
+    corpusRevision,
+    artworkRes
   ] = await Promise.all([
     runBatch(db, dataStatements),
-    fpInfo ? Promise.resolve(fpInfo.corpusRevision) : computeCorpusRevision(db)
+    fpInfo ? Promise.resolve(fpInfo.corpusRevision) : computeCorpusRevision(db),
+    db.prepare('SELECT game_key, game_name, image_id FROM schedule_game_artwork ORDER BY game_key').all().catch(() => ({ results: [] }))
   ]);
+
+  const artworkByKey = new Map();
+  const normArtKey = (v) => String(v || '').normalize('NFKC').trim().toLowerCase().replace(/[\s_]+/gu, '');
+  for (const row of artworkRes?.results || []) {
+    const imgId = String(row?.image_id || '').trim();
+    if (!/^[\w.-]+\.(?:avif|gif|jpg|jpeg|png|webp|svg)$/i.test(imgId)) continue;
+    if (typeof options?.hasImageFile === 'function' && !options.hasImageFile(imgId)) continue;
+    const relImg = `../images/${imgId}`;
+    for (const rawK of [row.game_key, row.game_name]) {
+      const exact = String(rawK || '').trim().toLowerCase();
+      const norm = normArtKey(rawK);
+      if (exact && !artworkByKey.has(exact)) artworkByKey.set(exact, relImg);
+      if (norm && !artworkByKey.has(norm)) artworkByKey.set(norm, relImg);
+    }
+  }
+  const findArtworkThumb = (candidates) => {
+    for (const raw of candidates) {
+      if (!raw || typeof raw !== 'string') continue;
+      const exact = raw.trim().toLowerCase();
+      if (artworkByKey.has(exact)) return artworkByKey.get(exact);
+      const norm = normArtKey(raw);
+      if (artworkByKey.has(norm)) return artworkByKey.get(norm);
+    }
+    for (const raw of candidates) {
+      if (!raw || typeof raw !== 'string') continue;
+      const trimmed = raw.trim();
+      if (/^(?:미분류|unknown|애니메이션|토크|소통|talk|etc|기타|종합 게임)$/iu.test(trimmed)) continue;
+      const vis = builtinVisualFor({ category: trimmed });
+      const imgName = vis?.key && BUILTIN_VIEWER_CONTENT?.[vis.key]?.image;
+      if (
+        typeof imgName === 'string'
+        && /\.(?:webp|png|jpe?g)$/i.test(imgName)
+        && !/sticker|hero|app-\d+|cva-logo/i.test(imgName)
+        && !['talk', 'eva'].includes(vis.key)
+      ) {
+        return `../assets/${imgName}`;
+      }
+    }
+    return null;
+  };
 
   const publicSources = new Map();
 
@@ -853,7 +979,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       if (rowUrl) withdrawnUrls.add(rowUrl);
       continue;
     }
-    const { searchText, ...safeMeta } = meta;
+    const { searchText } = meta;
+    const safeMeta = sanitizePublicVideoMetadata(meta);
     const sFields = safeJsonParse(row.search_fields_json, safeMeta.searchFields || ['videoId', 'title']);
     const allowTopicSearchText = Array.isArray(sFields) && sFields.some(f => f === 'description' || f === 'summary' || f === 'topic');
     const rawVideoKind = safeMeta.videoKind || row.video_kind || 'unknown';
@@ -913,6 +1040,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       videoKind: resolvedVideoKind,
       playbackStatus: effectivePlaybackStatus,
       matchStatus: safeMeta.matchStatus || row.match_status || 'unmatched',
+      ...(safeMeta.curation && typeof safeMeta.curation === 'object' ? { _contentCuration: safeMeta.curation } : {}),
       relations: relationsByVideo.get(key) || [],
       ...(typeof safeMeta.topicHint === 'string' && safeMeta.topicHint.trim() ? { topicHint: safeMeta.topicHint.trim() } : {}),
       ...(explicitEditCats ? { _explicitCategories: explicitEditCats } : {}),
@@ -953,6 +1081,19 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   // Index curations
   const curationsByKey = new Map();
   for (const row of curationsRes.results) {
+    let rawScoreSnapshot = safeJsonParse(row.score_snapshot_json, {});
+    if (
+      rawScoreSnapshot
+      && rawScoreSnapshot.formulaVersion === 'cva-dayline-open-tail-v1'
+      && rawScoreSnapshot.components
+      && typeof rawScoreSnapshot.components === 'object'
+      && rawScoreSnapshot.components.zVod == null
+      && rawScoreSnapshot.components.zLive == null
+      && !(Number(rawScoreSnapshot.components.bonusZ) > 0)
+      && !Number.isFinite(rawScoreSnapshot.tier1MomentScore)
+    ) {
+      rawScoreSnapshot = { ...rawScoreSnapshot, value: null };
+    }
     curationsByKey.set(row.broadcast_key, {
       broadcastKey: row.broadcast_key,
       isKey: row.is_key === 1,
@@ -963,7 +1104,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       whyWatch: row.why_watch || '',
       scenes: safeJsonParse(row.scenes_json, []),
       gameChapters: safeJsonParse(row.game_chapters_json, []),
-      scoreSnapshot: safeJsonParse(row.score_snapshot_json, {}),
+      scoreSnapshot: rawScoreSnapshot,
       managerLocked: row.manager_locked === 1,
       updatedAt: row.updated_at || ''
     });
@@ -1529,9 +1670,14 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         ? allVodDurations.reduce((acc, d) => acc + d, 0)
         : (allVodDurations[0] ?? null))
       : null;
-    const durationSeconds = summedVodDuration ??
-      (Number.isFinite(endMs) && Number.isFinite(startMs) && endMs > startMs
-        ? Math.round((endMs - startMs) / 1000) : null);
+    const durationKnown = record.durationKnown !== false;
+    const durationSeconds = !durationKnown
+      ? null
+      : (summedVodDuration ??
+          (record.clockKnown === false && Number.isFinite(Number(record.knownDurationSeconds)) && Number(record.knownDurationSeconds) > 0
+            ? Math.round(Number(record.knownDurationSeconds))
+            : (Number.isFinite(endMs) && Number.isFinite(startMs) && endMs > startMs
+              ? Math.round((endMs - startMs) / 1000) : null)));
 
     // Filter out <600s uncorroborated opening leftover snapshots & detect restart bleed
     let effectiveRecordCategory = canonicalCategory(record.category);
@@ -1693,6 +1839,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       }
     }
 
+    for (const name of categorySet) if (isMissingCategory(name)) categorySet.delete(name);
+
     // Linked CHZZK VOD (+ multi-part additionalVods such as 17h+ split part 2)
     const chzzkUrl = defaultVodId ? `https://chzzk.naver.com/video/${defaultVodId}` : null;
     const vodLink = chzzkUrl ? {
@@ -1701,13 +1849,19 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       matchStatus: 'verified',
       playbackStatus: chzzkVideo?.playbackStatus || 'playable'
     } : null;
+    const isValidChzzkThumbUrl = (rawU) => {
+      const n = normalizeThumbUrl(rawU || '');
+      return Boolean(n && PUBLIC_CDN_THUMB_RE.test(n) && !isYoutubeThumbHost(n));
+    };
     const additionalVods = chzzkVodIds.slice(1).map(vodId => {
       const extraVid = videosByKey.get(`chzzk:${vodId}`);
+      const extraThumb = normalizeThumbUrl(extraVid?.thumbnailUrl || '');
       return {
         videoId: vodId,
         url: `https://chzzk.naver.com/video/${vodId}`,
         title: extraVid?.title || record.title,
         ...(extraVid?.durationSeconds != null ? { durationSeconds: extraVid.durationSeconds } : {}),
+        ...(isValidChzzkThumbUrl(extraThumb) ? { thumbnailUrl: extraThumb } : {}),
         matchStatus: 'verified',
         playbackStatus: extraVid?.playbackStatus || 'playable'
       };
@@ -1773,7 +1927,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         };
       });
       const replayDatesCount = (v.relations || []).filter(r => r.relation === 'broadcast_replay').length;
-      const exactClockVerified = rIntervals.length > 0 || Boolean(v.broadcastStartAt);
+      const exactClockVerified = rIntervals.length > 0 || (v.matchStatus !== 'inferred' &&
+        Date.parse(v.broadcastStartAt) === startMs);
       const relScope = relationScopeByKey.get(v.key) || (rIntervals.length ? 'vodmatch_replay' : 'date_only');
       const UNAMBIGUOUS_REPLAY_SCOPES = new Set([
         'exact_start',
@@ -1784,7 +1939,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         'category_aligned_day_broadcast'
       ]);
       const dateCandidateOnly = !exactClockVerified || !UNAMBIGUOUS_REPLAY_SCOPES.has(relScope) || relScope === 'category_aligned_day_broadcast';
-      const episodeVerified = (exactClockVerified || (UNAMBIGUOUS_REPLAY_SCOPES.has(relScope) && replayDatesCount <= 1)) &&
+      const episodeVerified = (v.matchStatus !== 'inferred' || rIntervals.length > 0) &&
+        (exactClockVerified || (UNAMBIGUOUS_REPLAY_SCOPES.has(relScope) && replayDatesCount <= 1)) &&
         relScope !== 'same_day_shared' && relScope !== 'combined_day_broadcast' && relScope !== 'date_only';
       const intervalVerified = rIntervals.length > 0;
       return {
@@ -1824,6 +1980,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       }
     }
     for (const interval of editIntervals) {
+      if (['partial_interval_only', 'interval_only_clip'].includes(interval.attribution_tier) && !editsMap.has(interval.edit_video_id)) continue;
       const v = videosByKey.get('youtube:' + interval.edit_video_id);
       if (v && (v.matchStatus === 'held' || isShortYoutubeVideo(v))) continue;
       if (!editsMap.has(interval.edit_video_id)) {
@@ -1867,13 +2024,26 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
             editSeekUrl: `https://www.youtube.com/watch?v=${editVideoId}&t=${editSeekSec}s`
           };
         });
-      const relScope = v?._inferredScope || relationScopeByKey.get(`youtube:${editVideoId}`) || (verifiedIntervals.length ? 'vodmatch_interval' : 'date_only');
-      const isInferred = Boolean(v?._inferredScope);
+      // An explicit target identifies the episode, not the evidence quality.
+      const episodeIntervals = verifiedIntervals.filter(iv => iv.attributionTier !== 'partial_interval_only' && iv.attributionTier !== 'interval_only_clip');
+      const hasOnlySessionInferredIntervals =
+        episodeIntervals.length > 0 &&
+        episodeIntervals.every(iv => iv.assemblyRevision === 'vtt-8gram-replay-session-inferred-v2');
+      const hasAnySessionInferredIntervals =
+        episodeIntervals.some(iv => iv.assemblyRevision === 'vtt-8gram-replay-session-inferred-v2');
+      const episodeBackedIntervals = episodeIntervals.some(
+        iv => iv.assemblyRevision !== 'vtt-8gram-replay-session-inferred-v2'
+      );
+      const estimated = (options.requireReplayClock && !episodeBackedIntervals && v?.matchStatus === 'inferred') || hasAnySessionInferredIntervals;
+      const relScope = hasAnySessionInferredIntervals
+        ? 'vodmatch_replay_session_inferred'
+        : (estimated ? 'inferred_episode' : v?._inferredScope || relationScopeByKey.get(`youtube:${editVideoId}`) || (episodeBackedIntervals ? 'vodmatch_interval' : 'date_only'));
+      const isInferred = (!episodeBackedIntervals && Boolean(v?._inferredScope)) || hasAnySessionInferredIntervals || hasOnlySessionInferredIntervals;
       const broadcastEditDateCount = (v?.relations || []).filter(r => r.relation === 'broadcast_edit').length;
-      const honestMatchStatus = verifiedIntervals.length
+      const honestMatchStatus = (episodeBackedIntervals && !hasAnySessionInferredIntervals)
         ? 'verified'
-        : (isInferred ? (broadcastEditDateCount > 1 ? 'multi_broadcast' : 'date_only') : (v?.matchStatus && v.matchStatus !== 'unmatched' ? v.matchStatus : 'date_only'));
-      const attrTier = (!isInferred && verifiedIntervals[0]?.attributionTier) || null;
+        : (hasAnySessionInferredIntervals ? 'inferred' : (isInferred ? (broadcastEditDateCount > 1 ? 'multi_broadcast' : (v?._inferredScope === 'inferred_activity' || v?.matchStatus === 'inferred' ? 'inferred' : 'date_only')) : (v?.matchStatus && v.matchStatus !== 'unmatched' ? v.matchStatus : 'date_only')));
+      const attrTier = (!isInferred && episodeIntervals[0]?.attributionTier) || null;
       edits.push({
         id: `youtube:${editVideoId}`,
         videoId: editVideoId,
@@ -1888,12 +2058,12 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         attributionTier: attrTier,
         relationScope: relScope,
         dateCandidateOnly: relScope === 'same_day_shared' || relScope === 'date_only' || isInferred,
-        episodeVerified: !isInferred && (attrTier === 'single_broadcast_primary' || verifiedIntervals.length > 0),
+        episodeVerified: !isInferred && (attrTier === 'single_broadcast_primary' || episodeBackedIntervals),
         intervalVerified: verifiedIntervals.length > 0,
         attribution: 'same-day-unattributed',
         usedForSelection: false,
         matchStatus: honestMatchStatus,
-        verificationScope: 'published-relation',
+        verificationScope: estimated ? 'inferred' : 'published-relation',
         categories: v?._topicCategories || [],
         topicActivityIds: v?._topicActivityIds || [],
         verifiedIntervals,
@@ -1907,10 +2077,68 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       });
     }
 
-    const chzzkHasPlayable = Boolean(chzzkVideo && chzzkVideo.playbackStatus !== 'restricted');
-    const fallbackThumb = chzzkHasPlayable
-      ? (chzzkVideo.thumbnailUrl || null)
-      : (chzzkVideo?.thumbnailUrl || youtubeReplays.find(r => r.relationScope !== 'same_day_shared')?.thumbnailUrl || null);
+    const chzzkRawThumb = normalizeThumbUrl(chzzkVideo?.thumbnailUrl || '');
+    let chzzkThumbVodId = (defaultVodId && ownsDefaultVod && chzzkVideo?.playbackStatus === 'playable' && isValidChzzkThumbUrl(chzzkRawThumb))
+      ? defaultVodId
+      : null;
+    let chzzkOrigThumbUrl = chzzkThumbVodId ? chzzkRawThumb : null;
+    if (!chzzkOrigThumbUrl) {
+      for (const sibVodId of chzzkVodIds) {
+        if (!sibVodId || sibVodId === defaultVodId) continue;
+        const sibVid = videosByKey.get(`chzzk:${sibVodId}`);
+        const sibOwner = primaryOwnerByVodId.get(sibVodId);
+        const sibThumb = normalizeThumbUrl(sibVid?.thumbnailUrl || '');
+        if ((!sibOwner || sibOwner === recordKey) && sibVid?.playbackStatus === 'playable' && isValidChzzkThumbUrl(sibThumb)) {
+          chzzkThumbVodId = sibVodId;
+          chzzkOrigThumbUrl = sibThumb;
+          break;
+        }
+      }
+    }
+    const confirmedReplayForThumb = youtubeReplays.find(r =>
+      r && r.matchStatus !== 'held' && !r.dateCandidateOnly
+      && r.relationScope !== 'same_day_shared' && r.relationScope !== 'date_only'
+      && r.attribution !== 'date-only-unattributed' && r.attribution !== 'multi-broadcast-shared'
+      && r.thumbnailUrl
+    ) || null;
+    const confirmedEditForThumb = edits.find(e =>
+      e && e.matchStatus !== 'held' && !e.dateCandidateOnly
+      && (e.episodeVerified || e.intervalVerified)
+      && e.relationScope !== 'same_day_shared' && e.relationScope !== 'date_only'
+      && e.attribution !== 'same-day-unattributed' && e.attribution !== 'multi-broadcast-shared'
+      && e.thumbnailUrl
+    ) || null;
+    const artworkFallbackThumb = findArtworkThumb([
+      record.category,
+      effectiveRecordCategory,
+      ...categorySet,
+      ...cleanChangesForCats.map(c => c.category),
+      ...(curation?.gameChapters || []).map(ch => ch.category),
+      ...edits.flatMap(e => e.categories || [])
+    ]);
+    let fallbackThumb = null;
+    let fallbackMeta = null;
+    if (chzzkOrigThumbUrl) {
+      fallbackThumb = chzzkOrigThumbUrl;
+      fallbackMeta = { origin: 'chzzk_original', originalVodId: chzzkThumbVodId || defaultVodId || null, sourceIds: (chzzkThumbVodId || defaultVodId) ? [`chzzk-vod:${chzzkThumbVodId || defaultVodId}`] : [] };
+    } else if (confirmedReplayForThumb) {
+      fallbackThumb = confirmedReplayForThumb.thumbnailUrl;
+      fallbackMeta = {
+        origin: 'youtube_replay',
+        sourceVideoId: confirmedReplayForThumb.videoId,
+        sourceIds: confirmedReplayForThumb.videoId ? [`youtube-replay:${confirmedReplayForThumb.videoId}`] : []
+      };
+    } else if (confirmedEditForThumb) {
+      fallbackThumb = confirmedEditForThumb.thumbnailUrl;
+      fallbackMeta = {
+        origin: 'youtube_edit',
+        sourceVideoId: confirmedEditForThumb.videoId,
+        sourceIds: confirmedEditForThumb.videoId ? [`youtube-edit:${confirmedEditForThumb.videoId}`] : []
+      };
+    } else if (artworkFallbackThumb) {
+      fallbackThumb = artworkFallbackThumb;
+      fallbackMeta = { origin: 'game_artwork', sourceIds: [] };
+    }
     const baseScenes = sanitizeScenes(curation?.scenes, defaultVodId, publicSources, fallbackThumb, { withdrawnKeys, withdrawnUrls, publicSummaryVodNos });
     const replayVideoIdSet = new Set(
       youtubeReplays.filter(r => r && r.matchStatus !== 'held' && r.videoId).map(r => String(r.videoId))
@@ -1924,9 +2152,12 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         const isYoutubeIv = iv.sourcePlatform === 'youtube'
           && Boolean(iv.sourceVideoId)
           && !withdrawnKeys.has('youtube:' + iv.sourceVideoId)
-          && (iv.broadcastId === id || replayVideoIdSet.has(String(iv.sourceVideoId)));
+          && (iv.broadcastId ? iv.broadcastId === id : replayVideoIdSet.has(String(iv.sourceVideoId)));
         if (!isChzzkIv && !isYoutubeIv) continue;
-        const alreadyNear = baseScenes.some(s => Math.abs((s.offsetSeconds ?? 0) - iv.sourceStart) <= 15);
+        const alreadyNear = baseScenes.some(s =>
+          (s.sourcePlatform || 'chzzk') === iv.sourcePlatform &&
+          String(s.sourceVideoId || s.originalVodId || defaultVodId) === String(iv.sourceVideoId) &&
+          Math.abs(s.offsetSeconds - iv.sourceStart) <= 15);
         if (alreadyNear) continue;
         const srcSeekSec = iv.sourceSeekSec ?? seekSecondInInterval(iv.sourceStart, iv.sourceEnd);
         const sceneOrigVodId = String(defaultVodId || `youtube:${iv.sourceVideoId}`);
@@ -2008,9 +2239,29 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         }
       }
     }
-    const repBaseScene = baseScenes.find(s => s.thumbnail?.displayCrop || !(Number.isFinite(s.offsetSeconds) && s.offsetSeconds < 600 && chzzkVideo?.thumbnailUrl)) || null;
-    const thumbnail = sanitizeThumbnail(repBaseScene?.thumbnail, fallbackThumb, defaultVodId || id);
-    const vodThumbnail = sanitizeThumbnail(null, fallbackThumb, defaultVodId || id);
+    const repBaseScene = baseScenes.find(s => s.thumbnail?.displayCrop || !(Number.isFinite(s.offsetSeconds) && s.offsetSeconds < 600 && chzzkOrigThumbUrl)) || null;
+    const repSceneThumb = repBaseScene?.thumbnail
+      ? {
+          ...repBaseScene.thumbnail,
+          origin: repBaseScene.thumbnail.origin || (
+            repBaseScene.thumbnail.localPath
+              ? (repBaseScene.thumbnail.localReadback || repBaseScene.thumbnail.displayCrop ? 'user_custom' : 'game_artwork')
+              : (isYoutubeThumbHost(repBaseScene.thumbnail.sourceUrl || '') ? 'youtube_replay' : 'user_custom')
+          )
+        }
+      : null;
+    const resolvedVodThumbId = chzzkThumbVodId || defaultVodId;
+    const vodThumbnail = chzzkOrigThumbUrl
+      ? sanitizeThumbnail({
+          rightsStatus: 'public-cdn',
+          origin: 'chzzk_original',
+          originalVodId: resolvedVodThumbId,
+          sourceUrl: chzzkOrigThumbUrl,
+          sourceIds: resolvedVodThumbId ? [`chzzk-vod:${resolvedVodThumbId}`] : []
+        }, null, resolvedVodThumbId)
+      : null;
+    const thumbnail = sanitizeThumbnail(repSceneThumb, fallbackThumb, defaultVodId || id, fallbackMeta);
+    const thumbnailOrigin = thumbnail?.origin || 'none';
 
     if (chzzkUrl) {
       const vodSourceId = `chzzk-vod:${defaultVodId}`;
@@ -2026,21 +2277,43 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       durationSeconds
     });
 
-    const isPlaceholderRecordTitle = t => /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보)$/.test(String(t || '').trim());
+    const isPlaceholderRecordTitle = t => {
+      const s = String(t || '').normalize('NFKC').replace(/^【[^】]{1,40}】\s*[-–—]?\s*/, '').trim();
+      if (!s || /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|방송\s*기록|방제\s*미정)$/.test(s)) return true;
+      if (/^(?:ㅎㅇ|하이|하이하이|안녕(?:하세요|하세기|하세욤)?|안뇽|왔어요|켰어요|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(s)) return true;
+      const core = s.match(/[\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFFA-Za-z0-9]/gu) || [];
+      return core.length < 2;
+    };
     const strippedRecTitle = stripChzzkAutoSplitPrefix(record.title);
+    const categoryLabelFallback = [...categorySet]
+      .filter(c => c && !/^(?:unknown|미분류)$/i.test(c))
+      .map(c => (/^(?:talk|just\s*chatting)$/i.test(c) ? '저챗 · 소통' : categoryDisplayLabel(c)))
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(' · ');
     const descriptiveFallbackTitle =
-      cleanChangesForCats.map(c => stripChzzkAutoSplitPrefix(c?.title)).find(t => t && !isRestartPlaceholderTitle(t))
-      || (Array.isArray(record.mergedTitles) ? record.mergedTitles.find(t => t && !isRestartPlaceholderTitle(t)) : '')
-      || (chzzkVodIds.map(vid => stripChzzkAutoSplitPrefix(videosByKey.get(`chzzk:${vid}`)?.title)).find(t => t && !isRestartPlaceholderTitle(t)))
-      || stripChzzkAutoSplitPrefix(curation?.displayTitle)
-      || stripChzzkAutoSplitPrefix(record.visual?.displayName);
+      cleanChangesForCats.map(c => stripChzzkAutoSplitPrefix(c?.title)).find(t => t && !isRestartPlaceholderTitle(t) && !isPlaceholderRecordTitle(t))
+      || (Array.isArray(record.mergedTitles) ? record.mergedTitles.find(t => t && !isRestartPlaceholderTitle(t) && !isPlaceholderRecordTitle(t)) : '')
+      || (chzzkVodIds.map(vid => stripChzzkAutoSplitPrefix(videosByKey.get(`chzzk:${vid}`)?.title)).find(t => t && !isRestartPlaceholderTitle(t) && !isPlaceholderRecordTitle(t)))
+      || (youtubeReplays.map(rp => stripChzzkAutoSplitPrefix(rp?.title)).find(t => t && !isRestartPlaceholderTitle(t) && !isPlaceholderRecordTitle(t)))
+      || (isPlaceholderRecordTitle(curation?.displayTitle) ? '' : stripChzzkAutoSplitPrefix(curation?.displayTitle))
+      || (isPlaceholderRecordTitle(record.visual?.displayName) ? '' : stripChzzkAutoSplitPrefix(record.visual?.displayName))
+      || categoryLabelFallback;
     const effectiveTitle = (!strippedRecTitle || isPlaceholderRecordTitle(strippedRecTitle) || isRestartPlaceholderTitle(strippedRecTitle))
       ? (descriptiveFallbackTitle || strippedRecTitle || record.title)
       : strippedRecTitle;
     const rawCurationDisplay = stripChzzkAutoSplitPrefix(curation?.displayTitle || record.visual?.displayName || '');
-    const effectiveDisplayTitle = (rawCurationDisplay && !isRestartPlaceholderTitle(rawCurationDisplay))
+    const effectiveDisplayTitle = (rawCurationDisplay && !isRestartPlaceholderTitle(rawCurationDisplay) && !isPlaceholderRecordTitle(rawCurationDisplay))
       ? rawCurationDisplay
       : effectiveTitle;
+    if (vodLink && isPlaceholderRecordTitle(vodLink.title)) {
+      vodLink.title = effectiveDisplayTitle || effectiveTitle || vodLink.title;
+    }
+    for (const extraVod of additionalVods) {
+      if (extraVod && isPlaceholderRecordTitle(extraVod.title)) {
+        extraVod.title = effectiveDisplayTitle || effectiveTitle || extraVod.title;
+      }
+    }
     const contentChanges = cleanChangesForCats.slice(0, 24).map(c => ({
       at: c.at || '',
       title: c.title || '',
@@ -2071,6 +2344,9 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       displayTitle: effectiveDisplayTitle,
       startedAt: record.startAt,
       ...(record.endAt ? { endedAt: record.endAt } : {}),
+      ...(record.clockKnown === false ? { clockKnown: false } : {}),
+      ...(record.durationKnown === false ? { durationKnown: false } : {}),
+      ...(record.reconstructedFrom || record.recoveredFromDeletedChzzk || record.source === 'youtube_replay' ? { reconstructed: true } : {}),
       broadcastDate: record.date,
       durationSeconds,
       categories: [...categorySet],
@@ -2101,6 +2377,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       ...(curation?.isKey ? { selectionReview: { status: 'approved', sceneIds: scenes.map(s => s.id) } } : {}),
       ...(thumbnail ? { thumbnail } : {}),
       ...(vodThumbnail ? { vodThumbnail } : {}),
+      thumbnailOrigin,
       ...(gameChapters.length ? { gameChapters } : {}),
       links: {
         ...(vodLink ? { vod: vodLink } : {}),
@@ -2157,6 +2434,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     const actualDate = v.broadcastStartAt && Number.isFinite(Date.parse(v.broadcastStartAt))
       ? kstToday(Date.parse(v.broadcastStartAt))
       : '';
+    // DAYLINE shows an undated upload in its video library, never as another broadcast.
+    if (options.requireReplayClock && !actualDate) continue;
     const repDate = actualDate || explicitDates[0] || relDates.find(d => !explicitDates.length || explicitDates.includes(d)) || (!explicitDates.length ? v.publishedOn : '');
     if (!repDate || repDate < minVideoDate || repDate > todayKstStr) continue;
     if (isCombinedMultiDayReplay(v) && relDates.some(d => broadcasts.some(b => b.broadcastDate === d))) continue;
@@ -2261,6 +2540,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       title: stFallbackTitle,
       displayTitle: (rawStDisplayTitle && !isRestartPlaceholderTitle(rawStDisplayTitle)) ? rawStDisplayTitle : stFallbackTitle,
       startedAt: startAtIso,
+      ...(!v.broadcastStartAt ? { clockKnown: false } : {}),
       ...(endAtIso ? { endedAt: endAtIso } : {}),
       broadcastDate: repDate,
       durationSeconds: durSec,
@@ -2285,7 +2565,10 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
           ...(stCur.scoreSnapshot.components ? { components: stCur.scoreSnapshot.components } : {})
         }
       } : {}),
-      ...(v.thumbnailUrl ? { thumbnail: { rightsStatus: 'public-cdn', sourceUrl: v.thumbnailUrl, sourceIds: [repSourceId] } } : {}),
+      ...(v.thumbnailUrl ? {
+        thumbnail: { rightsStatus: 'public-cdn', origin: 'youtube_replay', originalVodId: `youtube:${v.videoId}`, sourceUrl: v.thumbnailUrl, sourceIds: [repSourceId] },
+        thumbnailOrigin: 'youtube_replay'
+      } : { thumbnailOrigin: 'none' }),
       ...(stGameChapters.length ? { gameChapters: stGameChapters } : {}),
       links: {
         youtubeReplays: [repLink],
@@ -2309,6 +2592,13 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         r.relationScope !== 'same_day_shared' &&
         r.relationScope !== 'combined_day_broadcast' &&
         r.relationScope !== 'date_only';
+      r.singleOwnerUnambiguous = Boolean(
+        isSingleOwner &&
+        r.matchStatus !== 'held' &&
+        r.relationScope !== 'same_day_shared' &&
+        r.relationScope !== 'combined_day_broadcast' &&
+        r.relationScope !== 'date_only'
+      );
       r.attribution = canAttribute
         ? 'single-broadcast-verified'
         : ((entries.length > 1 || r.relationScope === 'same_day_shared' || r.relationScope === 'combined_day_broadcast') ? 'same-day-unattributed' : 'date-only-unattributed');
@@ -2376,6 +2666,46 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
           intervalCount: (other.edit.verifiedIntervals || []).length,
           ...(other.broadcast.links?.vod?.url ? { vodUrl: other.broadcast.links.vod.url } : {})
         }));
+    }
+  }
+
+  // Second-pass fallback: once single-broadcast vs shared attribution is finalized above,
+  // allow confirmed replay or confirmed single-broadcast edit thumbnails when neither CHZZK original nor game artwork exists.
+  for (const b of broadcasts) {
+    if (b.thumbnail) continue;
+    const ownReplayId = String(b.recordKey || b.id || '').startsWith('record:youtube_replay:')
+      ? String(b.recordKey || b.id || '').slice('record:youtube_replay:'.length).split('_')[0]
+      : '';
+    const confirmedReplay = (b.links?.youtubeReplays || []).find(r =>
+      r && r.matchStatus !== 'held' && r.thumbnailUrl
+      && r.relationScope !== 'same_day_shared' && r.relationScope !== 'date_only'
+      && r.attribution !== 'multi-broadcast-shared'
+      && (r.attribution === 'single-broadcast-verified'
+        || (ownReplayId && r.videoId === ownReplayId)
+        || ((broadcastsByReplayVideoId.get(r.videoId)?.length || 0) === 1 && r.relationScope === 'record_link'))
+    ) || null;
+    if (confirmedReplay) {
+      b.thumbnail = sanitizeThumbnail(null, confirmedReplay.thumbnailUrl, b.originalVodId || b.id, {
+        origin: 'youtube_replay',
+        sourceVideoId: confirmedReplay.videoId,
+        sourceIds: confirmedReplay.videoId ? [`youtube-replay:${confirmedReplay.videoId}`] : []
+      });
+      b.thumbnailOrigin = b.thumbnail?.origin || 'none';
+      continue;
+    }
+    const confirmedEdit = (b.links?.edits || []).find(e =>
+      e && e.matchStatus !== 'held' && !e.dateCandidateOnly && e.thumbnailUrl
+      && (e.episodeVerified || e.intervalVerified)
+      && e.relationScope !== 'same_day_shared' && e.relationScope !== 'date_only'
+      && e.attribution === 'single-broadcast-verified'
+    ) || null;
+    if (confirmedEdit) {
+      b.thumbnail = sanitizeThumbnail(null, confirmedEdit.thumbnailUrl, b.originalVodId || b.id, {
+        origin: 'youtube_edit',
+        sourceVideoId: confirmedEdit.videoId,
+        sourceIds: confirmedEdit.videoId ? [`youtube-edit:${confirmedEdit.videoId}`] : []
+      });
+      b.thumbnailOrigin = b.thumbnail?.origin || 'none';
     }
   }
 
@@ -2489,13 +2819,15 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     });
   }
 
-  // Build standalone/connected YouTube edits list (long-form) and separate Shorts list.
+  // Build standalone/connected YouTube edits list (long-form) and optional Shorts list (excluded by default in DAYLINE templates).
+  const includeShorts = Boolean(options?.includeShorts ?? channelPack?.streamer?.includeShorts);
   const editCandidates = [];
   const shortCandidates = [];
   for (const v of videosByKey.values()) {
     if (v.platform !== 'youtube' || v.matchStatus === 'held' || v.playbackStatus === 'withdrawn') continue;
     if (isFullReplayVideo(v)) continue;
     const isShort = isShortYoutubeVideo(v);
+    if (isShort && !includeShorts) continue;
     const isEdit = v.videoKind === 'youtube_edit' || v.relations.some(r => r.relation === 'broadcast_edit');
     if (!isEdit && !isShort) continue;
     const intervals = activeIntervals
@@ -2624,6 +2956,9 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       const chapters = Array.isArray(sourceBroadcast?.gameChapters) ? sourceBroadcast.gameChapters : [];
       if (ivList.length && chapters.length) {
         for (const iv of ivList) {
+          // Chapters are offsets on the original CHZZK VOD, not a second recording.
+          if (iv.sourcePlatform !== 'chzzk' || !sourceBroadcast.originalVodId ||
+              String(iv.sourceVideoId) !== String(sourceBroadcast.originalVodId)) continue;
           const ivStart = Number(iv.sourceStart ?? iv.source_start_sec);
           const ivEnd = Number(iv.sourceEnd ?? iv.source_end_sec);
           if (!Number.isFinite(ivStart) || !Number.isFinite(ivEnd)) continue;
@@ -2719,20 +3054,37 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         ...(repObs?.view_count != null ? { viewCount: repObs.view_count } : {})
       });
     }
+    const episodeIntervals = verifiedIntervals.filter(iv => iv.attributionTier !== 'partial_interval_only' && iv.attributionTier !== 'interval_only_clip');
+    const hasOnlyClipIntervals = verifiedIntervals.length > 0 && episodeIntervals.length === 0;
     const preCatalogDates = preCatalogTargets
       ? [...new Set(preCatalogTargets.map(t => t.broadcastDate).filter(Boolean))].sort()
       : [];
-    const actMatchedRb = ecTopicActivityIds.size > 0 && verifiedIntervals.length === 0
+    const actMatchedRb = ecTopicActivityIds.size > 0 && episodeIntervals.length === 0
       ? relatedBroadcasts.find(rb => (rb.eventIds || []).some(id => ecTopicActivityIds.has(id)))
       : null;
     const explicitBroadcastEditDate = v.relations.find(r => r.relation === 'broadcast_edit' && !v._inferredScope)?.date || null;
-    const linkedDate = verifiedIntervals[0]?.broadcastDate || actMatchedRb?.broadcastDate || explicitBroadcastEditDate || v.relations.find(r => r.relation === 'broadcast_edit')?.date || relatedBroadcasts[0]?.broadcastDate || preCatalogDates[0] || null;
-    const isInferredEdit = Boolean(v._inferredScope);
-    const isPreCatalogLink = !verifiedIntervals.length && !relatedBroadcasts.length && preCatalogDates.length > 0;
-    const ecMatchStatus = verifiedIntervals.length
+    const linkedDate = episodeIntervals[0]?.broadcastDate || actMatchedRb?.broadcastDate || explicitBroadcastEditDate || v.relations.find(r => r.relation === 'broadcast_edit')?.date || relatedBroadcasts[0]?.broadcastDate || preCatalogDates[0] || null;
+    const hasAnySessionInferredIntervals = episodeIntervals.some(
+      iv => iv.assemblyRevision === 'vtt-8gram-replay-session-inferred-v2',
+    );
+    const allEpisodeIntervalsSessionVerified =
+      episodeIntervals.length > 0 && !hasAnySessionInferredIntervals;
+    const isInferredEdit = Boolean(v._inferredScope) || hasAnySessionInferredIntervals || v.matchStatus === 'inferred';
+    const isPreCatalogLink = !episodeIntervals.length && !relatedBroadcasts.length && preCatalogDates.length > 0;
+    const ecMatchStatus = allEpisodeIntervalsSessionVerified && v.matchStatus !== 'inferred'
       ? 'verified'
-      : (isInferredEdit ? (relatedBroadcasts.length > 1 ? 'multi_broadcast' : 'date_only') : (relatedBroadcasts.length ? relatedBroadcasts[0].matchStatus : (isPreCatalogLink ? (preCatalogDates.length > 1 ? 'multi_broadcast' : 'date_only') : (v.matchStatus || 'unmatched'))));
-    const ecAttributionTier = (!isInferredEdit && (verifiedIntervals[0]?.attributionTier || relatedEntries[0]?.edit?.attributionTier)) || null;
+      : (hasAnySessionInferredIntervals
+          ? 'inferred'
+          : (isInferredEdit
+              ? (relatedBroadcasts.length > 1 ? 'multi_broadcast' : ((v.matchStatus === 'inferred' || v._inferredScope === 'inferred_activity') ? 'inferred' : 'date_only'))
+              : (relatedBroadcasts.length
+                  ? relatedBroadcasts[0].matchStatus
+                  : (isPreCatalogLink
+                      ? (preCatalogDates.length > 1 ? 'multi_broadcast' : 'date_only')
+                      : (v.matchStatus || 'unmatched')))));
+    const ecAttributionTier = hasOnlyClipIntervals && !relatedBroadcasts.length && !explicitBroadcastEditDate
+      ? 'partial_interval_only'
+      : ((!isInferredEdit && (episodeIntervals[0]?.attributionTier || relatedEntries[0]?.edit?.attributionTier)) || null);
     const ecAttribution = relatedEntries[0]?.edit?.attribution || (verifiedIntervals.length ? 'interval-only-not-whole-video' : 'unmatched');
     const explicitEditRelDates = [...new Set((v.relations || []).filter(r => r.relation === 'broadcast_edit' && !v._inferredScope).map(r => r.date).filter(Boolean))].sort();
     const allBroadcastRelDates = [...new Set([
@@ -2748,7 +3100,10 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       title: v.title,
       ...(typeof v.topicHint === 'string' && v.topicHint.trim() ? { topicHint: v.topicHint.trim() } : {}),
       ...(Array.isArray(v._excludedActivityIds) && v._excludedActivityIds.length ? { excludedActivityIds: [...v._excludedActivityIds] } : {}),
-      ...(v.curationSource ? { curationSource: v.curationSource } : {}),
+      ...(v.curationSource ? { curationSource: v.curationSource } : (v._contentCuration?.curationSource ? { curationSource: v._contentCuration.curationSource } : {})),
+      ...(v._contentCuration?.isKey ? { isContentKey: true } : {}),
+      ...(v._contentCuration?.roleLabel ? { roleLabel: String(v._contentCuration.roleLabel) } : {}),
+      ...(v._contentCuration?.whyWatch ? { whyWatch: String(v._contentCuration.whyWatch) } : {}),
       ...(v.managerLocked ? { managerLocked: true } : {}),
       ...(v.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
       url: v.url,
@@ -2758,7 +3113,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       publishedAt: v.publishedAt ?? null,
       broadcastDate: linkedDate,
       ...(allBroadcastRelDates.length ? { broadcastDates: allBroadcastRelDates } : {}),
-      broadcastId: verifiedIntervals[0]?.broadcastId || actMatchedRb?.broadcastId || relatedBroadcasts[0]?.broadcastId || null,
+      broadcastId: episodeIntervals[0]?.broadcastId || actMatchedRb?.broadcastId || relatedBroadcasts[0]?.broadcastId || null,
       categories: [...ecCategories],
       ownCategories,
       topicActivityIds: [...ecTopicActivityIds],
@@ -2766,13 +3121,13 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       ...(isShort ? { isShort: true } : {}),
       playbackStatus: v.playbackStatus || 'unverified',
       dateCandidateOnly: ecMatchStatus === 'date_only' || isInferredEdit || isPreCatalogLink,
-      episodeVerified: !isInferredEdit && !isPreCatalogLink && (verifiedIntervals.length > 0 || ecAttributionTier === 'single_broadcast_primary'),
+      episodeVerified: !isInferredEdit && !isPreCatalogLink && !hasOnlyClipIntervals && (allEpisodeIntervalsSessionVerified || ecAttributionTier === 'single_broadcast_primary'),
       intervalVerified: verifiedIntervals.length > 0,
       attribution: ecAttribution,
-      usedForSelection: !isInferredEdit && !isPreCatalogLink && ecAttribution === 'single-broadcast-verified',
+      usedForSelection: !isInferredEdit && !isPreCatalogLink && !hasOnlyClipIntervals && ecAttribution === 'single-broadcast-verified',
       matchStatus: ecMatchStatus,
       attributionTier: ecAttributionTier,
-      ...(v._inferredScope ? { relationScope: v._inferredScope } : (isPreCatalogLink ? { relationScope: 'precatalog_youtube_replay' } : {})),
+      ...(hasAnySessionInferredIntervals ? { relationScope: 'vodmatch_replay_session_inferred' } : (hasOnlyClipIntervals ? { relationScope: 'vodmatch_interval_only' } : (v._inferredScope ? { relationScope: v._inferredScope } : (isPreCatalogLink ? { relationScope: 'precatalog_youtube_replay' } : {})))),
       verifiedIntervals,
       relatedBroadcasts,
       ...(sourceReplays.length ? { sourceReplays } : {}),
@@ -2917,7 +3272,10 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       title: v.title,
       ...(typeof v.topicHint === 'string' && v.topicHint.trim() ? { topicHint: v.topicHint.trim() } : {}),
       ...(Array.isArray(v._excludedActivityIds) && v._excludedActivityIds.length ? { excludedActivityIds: [...v._excludedActivityIds] } : {}),
-      ...(v.curationSource ? { curationSource: v.curationSource } : {}),
+      ...(v.curationSource ? { curationSource: v.curationSource } : (v._contentCuration?.curationSource ? { curationSource: v._contentCuration.curationSource } : {})),
+      ...(v._contentCuration?.isKey ? { isContentKey: true } : {}),
+      ...(v._contentCuration?.roleLabel ? { roleLabel: String(v._contentCuration.roleLabel) } : {}),
+      ...(v._contentCuration?.whyWatch ? { whyWatch: String(v._contentCuration.whyWatch) } : {}),
       ...(v.managerLocked ? { managerLocked: true } : {}),
       ...(v.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
       url: v.url,
@@ -2932,9 +3290,9 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       topicActivityIds: [...repTopicActs],
       videoKind: 'youtube_full_replay',
       playbackStatus: v.playbackStatus || 'unverified',
-      exactClockVerified: Boolean(v.broadcastStartAt) || relatedEntries.some(x => x.replay.exactClockVerified),
+      exactClockVerified: relatedEntries.some(x => x.replay.exactClockVerified),
       episodeVerified: relatedEntries.some(x => x.replay.episodeVerified),
-      dateCandidateOnly: !Boolean(v.broadcastStartAt) && !relatedEntries.some(x => x.replay.exactClockVerified),
+      dateCandidateOnly: !relatedEntries.some(x => x.replay.exactClockVerified),
       attribution: repAttr,
       usedForSelection: relatedEntries.some(x => x.replay.usedForSelection),
       matchStatus: v.matchStatus || 'date_only',
@@ -2990,9 +3348,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   });
   for (const e of editCandidates) {
     const ot = editOt.results.get(e);
-    e.editRecommendationScore = ot
-      ? ot.score
-      : (e.verifiedIntervals.length > 0 ? 45 : (e.relatedBroadcasts.length > 0 ? 25 : 10));
+    e.editRecommendationScore = (ot && ot.hasSignal && Number.isFinite(ot.score)) ? ot.score : null;
     const meta = matureEditMetaById.get(e.videoId);
     if (meta) meta.rec = e.editRecommendationScore;
   }
@@ -3064,12 +3420,12 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       s.metrics.likes.maturityFactor = lFac;
     }
     const base = shortSeparatePct(s);
-    if (Number.isFinite(base)) {
+    if (Number.isFinite(base) && (s.metrics?.views?.value > 0 || s.metrics?.likes?.value > 0)) {
       s.shortRecommendationScore = Math.min(100, Math.round(base * 10) / 10);
       s.editRecommendationScore = s.shortRecommendationScore;
     } else {
-      s.shortRecommendationScore = 10;
-      s.editRecommendationScore = 10;
+      s.shortRecommendationScore = null;
+      s.editRecommendationScore = null;
     }
   }
 
@@ -3093,6 +3449,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     })),
     { tauHours: scoringProfile.vodTauHours, profile: scoringProfile, nowMs: now, priorKOverride: scoringProfile.vodPriorK }
   );
+  const matureReplayMetaById = new Map();
   for (const r of replayCandidates) {
     const vMat = replayViewCohort.matureValues.get(r.id);
     const vFac = replayViewCohort.maturityFactors.get(r.id);
@@ -3106,14 +3463,29 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       r.metrics.likes.matureValue = lMat;
       r.metrics.likes.maturityFactor = lFac;
     }
+    matureReplayMetaById.set(r.videoId, { vMat, vFac, lMat, lFac });
     const base = blendWeightedMetricScores([
       [replayViewCohort.scores.get(r.id), 0.65],
       [replayLikeCohort.scores.get(r.id), 0.35]
     ], 2);
-    if (Number.isFinite(base)) {
+    if (Number.isFinite(base) && (r.metrics?.views?.value > 0 || r.metrics?.likes?.value > 0)) {
       r.replayRecommendationScore = Math.min(100, Math.round(base * 10) / 10);
     } else {
-      r.replayRecommendationScore = r.exactClockVerified ? 35 : 15;
+      r.replayRecommendationScore = null;
+    }
+  }
+  for (const b of broadcasts) {
+    for (const rp of b.links?.youtubeReplays || []) {
+      const m = matureReplayMetaById.get(rp?.videoId);
+      if (!m || !rp.metrics) continue;
+      if (rp.metrics.views && Number.isFinite(m.vMat)) {
+        rp.metrics.views.matureValue = m.vMat;
+        rp.metrics.views.maturityFactor = m.vFac;
+      }
+      if (rp.metrics.likes && Number.isFinite(m.lMat)) {
+        rp.metrics.likes.matureValue = m.lMat;
+        rp.metrics.likes.maturityFactor = m.lFac;
+      }
     }
   }
 
@@ -3138,7 +3510,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       wp = false;
     } else if (vodId && watchpartyVodSet.has(vodId)) {
       wp = true;
-    } else if (isSpectatingRole) {
+    } else if (isSpectatingRole || (b.activityObservations?.some(o => o.participationRole === 'spectating')
+        && !b.activityObservations.some(o => o.isActualParticipation))) {
       wp = true;
     } else if (evIds.some(id => watchpartyExcludeActs.has(id))) {
       wp = false;
@@ -3332,12 +3705,16 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       Number.isFinite(e.editRecommendationScore) &&
       e.editRecommendationScore >= editKeyCutoff
     );
-    e.isKey = isKey;
-    if (isKey && e.videoId) keyEditVideoIds.add(e.videoId);
+    e.isKey = isKey || Boolean(e?.isContentKey);
+    if (e.isKey && e.videoId) keyEditVideoIds.add(e.videoId);
   }
   for (const b of scopedBroadcasts) {
     for (const ed of b.links?.edits || []) {
-      if (ed && ed.videoId) ed.isKey = keyEditVideoIds.has(ed.videoId);
+      if (ed && ed.videoId) {
+        ed.isKey = keyEditVideoIds.has(ed.videoId);
+        const ec = ecByVideoId.get(ed.videoId);
+        if (ec?.isContentKey) ed.isContentKey = true;
+      }
     }
   }
 
@@ -3450,9 +3827,12 @@ export function scoreBroadcastCohort(broadcasts, cohortOptions = {}) {
       ? m.editLikes.value
       : (singleEdit?.metrics?.likes?.value ?? null);
     const rep = (b.links?.youtubeReplays || []).find(r =>
-      r.attribution === 'single-broadcast-verified' &&
+      (r.attribution === 'single-broadcast-verified' || r.singleOwnerUnambiguous === true) &&
+      r.matchStatus !== 'held' &&
       r.relationScope !== 'same_day_shared' &&
-      r.usedForSelection === true &&
+      r.relationScope !== 'combined_day_broadcast' &&
+      r.relationScope !== 'date_only' &&
+      r.attribution !== 'same-day-unattributed' &&
       r.metrics?.views?.value != null);
     const repV = rep?.metrics?.views?.value ?? null;
     const repL = rep?.metrics?.likes?.value ?? null;
@@ -3595,9 +3975,9 @@ export function scoreBroadcastCohort(broadcasts, cohortOptions = {}) {
       : 0;
     const combinedChzzk = chzzkBlend != null && snap != null
       ? (chzzkBlend * 0.65 + snap * 0.35 + t1Bonus)
-      : (chzzkBlend ?? snap ?? 0) + t1Bonus;
+      : (chzzkBlend ?? snap ?? null) !== null ? (chzzkBlend ?? snap ?? 0) + t1Bonus : null;
     b.hasReactionSignal = Boolean(chzzkBlend != null || snap != null || t1Bonus > 0);
-    b.recommendationScore = b.hasReactionSignal ? Math.min(100, Math.max(0, Math.round(combinedChzzk * 10) / 10)) : 0;
+    b.recommendationScore = b.hasReactionSignal && combinedChzzk != null ? Math.min(100, Math.max(0, Math.round(combinedChzzk * 10) / 10)) : null;
 
     const ePct = blendWeightedPercentiles([
       [editVCohort.scores.get(b.id), 0.65],
@@ -3653,7 +4033,7 @@ export function scoreBroadcastCohort(broadcasts, cohortOptions = {}) {
       ? (otRow?.zCore != null
         ? otRow.score
         : Math.min(100, Math.max(0, Math.round(((snap ?? 0) + t1Bonus) * 10) / 10)))
-      : 0;
+      : null;
     if (otRow && b.cohortBreakdown) {
       if (otRow.zVod != null) b.cohortBreakdown.zVod = otRow.zVod;
       if (otRow.zLive != null) b.cohortBreakdown.zLive = otRow.zLive;
@@ -3752,10 +4132,11 @@ function compactBroadcastMetrics(metrics, broadcastId, mtTable, tsTable) {
 function isSimplePublicThumb(thumb, defaultVodId) {
   return Boolean(
     thumb && typeof thumb === 'object'
+    && (!thumb.origin || thumb.origin === 'chzzk_original')
     && thumb.rightsStatus === 'public-cdn'
     && String(thumb.originalVodId || '') === String(defaultVodId || '')
     && (!Array.isArray(thumb.sourceIds) || thumb.sourceIds.length === 0)
-    && !thumb.displayCrop && !thumb.sha256 && !thumb.highlightId && !thumb.localReadback
+    && !thumb.displayCrop && !thumb.sha256 && !thumb.highlightId && !thumb.localReadback && !thumb.localPath
     && typeof thumb.sourceUrl === 'string' && thumb.sourceUrl.length > 0
   );
 }
@@ -3794,6 +4175,8 @@ export function compactPeriodPayload(payload) {
       usedForSelection,
       exactClockVerified,
       isKey,
+      isContentKey,
+      singleOwnerUnambiguous,
       ...rest
     } = cand;
     const isShort = defaultKind === 'youtube_short';
@@ -3803,6 +4186,9 @@ export function compactPeriodPayload(payload) {
     const sameOwnCats = Array.isArray(ownCategories) && Array.isArray(categories)
       && ownCategories.length === categories.length && ownCategories.every((c, i) => c === categories[i]);
     const cleanRest = { ...rest };
+    if (cleanRest.editRecommendationScore == null) delete cleanRest.editRecommendationScore;
+    if (cleanRest.shortRecommendationScore == null) delete cleanRest.shortRecommendationScore;
+    if (cleanRest.replayRecommendationScore == null) delete cleanRest.replayRecommendationScore;
     if (cleanRest.publishedAt && cleanRest.publishedDate) {
       const ms = Date.parse(cleanRest.publishedAt);
       if (Number.isFinite(ms) && new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10) === cleanRest.publishedDate) {
@@ -3828,6 +4214,8 @@ export function compactPeriodPayload(payload) {
       ...(usedForSelection ? { usedForSelection: true } : {}),
       ...(exactClockVerified ? { exactClockVerified: true } : {}),
       ...(isKey ? { isKey: true } : {}),
+      ...(isContentKey ? { isContentKey: true } : {}),
+      ...(singleOwnerUnambiguous ? { singleOwnerUnambiguous: true } : {}),
       ...(verifiedIntervals.length ? { verifiedIntervals: verifiedIntervals.map(iv => compactVerifiedInterval(iv, arTable)) } : {}),
       ...(relatedBroadcasts.length ? {
         relatedBroadcasts: relatedBroadcasts.map(rb => trimTupleTrailingNulls([
@@ -3873,7 +4261,7 @@ export function compactPeriodPayload(payload) {
     for (const ed of b.links?.edits || []) {
       for (const iv of ed.verifiedIntervals || []) {
         const matchesChzzk = iv.sourcePlatform === 'chzzk' && defVodId && iv.sourceVideoId === defVodId;
-        const matchesYt = iv.sourcePlatform === 'youtube' && iv.sourceVideoId && (iv.broadcastId === b.id || bReplayIds.has(iv.sourceVideoId));
+        const matchesYt = iv.sourcePlatform === 'youtube' && iv.sourceVideoId && (iv.broadcastId ? iv.broadcastId === b.id : bReplayIds.has(iv.sourceVideoId));
         if (matchesChzzk || matchesYt) {
           editIvIdSet.add(`vodmatch-scene-${iv.intervalId}`);
         }

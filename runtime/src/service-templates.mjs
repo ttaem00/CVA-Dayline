@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -22,6 +23,10 @@ function escapeXml(value) {
 
 function escapeSinglePs(value) {
   return String(value || '').replaceAll("'", "''");
+}
+
+function shellPath(path) {
+  return "'" + path.replaceAll("'", "'\\''") + "'";
 }
 
 function defaultCliPath() {
@@ -61,17 +66,40 @@ export async function generateServiceConfig(workspaceDir, options = {}) {
   let uninstallCommands = [];
 
   if (platform === 'windows') {
-    const taskName = `CVA-Dayline-${slug}`;
+    const key = createHash('sha256').update(paths.root.toLowerCase()).digest('hex').slice(0, 16);
+    const taskName = `CVA-Dayline-${slug}-daemon-${key}`;
     filename = 'install-dayline-task.ps1';
     const scriptDest = join(destDir, filename);
     const argList = `"${cliPath}" daemon --workspace "${paths.root}" --interval-ms ${intervalMs} --port ${port}`;
     content = `#Requires -Version 5.1
 # CVA-Dayline unattended Windows background daemon installer (${slug})
+param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
 $TaskName = '${escapeSinglePs(taskName)}'
 $NodeExe = '${escapeSinglePs(nodePath)}'
 $Arguments = '${escapeSinglePs(argList)}'
 $WorkDir = '${escapeSinglePs(paths.root)}'
+
+# Old releases used the channel slug alone. Reuse the same workspace's task
+# even if the slug or the extracted package location changed.
+$Tasks = @(Get-ScheduledTask -TaskPath '\\' -ErrorAction Stop | Where-Object { $_.TaskName -match '^CVA-Dayline-[a-z0-9_-]+$' })
+$Owned = @(foreach ($Task in $Tasks) {
+  if (@($Task.Actions).Count -ne 1) { continue }
+  $Exec = $Task.Actions[0]
+  if ($Exec.WorkingDirectory -ne $WorkDir -or [IO.Path]::GetFileName($Exec.Execute) -notin 'node.exe','node') { continue }
+  if ($Exec.Arguments -notmatch '^"([^"]+)" daemon --workspace "([^"]+)" --interval-ms [0-9]+ --port [0-9]+$') { continue }
+  if ($Matches[2] -eq $WorkDir -and [IO.Path]::IsPathRooted($Matches[1]) -and [IO.Path]::GetFileName($Matches[1]) -eq 'cva-dayline.mjs') { $Task }
+})
+if ($Owned.Count -gt 1) { throw 'DAYLINE_DUPLICATE_DAEMON_TASKS' }
+if ($Owned.Count -eq 1) {
+  $TaskName = $Owned[0].TaskName
+} elseif ($Tasks.TaskName -contains $TaskName) {
+  throw 'DAYLINE_DAEMON_TASK_CONFLICT'
+}
+if ($Uninstall) {
+  if ($Owned.Count -eq 1) { Unregister-ScheduledTask -TaskPath '\\' -TaskName $TaskName -Confirm:$false }
+  return
+}
 
 $Action = New-ScheduledTaskAction -Execute $NodeExe -Argument $Arguments -WorkingDirectory $WorkDir
 $Trigger = New-ScheduledTaskTrigger -AtLogOn
@@ -84,12 +112,17 @@ $Settings = New-ScheduledTaskSettingsSet \`
   -ExecutionTimeLimit (New-TimeSpan -Days 0)
 $Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force | Out-Null
-Start-ScheduledTask -TaskName $TaskName
+if ($Owned.Count -eq 1) {
+  Set-ScheduledTask -TaskPath '\\' -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings | Out-Null
+} else {
+  Register-ScheduledTask -TaskPath '\\' -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal | Out-Null
+}
+if ($Owned.Count -eq 0 -or $Owned[0].State -ne 'Running') { Start-ScheduledTask -TaskPath '\\' -TaskName $TaskName }
 Write-Host "Registered and started Windows Scheduled Task: $TaskName"
 `;
-    installCommands = [`powershell -ExecutionPolicy Bypass -File "${scriptDest}"`];
-    uninstallCommands = [`Unregister-ScheduledTask -TaskName "${taskName}" -Confirm:$false`];
+    const run = `powershell.exe -NoProfile -File '${escapeSinglePs(scriptDest)}'`;
+    installCommands = [run];
+    uninstallCommands = [`${run} -Uninstall`];
   } else if (platform === 'macos') {
     const label = `com.ttaem.cva-dayline.${slug}`;
     filename = `${label}.plist`;
@@ -129,12 +162,13 @@ Write-Host "Registered and started Windows Scheduled Task: $TaskName"
 </plist>
 `;
     const plistDest = `~/Library/LaunchAgents/${filename}`;
+    const verify = `cmp ${shellPath(scriptDest)} ${plistDest}`;
     installCommands = [
-      `mkdir -p "${logDir}" ~/Library/LaunchAgents`,
-      `cp "${scriptDest}" ${plistDest}`,
-      `launchctl bootstrap gui/$(id -u) ${plistDest}`,
+      `mkdir -p ${shellPath(logDir)} ~/Library/LaunchAgents`,
+      `cp -n ${shellPath(scriptDest)} ${plistDest}`,
+      `${verify} && launchctl bootstrap gui/$(id -u) ${plistDest}`,
     ];
-    uninstallCommands = [`launchctl bootout gui/$(id -u) ${plistDest}`];
+    uninstallCommands = [`${verify} && launchctl bootout gui/$(id -u) ${plistDest}`];
   } else {
     const unitName = `cva-dayline-${slug}.service`;
     filename = unitName;
@@ -157,21 +191,23 @@ Environment=NODE_ENV=production
 WantedBy=default.target
 `;
     const unitDest = `~/.config/systemd/user/${unitName}`;
+    const verify = `cmp ${shellPath(scriptDest)} ${unitDest}`;
     installCommands = [
       `mkdir -p ~/.config/systemd/user`,
-      `cp "${scriptDest}" ${unitDest}`,
-      `systemctl --user daemon-reload`,
-      `systemctl --user enable --now ${unitName}`,
-      `loginctl enable-linger $USER`,
+      `cp -n ${shellPath(scriptDest)} ${unitDest}`,
+      `${verify} && systemctl --user daemon-reload`,
+      `${verify} && systemctl --user enable --now ${unitName}`,
+      `${verify} && loginctl enable-linger "$USER"`,
     ];
-    uninstallCommands = [`systemctl --user disable --now ${unitName}`];
+    uninstallCommands = [`${verify} && systemctl --user disable --now ${unitName}`];
   }
 
   let outputPath = null;
   if (options.writeFiles) {
     await mkdir(destDir, { recursive: true });
     outputPath = join(destDir, filename);
-    await writeFile(outputPath, content, 'utf8');
+    // Windows PowerShell 5.1 needs the BOM for Korean workspace names.
+    await writeFile(outputPath, platform === 'windows' ? '\ufeff' + content : content, 'utf8');
   }
 
   return {

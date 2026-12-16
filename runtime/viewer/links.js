@@ -15,7 +15,7 @@ export function normalizeLink(raw) {
   const host = parsed.hostname, path = parsed.pathname;
   let kind, url;
   if (['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(host)) {
-    const id = host === 'youtu.be' ? path.slice(1) : path === '/watch' ? parsed.searchParams.get('v') : path.match(/^\/live\/([A-Za-z0-9_-]{11})$/)?.[1];
+    const id = host === 'youtu.be' ? path.slice(1) : path === '/watch' ? parsed.searchParams.get('v') : (path.match(/^\/(?:live|shorts)\/([A-Za-z0-9_-]{11})$/)?.[1]);
     if (!VIDEO_ID.test(id || '')) throw new Error('INVALID_LINK');
     kind = 'youtube'; url = 'https://www.youtube.com/watch?v=' + id;
   } else if (host === 'chzzk.naver.com' && /^\/video\/\d+$/.test(path)) {

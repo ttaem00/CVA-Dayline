@@ -14,7 +14,12 @@
   const inferredBase = cleanBase(p.replace(/\/(?:period|timeline|admin|collab)(?:\/.*)?$/, "").replace(/\/index\.html$/, ""));
   const basePath = metaBase != null ? cleanBase(metaBase) : inferredBase;
   const apiUrl = new URL((basePath || "") + "/api/period", location.origin);
-  const qFrom = q.get("from"), qEnd = q.get("end"), qBc = q.get("broadcast");
+  // from/to selects a viewport. Only forward a historical lower bound outside the rolling year.
+  const from = q.get("from"), to = q.get("to"), qEnd = q.get("end");
+  const recentRange = from && to >= from && !qEnd && /^20\d{2}-\d{2}-\d{2}$/.test(to)
+    && Date.parse(from) >= Date.now() - 366 * 86_400_000;
+  const qFrom = recentRange ? null : from;
+  const qBc = q.get("broadcast");
   if (qFrom && /^20\d{2}-\d{2}-\d{2}$/.test(qFrom)) apiUrl.searchParams.set("from", qFrom);
   if (qEnd && /^20\d{2}-\d{2}-\d{2}$/.test(qEnd)) apiUrl.searchParams.set("end", qEnd);
   if (qBc && /^(?:chzzk:[1-9]\d{0,19}|record:[a-z0-9_-]{1,32}:[A-Za-z0-9_-]{1,120})$/.test(qBc)) apiUrl.searchParams.set("broadcast", qBc);
@@ -23,7 +28,7 @@
     reqMonths = 12;
     apiUrl.searchParams.set("months", "12");
   } else {
-    const hasExp = q.has("months") || q.has("viewStart") || q.has("from") || q.has("month");
+    const hasExp = q.has("months") || q.has("viewStart") || qFrom || q.has("month");
     const m = q.has("months") ? Number(q.get("months")) : (hasExp ? NaN : 12);
     if ([1, 3, 6, 12].includes(m)) {
       reqMonths = m;
@@ -75,12 +80,17 @@
       caches.delete("dayline-client-v3"),
     ]).catch(() => {}));
   }
+  // An idle writer can run after another request or tab has confirmed a new revision.
+  const superseded = rev => {
+    const current = readStoredRev();
+    return Boolean(current && rev && current !== rev);
+  };
   const cachePut = async (targetHref, data, rev, etag = "") => {
     const effectiveRev = rev || data?.corpusRevision || "";
-    if (effectiveRev) writeStoredRev(effectiveRev);
     if (typeof caches === "undefined" || !caches?.open || !data || typeof data !== "object") return;
     try {
       const cache = await caches.open(CLIENT_CACHE);
+      if (superseded(effectiveRev)) return;
       await cache.put(targetHref, new Response(JSON.stringify(data), {
         status: 200,
         headers: {
@@ -95,10 +105,10 @@
   const cachePutResponse = async (targetHref, resClone, rev, etag = "") => {
     if (typeof caches === "undefined" || !caches?.open || !resClone) return;
     try {
-      const text = await resClone.text();
-      if (!text) return;
       const cache = await caches.open(CLIENT_CACHE);
-      await cache.put(targetHref, new Response(text, {
+      if (superseded(rev)) return;
+      const body = resClone.body || await resClone.text();
+      await cache.put(targetHref, new Response(body, {
         status: 200,
         headers: {
           "Content-Type": "application/json",
@@ -139,11 +149,13 @@
       cache: cachedHit ? "no-cache" : "default",
       ...(cachedHit?.etag ? { headers: reqHeaders } : {})
     };
+    const startedRev = readStoredRev();
     const reqPromise = fetch(targetHref, reqInit)
       .then(async res => {
         if (res.status === 304 && cachedHit?.data) {
           const rev304 = res.headers?.get?.("X-Corpus-Revision") || cachedHit.cachedRev || "";
           const etag304 = res.headers?.get?.("ETag") || cachedHit.etag || "";
+          if (readStoredRev() !== startedRev && superseded(rev304)) return cachedHit.data;
           if (rev304) writeStoredRev(rev304);
           scheduleIdleTask(() => cachePut(targetHref, cachedHit.data, rev304, etag304));
           return cachedHit.data;
@@ -151,10 +163,12 @@
         if (!res.ok) throw new Error("HTTP_" + res.status);
         const revHeader = res.headers?.get?.("X-Corpus-Revision") || "";
         const etagHeader = res.headers?.get?.("ETag") || "";
-        const resClone = typeof res.clone === "function" ? res.clone() : null;
+        const resClone = hasCacheStorage && typeof res.clone === "function" ? res.clone() : null;
         const data = await res.json();
         const rev = revHeader || data?.corpusRevision || "";
+        if (readStoredRev() !== startedRev && superseded(rev)) return data;
         if (rev) writeStoredRev(rev);
+        if (!hasCacheStorage) return data;
         if (resClone) scheduleIdleTask(() => cachePutResponse(targetHref, resClone, rev, etagHeader));
         else scheduleIdleTask(() => cachePut(targetHref, data, rev, etagHeader));
         return data;
@@ -174,12 +188,17 @@
           if (exactHit.age > CACHE_FRESH_MS) void networkFetch(exactHit, href).catch(() => {});
           return exactHit.data;
         }
-        if (!qFrom && !qEnd && reqMonths) {
+        // viewStart/viewEnd are UI state, not API parameters. Keep the deep-link URL intact.
+        if (!qFrom && !qEnd && (reqMonths || q.has("viewStart"))) {
           const m12Url = new URL((basePath || "") + "/api/period?months=12", location.origin).href;
           if (m12Url !== href) {
-            const m12Hit = await matchCachedJson(m12Url, reqMonths);
+            const m12Hit = await matchCachedJson(m12Url, reqMonths || 3);
+            const year = m12Hit?.data?.periods?.find?.(p => p.months === 12);
+            const start = Number(q.get("viewStart")), end = Number(q.get("viewEnd"));
+            const coversView = !q.has("viewStart") || (start < end && start >= Date.parse(year?.startDate)
+              && end <= Date.parse(year?.endDate) + 86_400_000);
             const hasBroadcast = !qBc || (Array.isArray(m12Hit?.data?.broadcasts) && m12Hit.data.broadcasts.some(b => b?.id === qBc));
-            if (m12Hit && !m12Hit.staleRev && hasBroadcast) {
+            if (m12Hit && !m12Hit.staleRev && coversView && hasBroadcast) {
               if (m12Hit.age > CACHE_FRESH_MS) void networkFetch(null, href).catch(() => {});
               return m12Hit.data;
             }
