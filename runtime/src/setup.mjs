@@ -31,6 +31,7 @@ export async function runSetup(workspaceDir, options = {}) {
     const srv = await startDaylineServer({
       workspace: workspaceDir,
       port,
+      liveFetch: options.fetchFn ?? fetch,
       rootDir: options.rootDir,
     });
     const daemon = createSyncDaemon({

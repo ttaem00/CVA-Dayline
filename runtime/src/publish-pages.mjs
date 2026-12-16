@@ -144,6 +144,7 @@ jobs:
           path: |
             ${safeWorkspace}/state
             ${safeWorkspace}/.tools
+            ${safeWorkspace}/web/images
           key: dayline-state-\${{ github.run_id }}
           restore-keys: |
             dayline-state-
@@ -174,6 +175,7 @@ jobs:
           path: |
             ${safeWorkspace}/state
             ${safeWorkspace}/.tools
+            ${safeWorkspace}/web/images
           key: dayline-state-\${{ github.run_id }}
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -386,16 +388,22 @@ export async function seedHydrateWorkspace(workspaceDir, {
         counts.curations += 1;
       }
       if (t.scheduleState && typeof t.scheduleState === 'object') {
+        // A public seed can initialize a new calendar, never replace the owner's work.
         const s = t.scheduleState;
-        await store.DB.prepare(
+        const restored = await store.DB.prepare(
           `INSERT INTO schedule_state (id, draft_version, draft_json, published_version, published_json, published_at)
            VALUES (1, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
-             draft_version = MAX(schedule_state.draft_version, excluded.draft_version),
+             draft_version = excluded.draft_version,
              draft_json = excluded.draft_json,
-             published_version = MAX(schedule_state.published_version, excluded.published_version),
-             published_json = COALESCE(excluded.published_json, schedule_state.published_json),
-             published_at = COALESCE(excluded.published_at, schedule_state.published_at)`,
+             published_version = excluded.published_version,
+             published_json = excluded.published_json,
+             published_at = excluded.published_at
+           WHERE schedule_state.draft_version = 0 AND schedule_state.published_version = 0
+             AND schedule_state.published_json IS NULL AND schedule_state.published_at IS NULL
+             AND json_valid(schedule_state.draft_json)
+             AND json_array_length(schedule_state.draft_json, '$.events') = 0
+             AND COALESCE(json_extract(schedule_state.draft_json, '$.notice'), '') = ''`,
         ).bind(
           Number(s.draft_version || 0),
           String(s.draft_json || '{}'),
@@ -403,10 +411,12 @@ export async function seedHydrateWorkspace(workspaceDir, {
           s.published_json ?? null,
           s.published_at ?? null,
         ).run();
-        try {
-          const parsedSched = JSON.parse(s.published_json || s.draft_json || '{}');
-          counts.scheduleEvents = Array.isArray(parsedSched?.events) ? parsedSched.events.length : 0;
-        } catch {}
+        if (restored.meta.changes) {
+          const schedule = JSON.parse(s.published_json || s.draft_json || '{}');
+          counts.scheduleEvents = Array.isArray(schedule?.events) ? schedule.events.length : 0;
+        } else {
+          counts.localSchedulePreserved = true;
+        }
       }
       for (const img of t.scheduleImages || []) {
         if (!img?.id) continue;
@@ -508,12 +518,23 @@ export async function publishPages(workspaceDir, options = {}) {
       throw new Error(`INVALID_CLOUDFLARE_PROJECT_NAME:${projectName}`);
     }
     const runner = options.execFileFn || execFile;
-    const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-    const { stdout } = await runner(npxBin, ['wrangler', 'pages', 'deploy', outDir, '--project-name', projectName], {
-      timeout: 120_000,
-      ...(process.platform === 'win32' ? { shell: true } : {}),
-    });
-    deployResult = { executed: true, stdout: String(stdout || '').trim() };
+    const npxArgs = ['wrangler', 'pages', 'deploy', outDir, '--project-name', projectName];
+    let deployOut;
+    if (!options.execFileFn && process.platform === 'win32') {
+      const siblingNpx = join(dirname(process.execPath), 'npx.cmd');
+      const npxBin = existsSync(siblingNpx) ? siblingNpx : 'npx.cmd';
+      const quoteCmd = (v) => (/[\s"&|<>^()]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+      const cmdLine = `"${[quoteCmd(npxBin), ...npxArgs.map(quoteCmd)].join(' ')}"`;
+      deployOut = await runner(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
+        timeout: 120_000,
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      });
+    } else {
+      const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+      deployOut = await runner(npxBin, npxArgs, { timeout: 120_000 });
+    }
+    deployResult = { executed: true, stdout: String(deployOut?.stdout || '').trim() };
   }
 
   return {

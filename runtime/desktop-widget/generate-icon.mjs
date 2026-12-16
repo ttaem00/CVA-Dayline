@@ -6,6 +6,12 @@ import { deflateSync } from 'node:zlib';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT_ICO = join(HERE, 'dayline-widget.ico');
 
+// Exact official CVA-Dayline calendar symbol geometry (viewBox 0 0 64 64)
+const COL_BG = [16, 28, 37, 255];       // #101C25
+const COL_BORDER = [113, 129, 142, 255]; // #71818E
+const COL_CORAL = [239, 165, 150, 255];  // #EFA596
+const COL_AMBER = [239, 150, 56, 255];   // #EF9638
+
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -43,8 +49,8 @@ function encodeRgbaPng(size, rgba) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   const compressed = deflateSync(raw, { level: 9 });
   return Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -54,82 +60,119 @@ function encodeRgbaPng(size, rgba) {
   ]);
 }
 
-function paintPixel(rgba, size, x, y, [r, g, b, a]) {
-  if (x < 0 || y < 0 || x >= size || y >= size || a <= 0) return;
-  const idx = (y * size + x) * 4;
-  if (a === 255 || rgba[idx + 3] === 0) {
-    rgba[idx] = r;
-    rgba[idx + 1] = g;
-    rgba[idx + 2] = b;
-    rgba[idx + 3] = a;
-    return;
-  }
-  const srcA = a / 255;
-  const dstA = rgba[idx + 3] / 255;
-  const outA = srcA + dstA * (1 - srcA);
-  rgba[idx] = Math.round((r * srcA + rgba[idx] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 1] = Math.round((g * srcA + rgba[idx + 1] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 2] = Math.round((b * srcA + rgba[idx + 2] * dstA * (1 - srcA)) / outA);
-  rgba[idx + 3] = Math.round(outA * 255);
+function sdRoundedBox(px, py, x, y, w, h, r) {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const hx = w / 2 - r;
+  const hy = h / 2 - r;
+  const dx = Math.abs(px - cx) - hx;
+  const dy = Math.abs(py - cy) - hy;
+  const ox = Math.max(dx, 0);
+  const oy = Math.max(dy, 0);
+  return Math.hypot(ox, oy) + Math.min(Math.max(dx, dy), 0) - r;
 }
 
-function insideRoundedRect(x, y, rx, ry, rw, rh, rad) {
-  if (x < rx || y < ry || x >= rx + rw || y >= ry + rh) return false;
-  const cx = x < rx + rad ? rx + rad - x - 0.5 : (x >= rx + rw - rad ? x - (rx + rw - rad) + 0.5 : 0);
-  const cy = y < ry + rad ? ry + rad - y - 0.5 : (y >= ry + rh - rad ? y - (ry + rh - rad) + 0.5 : 0);
-  return cx * cx + cy * cy <= rad * rad;
+function sdSegment(px, py, ax, ay, bx, by) {
+  const pax = px - ax;
+  const pay = py - ay;
+  const bax = bx - ax;
+  const bay = by - ay;
+  const denom = bax * bax + bay * bay || 1;
+  const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / denom));
+  return Math.hypot(pax - bax * h, pay - bay * h);
 }
 
-function renderIconBitmap(size) {
+function blendOver(dst, src, cov) {
+  if (cov <= 0) return dst;
+  const a = (src[3] / 255) * Math.min(1, cov);
+  const inv = 1 - dst[3] * (1 - a);
+  const outA = a + dst[3] * (1 - a);
+  if (outA <= 0) return [0, 0, 0, 0];
+  void inv;
+  return [
+    (src[0] * a + dst[0] * dst[3] * (1 - a)) / outA,
+    (src[1] * a + dst[1] * dst[3] * (1 - a)) / outA,
+    (src[2] * a + dst[2] * dst[3] * (1 - a)) / outA,
+    outA,
+  ];
+}
+
+function renderSymbolBitmap(size) {
   const rgba = Buffer.alloc(size * size * 4);
-  const pad = Math.max(1, Math.round(size * 0.08));
-  const bw = size - pad * 2;
-  const bh = size - pad * 2;
-  const rad = Math.max(2, Math.round(size * 0.2));
-  const headerH = Math.round(bh * 0.28);
+  const ss = size <= 32 ? 8 : (size <= 64 ? 6 : 4);
+  const scale = 64 / size;
+  const aaWidth = Math.max(0.45, scale * 0.65);
+  const outerStrokeHalf = Math.max(0.5, scale * 0.55); // ensures 1px sharp border even at 16px
+  const strokeHalf = Math.max(1.5, scale * 0.72);      // keeps calendar stroke visible at 16px while exact 1.5 at >=32px
+  const dotRadius = Math.max(3.0, scale * 1.1);        // exact 3 at >=32px, clear dot at 16px
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (!insideRoundedRect(x, y, pad, pad, bw, bh, rad)) continue;
-      const border = !insideRoundedRect(x, y, pad + Math.max(1, Math.round(size * 0.04)), pad + Math.max(1, Math.round(size * 0.04)), bw - Math.max(2, Math.round(size * 0.08)), bh - Math.max(2, Math.round(size * 0.08)), Math.max(1, rad - 1));
-      if (y < pad + headerH) {
-        paintPixel(rgba, size, x, y, border ? [72, 232, 168, 255] : [34, 197, 134, 255]);
-      } else if (border) {
-        paintPixel(rgba, size, x, y, [56, 86, 128, 255]);
-      } else {
-        paintPixel(rgba, size, x, y, [13, 21, 34, 255]);
-      }
-    }
-  }
+  const smoothCoverage = (sd) => Math.max(0, Math.min(1, 0.5 - sd / aaWidth));
 
-  // Two top calendar binding rings
-  const ringW = Math.max(2, Math.round(size * 0.1));
-  const ringH = Math.max(2, Math.round(size * 0.16));
-  const ringY = Math.max(0, pad - Math.round(ringH * 0.45));
-  for (const rx of [Math.round(size * 0.3), Math.round(size * 0.6)]) {
-    for (let y = ringY; y < ringY + ringH; y++) {
-      for (let x = rx; x < rx + ringW; x++) {
-        paintPixel(rgba, size, x, y, [224, 244, 255, 255]);
-      }
-    }
-  }
+  for (let pyIdx = 0; pyIdx < size; pyIdx++) {
+    for (let pxIdx = 0; pxIdx < size; pxIdx++) {
+      let accR = 0;
+      let accG = 0;
+      let accB = 0;
+      let accA = 0;
 
-  // 3x2 calendar tiles inside dark area
-  const gridLeft = pad + Math.round(bw * 0.16);
-  const gridTop = pad + headerH + Math.round((bh - headerH) * 0.18);
-  const cell = Math.max(2, Math.round(bw * 0.18));
-  const gap = Math.max(1, Math.round(bw * 0.07));
-  for (let row = 0; row < 2; row++) {
-    for (let col = 0; col < 3; col++) {
-      const cx = gridLeft + col * (cell + gap);
-      const cy = gridTop + row * (cell + gap);
-      const color = (row === 0 && col === 1)
-        ? [39, 211, 140, 255]
-        : ((row === 1 && col === 2) ? [96, 165, 250, 255] : [45, 65, 95, 255]);
-      for (let y = cy; y < cy + cell; y++) {
-        for (let x = cx; x < cx + cell; x++) {
-          paintPixel(rgba, size, x, y, color);
+      for (let sy = 0; sy < ss; sy++) {
+        for (let sx = 0; sx < ss; sx++) {
+          const ux = ((pxIdx + (sx + 0.5) / ss) / size) * 64;
+          const uy = ((pyIdx + (sy + 0.5) / ss) / size) * 64;
+
+          let col = [0, 0, 0, 0];
+
+          // 1. Outer shield container (#101C25 fill + #71818E 1px stroke)
+          const sdOuter = sdRoundedBox(ux, uy, 2, 2, 60, 60, 14);
+          const outerFillCov = smoothCoverage(sdOuter);
+          if (outerFillCov > 0) {
+            col = blendOver(col, COL_BG, outerFillCov);
+          }
+          const outerBorderCov = smoothCoverage(Math.abs(sdOuter) - outerStrokeHalf);
+          if (outerBorderCov > 0) {
+            col = blendOver(col, COL_BORDER, outerBorderCov);
+          }
+
+          // 2. Coral calendar outline, divider line, and top rings (#EFA596)
+          const sdFrame = Math.abs(sdRoundedBox(ux, uy, 16, 19, 32, 29, 3)) - strokeHalf;
+          const sdHeader = sdSegment(ux, uy, 16, 28, 48, 28) - strokeHalf;
+          const sdPinL = sdSegment(ux, uy, 25, 15, 25, 23) - strokeHalf;
+          const sdPinR = sdSegment(ux, uy, 39, 15, 39, 23) - strokeHalf;
+          const sdStrokes = Math.min(sdFrame, sdHeader, sdPinL, sdPinR);
+          const strokeCov = smoothCoverage(sdStrokes);
+          if (strokeCov > 0) {
+            col = blendOver(col, COL_CORAL, strokeCov);
+          }
+
+          // 3. Highlight date block inside calendar (x=25, y=34, w=10, h=8, rx=1)
+          const sdBlock = sdRoundedBox(ux, uy, 25, 34, 10, 8, 1);
+          const blockCov = smoothCoverage(sdBlock);
+          if (blockCov > 0) {
+            col = blendOver(col, COL_CORAL, blockCov);
+          }
+
+          // 4. Signature amber status dot (cx=50, cy=14, r=3, #EF9638)
+          const sdDot = Math.hypot(ux - 50, uy - 14) - dotRadius;
+          const dotCov = smoothCoverage(sdDot);
+          if (dotCov > 0) {
+            col = blendOver(col, COL_AMBER, dotCov);
+          }
+
+          accR += col[0] * col[3];
+          accG += col[1] * col[3];
+          accB += col[2] * col[3];
+          accA += col[3];
         }
+      }
+
+      const samples = ss * ss;
+      const outA = accA / samples;
+      const idx = (pyIdx * size + pxIdx) * 4;
+      if (outA > 0.002) {
+        rgba[idx] = Math.round(Math.max(0, Math.min(255, accR / accA)));
+        rgba[idx + 1] = Math.round(Math.max(0, Math.min(255, accG / accA)));
+        rgba[idx + 2] = Math.round(Math.max(0, Math.min(255, accB / accA)));
+        rgba[idx + 3] = Math.round(Math.max(0, Math.min(255, outA * 255)));
       }
     }
   }
@@ -137,11 +180,11 @@ function renderIconBitmap(size) {
   return encodeRgbaPng(size, rgba);
 }
 
-const sizes = [16, 32, 48, 256];
-const images = sizes.map((s) => ({ size: s, png: renderIconBitmap(s) }));
+const sizes = [16, 24, 32, 48, 64, 128, 256];
+const images = sizes.map((s) => ({ size: s, png: renderSymbolBitmap(s) }));
 const header = Buffer.alloc(6 + images.length * 16);
 header.writeUInt16LE(0, 0);
-header.writeUInt16LE(1, 2); // ICO
+header.writeUInt16LE(1, 2);
 header.writeUInt16LE(images.length, 4);
 
 let offset = header.length;
@@ -160,4 +203,4 @@ for (let i = 0; i < images.length; i++) {
 }
 
 await writeFile(OUT_ICO, Buffer.concat([header, ...images.map((img) => img.png)]));
-console.log(JSON.stringify({ ok: true, out: OUT_ICO, sizes, bytes: offset }));
+console.log(JSON.stringify({ ok: true, out: OUT_ICO, sizes, bytes: offset, symbol: 'dayline-symbol.svg' }));

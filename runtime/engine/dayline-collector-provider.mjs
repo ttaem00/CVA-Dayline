@@ -220,24 +220,47 @@ export function advanceVideoAvailabilityState(priorState = {}, probeResult = {},
 
 export function evaluateStrictBroadcastVerification(video = {}, candidateBroadcasts = [], evidence = {}) {
   const candidates = Array.isArray(candidateBroadcasts) ? candidateBroadcasts : [];
+  // A title date cannot override or disambiguate evidence identifying the source.
+  const ambiguous = {
+    matchStatus: 'unverified_candidate', relation: 'upload', broadcastId: null,
+    proof: null, reason: 'AMBIGUOUS_ORIGIN_PROOF'
+  };
+  let origin;
+  let proof;
   if (evidence?.officialSourceLinkVodId) {
     const vodId = String(evidence.officialSourceLinkVodId);
-    const match = candidates.find(b => String(b.originalVodId || b.broadcastId || '') === vodId || b.id === `chzzk:${vodId}`);
-    if (match) {
-      return { matchStatus: 'verified', relation: 'broadcast_edit', broadcastId: match.id, proof: 'official_source_link' };
+    const matches = candidates.filter(b => b.id === `chzzk:${vodId}` || b.targetKey === `chzzk:${vodId}` ||
+      ((!b.source || b.source === 'chzzk_vod') && String(b.originalVodId || b.broadcastId || b.id || '') === vodId));
+    if (matches.length !== 1) return ambiguous;
+    origin = matches[0];
+    proof = 'official_source_link';
+  }
+  if (Array.isArray(evidence?.verifiedIntervals)) {
+    for (const interval of evidence.verifiedIntervals) {
+      const key = String(interval?.broadcastId ?? '');
+      const matches = candidates.filter(b => key && [b.id, b.broadcastId, b.targetKey].some(id => String(id ?? '') === key));
+      if (matches.length !== 1 || (origin && origin !== matches[0])) return ambiguous;
+      origin = matches[0];
+      if (interval.broadcastDate && origin.broadcastDate && interval.broadcastDate !== origin.broadcastDate) return ambiguous;
+      proof ||= 'verified_audio_or_subtitle_interval';
     }
   }
   if (video?.broadcastStartAt) {
     const vStart = Date.parse(video.broadcastStartAt);
     if (Number.isFinite(vStart)) {
-      const match = candidates.find(b => {
-        const bStart = Date.parse(b.startedAt || b.startAt || '');
-        return Number.isFinite(bStart) && Math.abs(bStart - vStart) <= 60_000;
-      });
-      if (match) {
-        return { matchStatus: 'verified', relation: 'broadcast_replay', broadcastId: match.id, proof: 'exact_broadcast_start_at' };
+      const matches = candidates.filter(b => Math.abs(Date.parse(b.startedAt || b.startAt) - vStart) <= 60_000);
+      if (matches.length > 1 || (origin && matches.length && origin !== matches[0])) return ambiguous;
+      if (!origin && matches.length) {
+        origin = matches[0];
+        proof = 'exact_broadcast_start_at';
       }
     }
+  }
+  if (origin) {
+    // Consumers resolve by record ID. A collision across providers must stay pending.
+    if (!origin.id || candidates.some(b => b !== origin && b.id === origin.id)) return ambiguous;
+    const relation = proof === 'exact_broadcast_start_at' ? 'broadcast_replay' : 'broadcast_edit';
+    return { matchStatus: 'verified', relation, broadcastId: origin.id, proof };
   }
   const rawExplicitDates = Array.isArray(evidence?.explicitDates) ? evidence.explicitDates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(String(d))) : [];
   const pubOn = /^\d{4}-\d{2}-\d{2}$/.test(String(video?.publishedOn || ''))
@@ -254,14 +277,25 @@ export function evaluateStrictBroadcastVerification(video = {}, candidateBroadca
       return Number.isFinite(diff) && diff >= 0 && diff <= maxLagDays;
     })
     : rawExplicitDates;
+  if (evidence?.directProvenanceOnly === true) {
+    return {
+      matchStatus: 'unverified_candidate',
+      relation: 'upload',
+      broadcastId: null,
+      proof: null,
+      reason: 'DEFERRED_TO_HOST_CONTEXT_REVIEW',
+    };
+  }
+
   if (explicitDates.length) {
-    const toKstDateFromIso = iso => {
+    const toKstDateFromIso = (iso, offsetMs = 0) => {
       const ms = Date.parse(String(iso || ''));
-      return Number.isFinite(ms) ? new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10) : '';
+      return Number.isFinite(ms) ? new Date(ms + offsetMs + 9 * 3_600_000).toISOString().slice(0, 10) : '';
     };
     const broadcastSpan = b => {
       const start = toKstDateFromIso(b?.startedAt || b?.startAt) || b?.broadcastDate || '';
-      const end = toKstDateFromIso(b?.endedAt || b?.endAt) || start;
+      // The end instant is exclusive, including at midnight KST.
+      const end = toKstDateFromIso(b?.endedAt || b?.endAt, -1) || start;
       return start && end && end >= start ? { start, end } : { start: b?.broadcastDate || '', end: b?.broadcastDate || '' };
     };
     const matched = candidates.filter(b => {
@@ -280,6 +314,15 @@ export function evaluateStrictBroadcastVerification(video = {}, candidateBroadca
           ? Number(m.durationSeconds)
           : ((Number.isFinite(bStartMs) && Number.isFinite(bEndMs) && bEndMs > bStartMs) ? Math.round((bEndMs - bStartMs) / 1000) : 0);
         const vDur = Number(video?.durationSeconds || 0);
+        if (!(vDur > 0)) {
+          return {
+            matchStatus: 'unverified_candidate',
+            relation: 'upload',
+            broadcastId: null,
+            proof: null,
+            reason: 'REPLAY_DURATION_MISSING_FOR_DATE_PROOF',
+          };
+        }
         const hasPartMarker = /(?:^|[\s([【_])(?:[1-9]\s*부|상편|하편|전편|후편|part\s*\d+|ep\.?\s*\d+)(?:$|[\s)\]】_])/i.test(String(video?.title || ''));
         if (isSingleDay && bDur >= 28800 && !hasPartMarker) {
           const ratio = (vDur > 0 && bDur > 0) ? (Math.min(vDur, bDur) / Math.max(vDur, bDur)) : 0;
@@ -300,13 +343,6 @@ export function evaluateStrictBroadcastVerification(video = {}, candidateBroadca
         broadcastId: m.id,
         proof: 'explicit_stated_date'
       };
-    }
-  }
-  if (Array.isArray(evidence?.verifiedIntervals) && evidence.verifiedIntervals.length > 0) {
-    const targetBid = evidence.verifiedIntervals[0]?.broadcastId;
-    const match = candidates.find(b => b.id === targetBid);
-    if (match) {
-      return { matchStatus: 'verified', relation: 'broadcast_edit', broadcastId: match.id, proof: 'verified_audio_or_subtitle_interval' };
     }
   }
   return {

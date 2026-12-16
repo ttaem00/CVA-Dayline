@@ -895,11 +895,14 @@ export function scoreEditOpenTailCohort(edits = [], { replayPoolCount = 0, scori
     const zMax = Math.max(sortedZ[sortedZ.length - 1], qMega + 0.25);
     anchors = [[zMin, 10], [qHit, 60], [qKey, 80], [qMega, 86], [zMax, 99.0]];
   }
+  const hasCohortSignal = sortedZ.length >= 2 && Boolean(viewStats || likeStats);
   for (const e of list) {
     const row = itemMeta.get(e).row;
-    const score = row.hasSignal ? Math.round(otPiecewiseCalibrate(row.totalZ, anchors) * 10) / 10 : 10;
+    const itemHasSignal = Boolean(row.hasSignal && hasCohortSignal);
+    const score = itemHasSignal ? Math.round(otPiecewiseCalibrate(row.totalZ, anchors) * 10) / 10 : null;
     const entry = {
       score,
+      hasSignal: itemHasSignal,
       totalZ: Math.round(row.totalZ * 1000) / 1000,
       zView: Math.round(row.zView * 1000) / 1000,
       zLike: Math.round(row.zLike * 1000) / 1000,
@@ -922,7 +925,7 @@ export function otExtractBroadcastReplayMetrics(b) {
   const chzzkRawViews = chzRawVals.length ? Math.max(...chzRawVals) : null;
 
   const ytRepVals = (b?.links?.youtubeReplays || [])
-    .filter((r) => r && r.matchStatus !== 'held' && r.relationScope !== 'same_day_shared' && r.attribution !== 'same-day-unattributed')
+    .filter((r) => r && r.matchStatus !== 'held' && r.relationScope !== 'same_day_shared' && r.relationScope !== 'combined_day_broadcast' && r.attribution !== 'same-day-unattributed')
     .map((r) => {
       const mv = otMatureVal(r.metrics?.views);
       if (mv == null || mv <= 0) return null;
@@ -1079,7 +1082,7 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
     let zCore = null;
     if (zVod != null) {
       zCore = zVod;
-    } else if (playable || zLiveEff != null || bestEditWeightedLift > 0) {
+    } else if (zLiveEff != null || bestEditWeightedLift > 0) {
       zCore = zLiveEff != null && zLiveEff < 0 ? Math.max(-0.45, 0.35 * zLiveEff) : 0;
     }
     if (isWatchpartyDamped && zCore != null) {
@@ -1148,10 +1151,11 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
 
   const results = new Map();
   for (const r of rows) {
-    const cal = r.hasSignal ? Math.round(otPiecewiseCalibrate(r.totalZ, anchors) * 10) / 10 : 0;
-    const score = r.isLowRetention ? Math.min(48, cal) : cal;
+    const cal = r.hasSignal ? Math.round(otPiecewiseCalibrate(r.totalZ, anchors) * 10) / 10 : null;
+    const score = cal == null ? null : (r.isLowRetention ? Math.min(48, cal) : cal);
     results.set(r.b, {
       score,
+      hasSignal: r.hasSignal,
       totalZ: Math.round(r.totalZ * 1000) / 1000,
       zVod: r.zVod != null ? Math.round(r.zVod * 1000) / 1000 : null,
       zLive: r.zLiveEff != null ? Math.round(r.zLiveEff * 1000) / 1000 : null,

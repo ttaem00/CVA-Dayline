@@ -1,56 +1,54 @@
-# Codex CLI — CVA-Dayline 1.2.1 설치 및 실행 가이드
+# Codex에서 CVA-Dayline 1.0.0 시작하기
 
-## 1. 사전 준비
+## 채널 주소로 1년 결산 열기
 
-- Node.js `22.13.0` 이상 (`node -v`로 확인, `npm install` 불필요)
-- Python `3.10` 이상 (`python verify_release.py` 검증용)
-- 내려받은 `CVA-Dayline` 폴더에서 `python verify_release.py` 실행 후 `"status": "PASS"` 확인
+> 이 폴더의 CVA-Dayline 1.0.0으로 최근 1년 방송 달력을 만들어 줘.
+> 치지직 [채널 주소], 유튜브 편집본 [채널 주소], 유튜브 다시보기 [있으면 채널 주소].
+> 지금 대화에서 자막을 받기 전에 편집본 제목과 설명을 1년치 전체 방송 제목·변경 이력과 비교해 줘. 근거가 뚜렷하면 추정으로 연결하고, 다른 모델이나 유료 API는 쓰지 마. 달력을 열어 준 다음 Windows 달력 설치와 자동 갱신 등록을 각각 물어봐.
 
-## 2. Codex 플러그인 등록
+다시보기 전용 채널이 없다면 해당 주소를 생략하세요. 같은 채널 주소를 두 번 넣지 마세요. [수집 범위와 자막 연결 기준](../../README.md#quickstart)을 먼저 확인하세요. 첫 결과는 실제 방송 달력입니다. 기록 찾기·기간 탐색·타임라인에서도 같은 기간이 열려야 합니다.
 
-이 저장소 루트에는 Codex용 마켓플레이스·플러그인 매니페스트가 기본 포함되어 있습니다.
+검토 자료는 `state/annual-review.json`에 저장됩니다. `sweepStartedAt`이 있으면 `preparedAt`부터 24시간 안에 검토 결과를 적용하세요. 기한이 지나면 수집 대기 중이나 종료 후에 같은 폴더와 연도로 `--existing --review`를 실행해 자료를 갱신하세요. `context-first`는 현재 대화의 AI가 먼저 제목을 대조하는 단계입니다. [검토 방법](../../README.md#자막이-없을-때-원방송-찾기)에 따라 수집 대기 중에도 추정 결과를 적용할 수 있습니다. 대화가 끝나도 실행 중인 수집기는 남은 자막을 순서대로 확인합니다.
 
-- `.agents/plugins/marketplace.json`
-- `.codex-plugin/plugin.json`
-- `.agents/skills/cva-dayline/SKILL.md`
-- `rules/AGENTS.md`
+## 플러그인 연결하기 (선택)
 
-이 저장소 폴더에서 Codex CLI를 실행하면 `cva-dayline` 스킬이 자동으로 인식됩니다. 전역 마켓플레이스에 등록하려면 `.agents/plugins/marketplace.json`의 플러그인 경로를 연결하세요.
+처음이라면 [공식 배포본](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.0.0)을 준비하세요. 설치된 도구의 버전과 권한에 따라 명령이 달라질 수 있습니다. 플러그인 연결 없이도 아래 직접 실행 방법을 쓸 수 있습니다.
 
-## 3. 첫 대화 시작 프롬프트 (복사용)
+Windows에서는 루트의 `.\dayline.ps1`로 무결성 검사와 실행 환경 준비를 함께 처리합니다. 다른 환경에서는 Node.js 22.13 이상과 npm, 검사에 사용할 Python 3.10 이상을 확인합니다. 달력을 만들 때는 플러그인 등록 없이도 [DAYLINE 실행 지침](../../skills/cva-dayline/SKILL.md)을 사용할 수 있습니다.
 
-아래 문장에서 `<...>` 부분만 채워 Codex에 전달하세요.
-
-```text
-cva-dayline 스킬의 6단계 온보딩 순서대로 진행해줘.
-- 스트리머 이름: <이름>
-- 치지직 채널 URL: https://chzzk.naver.com/<32자리채널ID>
-- 유튜브 본채널 URL/@핸들: https://www.youtube.com/@<핸들>
-- (선택) CVA-Loki 보고서 폴더: <경로 또는 없음>
-
-1) discover-channels로 다시보기 채널을 자동 탐지해 확인해줘.
-2) YouTube API 키 유무를 먼저 물어보고(key는 채팅창에 노출하지 말고 set-api-key로 안전하게 저장),
-3) 12개월 백필과 활동 아크 큐레이션(curate-export -> curate-apply), 추천 점수 보정(score-export -> score-apply), 0MB VTT 구간 매칭(vodmatch-vtt)까지 끝낸 뒤
-4) 127.0.0.1:18791 데몬 또는 GitHub Pages 자동 업데이트 워크플로우 설정까지 안내해줘.
+```sh
+codex plugin marketplace add ./
+codex plugin add cva-dayline@cva-dayline
 ```
 
-## 4. 초기 설정 이후 무과금(0-LLM) 데몬 + 매일 12:00 자동 AI 큐레이션
+새 대화에서 `$cva-dayline`을 선택하세요. 설치 명령을 지원하지 않는 버전에서는 이 폴더를 작업 공간으로 열고 `.agents/skills/cva-dayline/SKILL.md`를 지정하세요.
 
-초기 6단계가 끝나면 AI 토큰 없이 백그라운드 데몬이나 GitHub Actions로 유지하며, **신규 방송·편집본 제목 다듬기·분류·그루핑**까지 매일 12:00에 자동화할 수 있습니다(새 항목이 없으면 LLM 토큰 0으로 종료).
+스킬을 찾지 못하거나 실행 파일이 누락됐다면 검증한 원본 폴더에서 `skills/cva-dayline/SKILL.md`를 직접 지정하세요. `runtime/`도 함께 있어야 합니다.
 
-```bash
-# 1) Codex 앱 및 OS용 매일 12:00 자동화 설정 생성 (./my-channel/automation/codex/)
-node runtime/bin/cva-dayline.mjs automation-config --workspace ./my-channel --llm codex --time 12:00 --write
+## 직접 실행할 때
 
-# Codex 앱 자동화 등록: ./my-channel/automation/codex/automation.toml (UTF-8 무BOM)을
-# ~/.codex/automations/cva-dayline-<slug>/automation.toml 로 복사
-# 또는 Windows/macOS/Linux OS 스케줄러로 매일 12:00 수동/배치 실행:
-node runtime/bin/cva-dayline.mjs auto-curate --workspace ./my-channel --llm codex
+대화에서 달력을 열었다면 같은 작업을 다시 시작하지 마세요. 직접 실행하려면 압축을 푼 폴더에서 아래 명령을 사용하세요. Windows PowerShell에서는 `node runtime/bin/cva-dayline.mjs` 부분을 `.\dayline.ps1`로 바꿉니다.
 
-# 2) 무과금 로컬 상시 데몬 + OS 자동 시작 템플릿 생성
-node runtime/bin/cva-dayline.mjs daemon --workspace ./my-channel --port 18791
-node runtime/bin/cva-dayline.mjs service-config --workspace ./my-channel --write
+`../my-channel`은 패키지 밖의 채널별 작업 폴더입니다. 채널마다 다른 폴더를 사용하세요. 다시보기 전용 채널이 없으면 `--youtube-vod`와 그 주소를 함께 빼세요. 특정 연도는 `--year 2025`처럼 지정합니다. 최근 90일이 포함되면 CHHEZ 이력도 확인합니다. 제외하려면 `--history off`를 붙이세요.
 
-# 또는 GitHub Pages 6시간 자동 업데이트 워크플로우 생성
-node runtime/bin/cva-dayline.mjs publish-pages --workspace ./my-channel --target github --schedule --workflow-out ./.github/workflows/dayline-auto-pages.yml --out ./dist-pages --base-path /my-channel
+```sh
+node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --youtube-vod "다시보기채널주소" --youtube-mode fast --review --serve --auto-resume
 ```
+
+`--serve`에서 처음으로 `ready`가 나오면 `links.calendar`의 전체 주소를 여세요. `no_records`에 `links.progress`가 있으면 그 주소에서 Studio의 수집 상태를 확인하세요. `statusUrl`은 같은 상태를 JSON으로 보여 줍니다. `youtubeResume`이 남아 있으면 명령을 중복 실행하지 말고 후속 결과를 기다리세요. `workspace`에 나온 **작업 폴더의 전체 경로**를 보관하세요. `links.search`, `links.period`, `links.timeline`은 같은 기간의 기록 찾기, 기간 탐색, 타임라인 주소입니다.
+
+### 수집을 이어가려면
+
+유튜브 목록·자막은 여러 번에 나눠 확인합니다. 브라우저 탭을 닫아도 **수집을 시작한 터미널**이 실행 중이면 계속됩니다. 작업 폴더의 `state/youtube-resume.json`에서 다음 시각(`nextAt`, UTC)과 저장 편수(`videos`)를 확인할 수 있습니다.
+
+- **달력을 다시 열었다면** 달력 또는 Studio의 유튜브 저장 편수를 펼쳐 **수집 이어가기**를 누르세요. 기존 연도와 대기 시각을 유지합니다. 위젯에서는 Studio를 열어 확인합니다.
+- **터미널을 닫았을 때** Ctrl+C나 PC 종료로 수집이 멈췄다면 처음 명령을 같은 폴더에서 그대로 다시 실행하세요. 채널 확인 단계에서 멈췄다면 원래 주소가 필요합니다. 진행 기록이 남아 있으면 대기가 끝난 뒤 이어집니다. 새로 출력된 달력 주소를 여세요.
+- **패키지를 옮겼을 때** `--workspace`에 보관한 전체 경로를 넣으세요. 기존 작업을 확인한 뒤 [수집 재개 안내](../../README.md#resume-collection)를 따라 주세요.
+- **저장한 달력만 볼 때** `node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --existing --serve`를 사용하세요. 연도를 지정했다면 같은 `--year`를 붙이세요. 실시간 상태와 외부 이미지는 갱신될 수 있습니다.
+- **AI 대화가 끝났을 때** 수집기가 실행 중이어도 새 자료의 AI 검토는 멈춥니다. 이어서 검토하려면 아래 요청에 작업 폴더의 전체 경로를 넣으세요.
+
+> 기존 DAYLINE 작업 폴더 ‘[전체 경로]’에서 다시 수집하지 말고 같은 기간의 최신 연간 검토 자료로 새 원방송 연결과 게임 분류를 검토해 줘.
+
+다른 플랫폼은 [방송 기록 파일](../../README.md#quickstart)을 새 폴더에 가져오세요. 위 명령에서 `--auto-resume`을 빼고 채널 주소 옵션을 모두 `--records "방송기록.json" --name "방송인"`으로 바꾸면 됩니다.
+
+Windows 바탕화면 달력 설치와 정기 갱신 등록은 달력을 본 뒤 각각 선택합니다. API 키를 채팅에 입력하지 마세요.

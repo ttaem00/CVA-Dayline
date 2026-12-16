@@ -168,7 +168,7 @@ function categoryMatchesActivityName(category, activityName) {
   const rawCat = typeof category === 'string' ? category.trim() : '';
   if (!rawCat || isTalkCategory(rawCat)) return false;
   const candidates = [rawCat];
-  const sharedKey = sharedGame(rawCat) || CATEGORY_CONTENT[rawCat];
+  const sharedKey = sharedGame(rawCat) || categoryContent(rawCat);
   if (sharedKey && CONTENT[sharedKey]) {
     candidates.push(CONTENT[sharedKey].label, ...(CONTENT[sharedKey].aliases || []));
   }
@@ -311,6 +311,8 @@ function inferContent(item) {
   )) {
     return 'game';
   }
+  const measured = categoryContent(category);
+  if (measured && measured !== 'game' && item.historySource === 'chhez') return measured;
   const game = sharedGameForItem(item);
   if (game) return game;
   if (/양궁/.test(title)) return 'archery';
@@ -335,9 +337,13 @@ function inferContent(item) {
   if (/축구/.test(category)) return 'football';
   if (/아시안게임/.test(category)) return 'sports';
   if (/talk|토크|소통/i.test(category)) return 'talk';
-  return 'game';
+  return measured || 'game';
 }
 export const usesGenericGameArtwork = visual => visual.image === ASSETS+'game.svg';
+
+function coverName(record) {
+  return record.visual?.displayName?.replace(/\s+외\s+\d+종$/u,'').trim();
+}
 
 export function visualFor(item, privateImages = false) {
   const visual = normalizeVisual(item.visual), history = recordHistoryFor(item);
@@ -349,7 +355,10 @@ export function visualFor(item, privateImages = false) {
     const total=totals.get(identity) || {...row,duration:0};
     total.duration+=duration;totals.set(identity,total);
   });
-  const primary=[...totals.values()].sort((a,b)=>b.duration-a.duration)[0];
+  const ranked=[...totals.values()].sort((a,b)=>b.duration-a.duration);
+  const cover=visual.content==='auto' && (coverName(item) || item.coverCategory);
+  const selectedSegment=cover && ranked.find(row=>row.duration>0 && (row.category===cover || CONTENT[row.content]?.label===cover));
+  const primary=selectedSegment || ranked[0];
   const customCandidate = !primary ? matchedCustomArtworkForItem(item) : null;
   const allowCustom = customCandidate && (
     !item.endAt
@@ -384,19 +393,20 @@ export function visualFor(item, privateImages = false) {
   if (visual.type==='auto' && key==='lol' && /WatchParty|\bvs\b|결승|준결승|국대|국가대표|아시안게임/i.test(item.title)) type='relay';
   const label = visual.displayName || (key==='game' && (planName || registeredArtwork?.name)) || (key==='game' && item.date && !item.endAt && item.title ? item.title :
     key==='game' && visual.content==='auto' && category && category!=='종합 게임' ? category : content.label);
-  const imageId=visual.imageId || (key==='game' ? (planArtwork?.imageId || registeredArtwork?.imageId) : '') || content.artwork?.imageId;
+  const imageId=visual.imageId || selectedSegment?.visual?.imageId || (key==='game' ? (planArtwork?.imageId || registeredArtwork?.imageId) : '') || content.artwork?.imageId;
   return {key,label,...(key==='game' && item.endAt ? {category:category||''} : {}),
     ...(visual.displayName ? {displayName:visual.displayName} : {}),type:TYPES[type],tone:visual.accent === 'auto' ? content.tone : visual.accent,
     image:imageId ? (typeof location!=='undefined'&&/\/(?:period|timeline|studio|meet)\//.test(location.pathname)?'../images/':'./images/') + imageId : ASSETS + content.image};
 }
 
-const CATEGORY_CONTENT = {
+const CATEGORY_CONTENT = new Map(Object.entries({
   'talk':'talk','리그 오브 레전드':'lol','메이플스토리':'maple','명조:워더링 웨이브':'waves',
   '구스 구스 덕':'goose','데드 바이 데이라이트':'dbd','봄바나나!':'banana','축구':'football',
   '한게임 섯다&맞고':'cards','완더버그':'wanderburg','덤 웨이즈 투 빌드':'dumbbuild',
   '빌스 머스트 비 페이드':'bills','애니모':'aniimo','요트 다이스':'yacht',
   '스타크래프트 : 리마스터':'starcraft','스타크래프트2':'starcraft','디피컬트':'difficult','종합 게임':'game'
-};
+}).map(([name, key]) => [normalizedGameName(name), key]));
+const categoryContent = name => CATEGORY_CONTENT.get(normalizedGameName(name));
 export function recordHistoryFor(record) {
   const override = recordCustomOverride(record);
   const rows = record.changes || [];
@@ -424,7 +434,7 @@ export function recordHistoryFor(record) {
       const distinctGames = new Set();
       rows.forEach((row, idx) => {
         if (!eligible[idx]) return;
-        const gid = sharedGame(row.category) || CATEGORY_CONTENT[row.category] || normalizedGameName(row.category);
+        const gid = sharedGame(row.category) || categoryContent(row.category) || normalizedGameName(row.category);
         if (gid) distinctGames.add(gid);
       });
       if (distinctGames.size <= 1) {
@@ -434,9 +444,19 @@ export function recordHistoryFor(record) {
   }
   return rows.map((row, idx)=>{
     const explicit = row.visual?.content && row.visual.content!=='auto' ? row.visual.content : null;
-    const customForRow = overrideIndices?.has(idx) ? override : null;
+    // A sponsor tag or another game's name in the stream title describes the
+    // segment. It cannot change its measured category or split its duration.
+    const category = row.category?.trim();
+    const observed = record.historySource === 'chhez' && category && !isHostOrGenericCategory(category)
+      && !/^(?:미분류|기타|unknown)$/iu.test(category);
+    const customForRow = overrideIndices?.has(idx) && (!observed || categoryMatchesActivityName(category, override.name))
+      ? override : null;
+    if (observed && !explicit && !customForRow) {
+      const content = isTalkCategory(category) ? 'talk' : categoryContent(category) || sharedGame(category) || 'game';
+      return {...row, content};
+    }
     const rowItem = customForRow ? {...row, gameName: row.gameName || customForRow.name, _planArtwork: customForRow} : row;
-    const selected=explicit || (!customForRow && tournamentContent(rowItem)) || (!customForRow && CATEGORY_CONTENT[row.category]) || inferContent(rowItem);
+    const selected=explicit || (!customForRow && tournamentContent(rowItem)) || (!customForRow && categoryContent(row.category)) || inferContent(rowItem);
     return {
       ...row,
       ...(customForRow ? {gameName: customForRow.name, customArtwork: customForRow} : {}),
@@ -490,7 +510,7 @@ export function recordOverview(records, dayEvents = []) {
   const resolvedRecords = Array.isArray(dayEvents) && dayEvents.length
     ? records.map(r => enrichRecordWithDayPlan(r, dayEvents))
     : records;
-  const stats=new Map(),contents=new Map();
+  const stats=new Map(),contents=new Map(),representatives=new Map(),covers=new Set(),manualCovers=new Set();
   for(const record of resolvedRecords) {
     for(const row of recordContents(record)){const identity=row.key==='game'?row.key+':'+(row.category||record.category||''):row.key;if(!contents.has(identity))contents.set(identity,row);}
     const history=recordHistoryFor(record);
@@ -501,7 +521,7 @@ export function recordOverview(records, dayEvents = []) {
         category:row.category,
         ...(row.gameName ? {gameName:row.gameName} : {}),
         ...(row.customArtwork ? {_planArtwork:row.customArtwork} : {}),
-        visual:{content:row.content}
+        visual:{content:row.content,imageId:row.visual?.imageId}
       });
       const duration=Math.max(0,Math.min(Date.parse(record.endAt),Date.parse(points[index+1]?.at||record.endAt))-Math.max(Date.parse(record.startAt),Date.parse(row.at)));
       const category=visual.key==='game' ? (row.gameName||row.customArtwork?.name||row.category||'') : undefined;
@@ -509,16 +529,44 @@ export function recordOverview(records, dayEvents = []) {
       const stat=stats.get(identity)||{...visual,...(category===undefined?{}:{category}),
         label:category&&category!=='종합 게임'?category:visual.label,duration:0};
       stat.duration+=duration;stats.set(identity,stat);
+      if (duration > 0 && row.category) {
+        if (record.coverCategory === row.category) covers.add(stat);
+        const name=coverName(record);
+        if (name && (name===row.category || name===stat.label)) manualCovers.add(stat);
+      }
+      // Rank the full day by game, then choose the recording contributing the most time to that game.
+      if (!representatives.has(stat)) representatives.set(stat,new Map());
+      const perRecord=representatives.get(stat);
+      perRecord.set(record,(perRecord.get(record)||0)+duration);
     });
   }
-  const primary=[...stats.values()].sort((a,b)=>b.duration-a.duration)[0];
+  // A cover selects a measured segment. It cannot change durations or the segment list.
+  const preferred=manualCovers.size ? manualCovers : covers;
+  const primary=preferred.size===1 ? [...preferred][0] : [...stats.values()].sort((a,b)=>b.duration-a.duration)[0];
   const matchesPrimary=record=>{
+    if (manualCovers.has(primary) && representatives.get(primary)?.has(record) &&
+        coverName(record)===primary.label) return true;
     const visual=visualFor(record.visual?.displayName ? {...record, visual:{...record.visual, displayName:''}} : record);
     return visual.key===primary?.key && (visual.category===primary.category || (visual.key==='game' && visual.label===primary.label));
   };
   const custom=resolvedRecords.find(record=>record.visual?.imageId && matchesPrimary(record));
-  if(custom)Object.assign(primary,visualFor(custom));
+  if (custom) {
+    // A record poster must not replace the selected segment with the longest game.
+    const poster=visualFor(custom);
+    primary.image=poster.image;
+    if (custom.visual.accent && custom.visual.accent!=='auto') primary.tone=poster.tone;
+  }
   const named=resolvedRecords.find(record=>record.visual?.displayName && matchesPrimary(record));
   if(named){const visual=visualFor(named);primary.label=visual.label;primary.displayName=visual.displayName;}
-  return {primary,contents:[...contents.values()],count:resolvedRecords.length};
+  const ranked=representatives.get(primary);
+  const primaryRecord=ranked && [...ranked].sort((a,b)=>b[1]-a[1])[0]?.[0];
+  // A list of games without per-game times does not identify a cover or the longest game.
+  const games=primaryRecord?.reviewedGameNames;
+  const manual=primaryRecord?.visual;
+  if (games?.length>1 && !primaryRecord.changes?.length && !manual?.imageId && !manual?.displayName &&
+      (!manual?.content || manual.content==='auto')) {
+    const displayName=games[0]+' 외 '+(games.length-1)+'종';
+    Object.assign(primary,{key:'game',label:displayName,displayName,image:ASSETS+CONTENT.game.image,tone:CONTENT.game.tone});
+  }
+  return {primary,primaryRecord,contents:[...contents.values()],count:resolvedRecords.length};
 }

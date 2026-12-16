@@ -26,7 +26,29 @@
     }
     return true;
   };
-  if (!activateFonts()) document.addEventListener("DOMContentLoaded", activateFonts, { once: true });
+  // Let the first visible preview use the connection before the Korean font slices.
+  // Empty results, failed images, and offline reports still get the typeface.
+  function scheduleFonts() {
+    if (!document.getElementById?.("report") || typeof setTimeout !== "function") {
+      activateFonts();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      document.removeEventListener("load", onImage, true);
+      document.removeEventListener("error", onImage, true);
+      activateFonts();
+    };
+    const onImage = event => {
+      if (event.target?.matches?.("#map-thumbnails img")) finish();
+    };
+    const timer = setTimeout(finish, 1800);
+    document.addEventListener("load", onImage, true);
+    document.addEventListener("error", onImage, true);
+    if (document.querySelector("#map-thumbnails img")?.complete) finish();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scheduleFonts, { once: true });
+  else scheduleFonts();
   window.DAYLINE_THEME = {
     key,
     get: () => theme,

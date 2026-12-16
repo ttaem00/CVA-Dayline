@@ -129,7 +129,7 @@ export function normalizeLiveStatsRecords(rawInput, { format = 'auto' } = {}) {
     ]));
     const title = String(pickField(row, ['title', 'name', 'liveTitle', 'broadcastTitle', '제목', '방송제목']) || '').trim();
     const category = String(pickField(row, ['category', 'game', 'liveCategory', '카테고리', '게임']) || '').trim();
-    const liveId = String(pickField(row, ['liveId', 'live_id', 'broadcastLiveId']) || '').trim().slice(0, 64);
+    const liveId = String(pickField(row, ['liveId', 'live_id', 'liveid', 'broadcastLiveId']) || '').trim().slice(0, 64);
     const rawTags = Array.isArray(row.tags)
       ? row.tags
       : (typeof row.tags === 'string' && row.tags.trim()
@@ -159,7 +159,8 @@ export function normalizeLiveStatsRecords(rawInput, { format = 'auto' } = {}) {
     if (peakViewers == null && avgViewers == null && !changes.length && !tags.length && !title) continue;
     out.push({
       localDate,
-      startAt: startAt || `${localDate}T00:00:00+09:00`,
+      // Sync normalizes twice. Keep date-only precision distinct from real midnight.
+      startAt: startAt || localDate,
       endAt: endAt || '',
       peakViewers,
       avgViewers,
@@ -210,6 +211,10 @@ export async function importLiveStats(workspaceDir, {
     const updatedRecordKeys = new Set();
 
     await store.withTransaction(async () => {
+      // A provider can list recorder segments newest first. Join a continuation
+      // onto its original session before applying any day-level summaries.
+      records.sort((a, b) => Number(a.startAt.length === 10) - Number(b.startAt.length === 10)
+        || Date.parse(a.startAt) - Date.parse(b.startAt));
       for (const rec of records) {
         await store.DB.prepare(`
           INSERT INTO cva_dayline_imported_live_stats
@@ -243,28 +248,43 @@ export async function importLiveStats(workspaceDir, {
         importedRows += 1;
 
         const rStartMs = Date.parse(rec.startAt);
-        const rEndMs = Date.parse(rec.endAt || rec.startAt);
-        const hasExactRange = Number.isFinite(rStartMs) && !rec.startAt.endsWith('T00:00:00+09:00');
-        const candidates = (dbRecs || []).filter((b) => {
-          if (hasExactRange) {
-            const bs = Date.parse(b.start_at);
-            const be = Date.parse(b.end_at || b.start_at);
-            if (Number.isFinite(bs) && Number.isFinite(be)) {
-              const effEnd = Number.isFinite(rEndMs) && rEndMs > rStartMs ? rEndMs : rStartMs + 3_600_000;
-              return rStartMs < be + 1_800_000 && effEnd > bs - 1_800_000;
-            }
-          }
-          return b.local_date === rec.localDate;
-        });
+        const rEndMs = Date.parse(rec.endAt);
+        const hasStart = rec.startAt.length > 10 && Number.isFinite(rStartMs);
+        const hasExactRange = hasStart && rec.endAt.length > 10 && Number.isFinite(rEndMs) && rEndMs > rStartMs;
+        let target, details;
+        let bestOverlap = -1;
+        let bestId = false;
+        for (const b of dbRecs) {
+          const start = Date.parse(b.start_at);
+          const end = Date.parse(b.end_at);
+          if (!hasStart && b.local_date !== rec.localDate) continue;
+          if (hasStart && !(start <= (hasExactRange ? rEndMs : rStartMs) && end >= rStartMs)) continue;
+          let info;
+          try { info = JSON.parse(b.details_json || '{}') || {}; } catch { info = {}; }
+          const sameId = Boolean(rec.liveId && info.liveId && String(info.liveId) === rec.liveId);
+          if (rec.liveId && info.liveId && !sameId) continue;
+          // Date-only stats keep the longest local broadcast. Timed stats use
+          // half-open intervals, except adjoining pieces of the same live ID.
+          const overlap = !hasStart ? (end - start || 0)
+            : hasExactRange ? Math.min(end, rEndMs) - Math.max(start, rStartMs)
+            : Number(rStartMs < end);
+          if (hasStart && overlap <= 0 && !(sameId && hasExactRange && b.source === 'collector' && end === rStartMs)) continue;
+          if ((bestId && !sameId) || (sameId === bestId && overlap <= bestOverlap)) continue;
+          target = b;
+          details = info;
+          bestOverlap = overlap;
+          bestId = sameId;
+        }
 
         const mergedTagSet = new Set(Array.isArray(rec.tags) ? rec.tags : []);
         for (const chg of rec.changes || []) {
           if (Array.isArray(chg?.tags)) chg.tags.forEach((t) => mergedTagSet.add(t));
         }
 
-        if (!candidates.length) {
-          if (materializeMissingRecords && hasExactRange && Number.isFinite(rEndMs) && rEndMs > rStartMs) {
-            const cleanRecId = (rec.liveId && /^[A-Za-z0-9:_-]{1,80}$/.test(rec.liveId))
+        if (!target) {
+          if (materializeMissingRecords && hasExactRange) {
+            const cleanRecId = (rec.liveId && /^[A-Za-z0-9:_-]{1,80}$/.test(rec.liveId)
+              && !dbRecs.some(b => b.source === 'collector' && b.record_id === rec.liveId))
               ? rec.liveId
               : `live-${rStartMs}`;
             const bKey = `record:collector:${cleanRecId}`;
@@ -360,15 +380,6 @@ export async function importLiveStats(workspaceDir, {
           }
           continue;
         }
-        // Prefer longest broadcast on local_date if exact time overlap wasn't provided
-        candidates.sort((a, b) => {
-          const da = (Date.parse(a.end_at) - Date.parse(a.start_at)) || 0;
-          const db = (Date.parse(b.end_at) - Date.parse(b.start_at)) || 0;
-          return db - da;
-        });
-        const target = candidates[0];
-        let details = {};
-        try { details = JSON.parse(target.details_json || '{}'); } catch { details = {}; }
         if (Array.isArray(details.tags)) details.tags.forEach((t) => mergedTagSet.add(t));
         const prevMetrics = (details.metrics && typeof details.metrics === 'object') ? details.metrics : {};
         const nextMetrics = { ...prevMetrics };
@@ -418,6 +429,7 @@ export async function importLiveStats(workspaceDir, {
         const mergedChanges = prevChanges.length > rec.changes.length ? prevChanges : (rec.changes.length ? rec.changes : prevChanges);
         const nextDetails = {
           ...details,
+          ...(hasStart && rec.liveId ? { liveId: rec.liveId } : {}),
           ...(peakVal ? { peakViewers: peakVal } : {}),
           ...(avgVal ? { averageViewers: avgVal } : {}),
           ...(mergedTagSet.size ? { tags: [...mergedTagSet].slice(0, 25) } : {}),
@@ -425,12 +437,13 @@ export async function importLiveStats(workspaceDir, {
           ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
         };
         target.details_json = JSON.stringify(nextDetails);
-        const nextEndAt = (target.source === 'collector' && hasExactRange && Number.isFinite(rEndMs) && rEndMs > Date.parse(target.end_at || 0))
+        const nextEndAt = (target.source === 'collector' && hasExactRange && rEndMs > Date.parse(target.end_at || 0))
           ? rec.endAt
           : target.end_at;
         await store.DB.prepare(
           `UPDATE broadcast_records SET details_json = ?, end_at = ?, ended_ms = ?, updated_at = ? WHERE source = ? AND record_id = ?`
         ).bind(target.details_json, nextEndAt, Date.parse(nextEndAt) || nowMs, nowIso, target.source, target.record_id).run();
+        target.end_at = nextEndAt;
         updatedRecordKeys.add(`${target.source}:${target.record_id}`);
       }
     });

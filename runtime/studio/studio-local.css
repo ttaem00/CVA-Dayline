@@ -1,0 +1,12 @@
+/* Validation belongs in the sticky action row, clear of its controls. */
+.dayline-studio .studio-auto-save .studio-feedback {
+  position: static;
+  grid-column: 1 / -1;
+  max-inline-size: none;
+  justify-content: space-between;
+  pointer-events: auto;
+  box-shadow: none;
+}
+.dayline-studio #automation-panel :is(input, select) {
+  scroll-margin-block-end: 10rem;
+}

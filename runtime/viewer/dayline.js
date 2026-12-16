@@ -1,11 +1,16 @@
-import {archiveVideoLink,calendarVideoRelations,createArchiveClient,durationLabel,videoKey,searchPeriod,thumbnailSource} from './archive-client.js';
+import {archiveVideoLink,calendarVideoRelations,createArchiveClient,durationLabel,parseYoutubeVideoId,videoKey,searchPeriod,thumbnailSource} from './archive-client.js';
 import {CATEGORY_ALIAS_GROUPS,canonicalCategory,categoryDisplayLabel} from './category-aliases.js';
-import {loadPublishedGameArtwork,recordContents,recordHistoryFor,recordSegmentVisual,usesGenericGameArtwork,visualFor} from './content.js';
+import {recordContents,recordHistoryFor,recordSegmentVisual,usesGenericGameArtwork,visualFor} from './content.js';
 import {kstDate} from './plan-view.js';
 const make=(tag,className='',text='')=>{const n=document.createElement(tag);n.className=className;if(text)n.textContent=text;return n;};
 const api=createArchiveClient(),videos=Object.create(null),summaries=new Map(),months=new Map();
 const matchClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 let openCalendarDate,openSearchDay,navigationIntent=0,showCalendar,metadataStatus;
+// The archive's rolling default is not an explicit explorer filter.
+export function explorerPeriod(mode, period) {
+  if (mode === 'recent' || mode === 'all') return {months:'12'};
+  return {from:period.from, to:period.to, month:mode === 'month' ? period.from.slice(0,7) : ''};
+}
 export function registerCalendarDateOpener(opener){openCalendarDate=opener;}
 export function registerSearchDayOpener(opener){openSearchDay=opener;}
 export function cancelCalendarDateOpening(){++navigationIntent;}
@@ -21,7 +26,6 @@ function thumbnail(media, src, fallbackSrc = null) {
   let activeDisplay = thumbnailSource(primary);
   let originalTried = activeDisplay === activeRaw;
   let secondaryTried = !secondary;
-  image.src = activeDisplay;
   image.width = 320;
   image.height = 180;
   image.alt = '';
@@ -45,6 +49,7 @@ function thumbnail(media, src, fallbackSrc = null) {
     image.hidden = true;
     media.append(make('span', 'thumbnail-fallback', '이미지 없음'));
   });
+  image.src = activeDisplay;
   media.append(image);
 }
 function findChzzkReplayThumbnailFor({ startAt = null, date = '' } = {}, extraCandidates = []) {
@@ -66,6 +71,21 @@ function findChzzkReplayThumbnailFor({ startAt = null, date = '' } = {}, extraCa
   }
   return null;
 }
+function findYoutubeReplayThumbnailFor({ startAt = null, date = '' } = {}, extraCandidates = []) {
+  const pool = [...Object.values(videos), ...(date ? (months.get(date.slice(0, 7))?.videos || []) : []), ...extraCandidates];
+  const ytVideos = pool.filter(v => v && v.platform === 'youtube' && v.thumbnailUrl);
+  if (!ytVideos.length) return null;
+  const targetStart = startAt ? Date.parse(startAt) : NaN;
+  if (Number.isFinite(targetStart)) {
+    const exact = ytVideos.find(v => Number.isFinite(Date.parse(v.broadcastStartAt || v.start || '')) && Date.parse(v.broadcastStartAt || v.start) === targetStart);
+    if (exact) return exact.thumbnailUrl;
+  }
+  if (date) {
+    const replay = ytVideos.find(v => calendarVideoRelations(v).some(r => r.date === date && r.relation === 'broadcast_replay'));
+    if (replay) return replay.thumbnailUrl;
+  }
+  return null;
+}
 export function enhanceVideoLink(anchor,link){
   let meta=videos[link.url];
   if(!meta&&link.kind==='youtube'){
@@ -74,12 +94,41 @@ export function enhanceVideoLink(anchor,link){
       thumbnail:'https://i.ytimg.com/vi/'+key.slice('youtube:'.length)+'/hqdefault.jpg',publishedOn:link.publishedOn};
   }
   if(!meta)return;
+  const linkDate = link.date || (meta.start && Number.isFinite(Date.parse(meta.start)) ? kstDate(new Date(meta.start)) : '');
+  const visualFallback = (meta.platform === 'chzzk' && !meta.thumbnail)
+    ? (visualFor({ category: meta.category || '', title: meta.title || anchor.querySelector('.related-link-title')?.textContent || link.label || '' })?.image || null)
+    : null;
   const preferredThumb = (meta.platform === 'youtube' && link.relation === 'broadcast_replay')
-    ? (findChzzkReplayThumbnailFor({ startAt: meta.start, date: link.date || (meta.start && Number.isFinite(Date.parse(meta.start)) ? kstDate(new Date(meta.start)) : '') }) || meta.thumbnail)
-    : meta.thumbnail;
-  anchor.classList.add('enhanced-video');const media=make('span','related-link-media');thumbnail(media,preferredThumb,preferredThumb!==meta.thumbnail?meta.thumbnail:null);if(meta.duration){const duration=make('span','related-link-duration',meta.duration);duration.setAttribute('aria-label','영상 길이 '+meta.duration);media.append(duration);}anchor.querySelector('.related-link-icon')?.replaceWith(media);anchor.querySelector('.related-link-title').textContent=meta.title;const source=anchor.querySelector('.related-link-source');source.replaceChildren(platformBadge(meta.platform,meta.platform==='chzzk'?'치지직 · 다시보기':'YouTube'+(link.relation==='upload'?' · 업로드 '+(meta.publishedOn||'날짜 확인 전'):'')));anchor.setAttribute('aria-label',meta.title+' · '+(meta.platform==='youtube'?'YouTube':'치지직')+' · 새 탭');
+    ? (findChzzkReplayThumbnailFor({ startAt: meta.start, date: linkDate }) || meta.thumbnail)
+    : (meta.platform === 'chzzk' && !meta.thumbnail)
+      ? (findYoutubeReplayThumbnailFor({ startAt: meta.start, date: linkDate }) || visualFallback)
+      : meta.thumbnail;
+  const fallbackThumb = preferredThumb !== meta.thumbnail
+    ? (meta.thumbnail || visualFallback)
+    : visualFallback;
+  anchor.classList.add('enhanced-video');const media=make('span','related-link-media');thumbnail(media,preferredThumb,fallbackThumb);if(meta.duration){const duration=make('span','related-link-duration',meta.duration);duration.setAttribute('aria-label','영상 길이 '+meta.duration);media.append(duration);}anchor.querySelector('.related-link-icon')?.replaceWith(media);anchor.querySelector('.related-link-title').textContent=meta.title;const source=anchor.querySelector('.related-link-source');source.replaceChildren(platformBadge(meta.platform,meta.platform==='chzzk' && meta.playbackStatus!=='restricted'?'치지직 · 다시보기':videoSource(link)+(link.publishedOn && ['broadcast_edit','broadcast_replay'].includes(link.relation)?' · 당일 업로드':'')));anchor.setAttribute('aria-label',meta.title+' · '+(meta.platform==='youtube'?'YouTube':'치지직')+' · 새 탭');
 }
-export function groupRecordLinks(records,links){const consumed=new Set();return {records:records.map(record=>{const own=links.filter(link=>link.relation!=='upload'&&videos[link.url]?.start&&Date.parse(videos[link.url].start)===Date.parse(record.startAt));const grouped=[...new Map([...(record.links||[]),...own].map(link=>[link.url+'|'+(link.relation||''),link])).values()];grouped.forEach(link=>consumed.add(link.url+'|'+(link.relation||'')));grouped.sort((a,b)=>(a.kind==='youtube'&&a.relation==='broadcast_replay'?0:1)-(b.kind==='youtube'&&b.relation==='broadcast_replay'?0:1));return {...record,links:grouped};}),links:links.filter(link=>!consumed.has(link.url+'|'+(link.relation||'')))};}
+export function groupRecordLinks(records,links){
+  const key=link=>(videoKey(link)||link.url)+'|'+(link.relation||'');
+  const consumed=new Set();
+  const groupedRecords=records.map(record=>{
+    const own=links.filter(link=>link.relation!=='upload' && videos[link.url]?.start &&
+      Date.parse(videos[link.url].start)===Date.parse(record.startAt));
+    // Older workspaces may contain an untyped copy of the same day's verified replay.
+    const direct=(record.links||[]).map(link=>{
+      if(link.relation || link.kind!=='youtube' || record.source!=='youtube_replay' ||
+         record.standaloneOffStream || videos[link.url]?.matchStatus==='held' ||
+         videoKey(link)!=='youtube:'+record.id)return link;
+      return links.find(item=>item.url===link.url && item.relation==='broadcast_replay') || link;
+    });
+    const grouped=[...new Map([...direct,...own].map(link=>[key(link),link])).values()];
+    for(const link of grouped)consumed.add(key(link));
+    const replay=link=>link.kind==='youtube' && link.relation==='broadcast_replay';
+    grouped.sort((a,b)=>Number(replay(b))-Number(replay(a)));
+    return {...record,links:grouped};
+  });
+  return {records:groupedRecords,links:links.filter(link=>!consumed.has(key(link)))};
+}
 export async function loadCalendarArchive(month,schedule,records){
   let pending=months.get(month);
   try{
@@ -111,15 +160,33 @@ export function isMismatchedChzzkReplayDate(video, targetDate) {
   const ms = Date.parse(video.broadcastStartAt);
   return Number.isFinite(ms) && kstDate(new Date(ms)) !== targetDate;
 }
+function shortsEnabledInPack(){
+  return Boolean(globalThis.DAYLINE_CHANNEL_PACK?.streamer?.includeShorts);
+}
 export function calendarArchiveLinks(existing,month){
+  const includeShorts=shortsEnabledInPack();
+  const isExcludedShort=item=>!includeShorts&&(item?.videoKind==='youtube_short'||item?.isShort||/\/shorts\//i.test(String(item?.url||'')));
   const output=Object.fromEntries(Object.entries(existing).map(([date,links])=>[
     date,
-    links.filter(link => !(link.kind === 'chzzk' && (
+    links.filter(link => !isExcludedShort(link) && !(link.kind === 'chzzk' && (
       (videos[link.url] && isMismatchedChzzkReplayDate(videos[link.url], date))
       || ((link.broadcastStartAt || link.archiveBroadcastStartAt) && isMismatchedChzzkReplayDate({ platform: 'chzzk', broadcastStartAt: link.broadcastStartAt || link.archiveBroadcastStartAt }, date))
     )))
   ]));
   for(const video of months.get(month)?.videos||[]){
+    if(isExcludedShort(video))continue;
+    // Keep a dated but unpaired replay visible without assigning it to a broadcast.
+    if(video.videoKind==='youtube_full_replay' && youtubeChannel(video)==='다시보기' &&
+       ['unmatched','unverified_candidate'].includes(video.matchStatus) &&
+       !video.relations.some(r=>r.relation==='broadcast_replay')){
+      const match=/^\s*[【[(]?\s*(20\d\d)[.\/-](\d{1,2})[.\/-](\d{1,2})(?=\s|[\]】)])/u.exec(video.title);
+      if(match){
+        const date=match[1]+'-'+match[2].padStart(2,'0')+'-'+match[3].padStart(2,'0');
+        if(date.startsWith(month+'-') && date<video.publishedOn){
+          (output[date]||=[]).push(archiveVideoLink(video,{relation:'replay_hint'}));
+        }
+      }
+    }
     for(const relation of calendarVideoRelations(video)){
       if(!relation.date.startsWith(month))continue;
       if(relation.relation==='broadcast_replay' && isMismatchedChzzkReplayDate(video, relation.date))continue;
@@ -128,30 +195,76 @@ export function calendarArchiveLinks(existing,month){
       if(relation.relation==='broadcast_replay' && video.broadcastStartAt){
         link.archiveBroadcastStartAt=video.broadcastStartAt;
       }
-      const index=links.findIndex(item=>item.url===link.url && (item.relation||'')===(link.relation||''));
+      const linkKey=videoKey(link)||link.url;
+      const index=links.findIndex(item=>(videoKey(item)||item.url)===linkKey && (item.relation||'')===(link.relation||''));
       if(index<0)links.push(link);else links[index]={...links[index],...link};
+    }
+  }
+  if(packagedArchive()){
+    for(const [date,links] of Object.entries(output)){
+      const keyOf=item=>videoKey(item)||item.url;
+      const matched=new Set(links.filter(item=>item.kind==='youtube' &&
+        (item.relation==='broadcast_edit'||item.relation==='broadcast_replay')).map(keyOf));
+      if(!matched.size)continue;
+      const sameDay=new Set(links.filter(item=>item.kind==='youtube' && item.relation==='upload' &&
+        item.publishedOn===date && matched.has(keyOf(item))).map(keyOf));
+      if(!sameDay.size)continue;
+      output[date]=links.filter(item=>!sameDay.has(keyOf(item))||item.relation!=='upload')
+        .map(item=>sameDay.has(keyOf(item))?{...item,publishedOn:date}:item);
     }
   }
   return output;
 }
-export function archiveUploadPreview(date,links=[]){
-  const linked=(months.get(date.slice(0,7))?.videos||[]).filter(video=>video.platform==='youtube' && video.thumbnailUrl &&
-    calendarVideoRelations(video).some(relation=>relation.date===date && relation.relation==='upload'));
-  linked.sort((first,second)=>(second.publishedAt||'').localeCompare(first.publishedAt||'')||first.url.localeCompare(second.url));
-  const [video]=linked;
-  if(video)return {image:video.thumbnailUrl,title:video.title};
-  const uploads=[];
-  for(const link of links){
-    if(link.kind!=='youtube'||link.relation!=='upload')continue;
-    const key=videoKey(link);
-    if(key)uploads.push({id:key.slice('youtube:'.length),publishedAt:link.publishedAt,title:link.label});
-  }
-  const [upload]=uploads.sort((a,b)=>(b.publishedAt||'').localeCompare(a.publishedAt||'')||a.id.localeCompare(b.id));
-  return upload ? {image:'https://i.ytimg.com/vi/'+upload.id+'/hqdefault.jpg',title:upload.title||'유튜브 업로드'} : null;
+// A channel identifies the publisher. Shorts and replays can be on either channel.
+export function youtubeChannel(video,streamer=globalThis.DAYLINE_CHANNEL_PACK?.streamer){
+  if(video.channelId && video.channelId===streamer?.youtubeVodChannelId)return '다시보기';
+  if(video.channelId && video.channelId===streamer?.youtubeChannelId)return '본채널';
+  return '';
 }
-export function archiveRecordThumbnail(records, category, candidates) {
+function packagedArchive() {
+  const mode=globalThis.document?.querySelector?.('meta[name="dayline-data-mode"]')?.content;
+  return mode==='local-api' || mode==='static-json';
+}
+export function videoSource(link,packaged=packagedArchive()){
+  if(link.kind==='chzzk')return videos[link.url]?.playbackStatus==='restricted' ? '치지직 · 재생 제한' : '치지직';
+  if(link.kind==='cafe')return '네이버 카페';
+  const channel=youtubeChannel(videos[link.url] || link);
+  const publisher=channel ? 'YouTube '+channel+(channel==='다시보기'?' 채널':'') : 'YouTube';
+  const estimated=packaged && ['broadcast_edit','broadcast_replay'].includes(link.relation) && (link.matchStatus || videos[link.url]?.matchStatus)==='inferred';
+  return publisher+(estimated?' · 원방송 추정':'');
+}
+
+export function archiveUploadPreview(date,links=[]){
+  // calendarArchiveLinks already joined this month's uploads. Read only this date.
+  const uploads=new Map();
+  for(const link of links){
+    if(link.kind!=='youtube')continue;
+    const isUpload=link.relation==='upload'||(['broadcast_edit','broadcast_replay'].includes(link.relation)&&link.publishedOn===date);
+    if(!isUpload)continue;
+    const id=videoKey(link)?.slice('youtube:'.length);
+    if(!id||uploads.has(id))continue;
+    const video=videos[link.url] || link;
+    if(video.publishedOn && video.publishedOn!==date)continue;
+    uploads.set(id,{channel:youtubeChannel(video),publishedAt:video.publishedAt||'',
+      videoKind:video.videoKind||link.videoKind||'',
+      image:video.thumbnailUrl||'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg',
+      title:video.title||link.label||'유튜브 업로드'});
+  }
+  if(!uploads.size)return null;
+  const list=[...uploads.values()].sort((a,b)=>Number(b.channel==='본채널')-Number(a.channel==='본채널')||
+    b.publishedAt.localeCompare(a.publishedAt));
+  const counts=new Map();
+  for(const item of list){
+    const name=item.channel||'업로드';
+    counts.set(name,(counts.get(name)||0)+1);
+  }
+  const sources=[...counts].map(([label,count])=>({label,count}));
+  const summary=sources.map(s=>s.label+' '+s.count+'개').join(' · ');
+  return {...list[0],sources,summary};
+}
+export function archiveRecordThumbnail(records, category, candidates, key = 'game') {
   for (const record of records) {
-    if (!recordContents(record).some(item => item.key === 'game' && item.category === category)) continue;
+    if (!recordContents(record).some(item => item.key === key && (key !== 'game' || item.category === category))) continue;
     const available = candidates ?? months.get(record.date.slice(0,7))?.videos ?? [];
     for (const link of record.links || []) {
       if (link.kind !== 'chzzk') continue;
@@ -189,11 +302,11 @@ export function archiveDayPreview(date){
   const matches=(months.get(date.slice(0,7))?.videos||[])
     .filter(video=>calendarVideoRelations(video).some(relation=>relation.date===date && !(relation.relation==='broadcast_replay' && isMismatchedChzzkReplayDate(video, relation.date))));
   if(matches.length){
-    const video=matches.find(v=>v.platform==='chzzk'&&v.thumbnailUrl)||matches[0];
-    const relation=calendarVideoRelations(video).find(item=>item.date===date && !(item.relation==='broadcast_replay' && isMismatchedChzzkReplayDate(video, item.date)));
+    const video=matches.find(v=>v.platform==='chzzk'&&v.thumbnailUrl)||matches.find(v=>v.thumbnailUrl)||matches[0];
+    const relation=calendarVideoRelations(video).find(item=>item.date===date && !(item.relation==='broadcast_replay' && isMismatchedChzzkReplayDate(video, item.date))) || calendarVideoRelations(video)[0] || { relation: 'broadcast_replay' };
     const image=(video.platform==='youtube'&&relation.relation==='broadcast_replay')
       ? (findChzzkReplayThumbnailFor({startAt:video.broadcastStartAt,date},matches)||video.thumbnailUrl)
-      : video.thumbnailUrl;
+      : (video.thumbnailUrl || findYoutubeReplayThumbnailFor({startAt:video.broadcastStartAt,date},matches));
     return {title:video.title,image,label:relation.relation==='upload'?'영상 업로드':'방송 영상',count:matches.length};
   }
   const summary=[...summaries.values()].find(item=>item.broadcastDate===date);
@@ -221,26 +334,61 @@ const fromLabel=make('label','archive-period-value','시작일'),from=make('inpu
 for(const [field,name,value]of [[from,'검색 시작일',kstDate().slice(0,7)+'-01'],[to,'검색 종료일',kstDate()]]){field.type='date';field.min='2000-01-01';field.max='2099-12-31';field.value=value;field.disabled=true;field.setAttribute('aria-label',name);}
 fromLabel.append(from);toLabel.append(to);range.append(fromLabel,toLabel);
 const options=form.querySelector('.archive-search-options'),toggle=options.querySelector('summary');
-options.ontoggle=()=>{toggle.setAttribute('aria-expanded',String(options.open));fitOptions(options,optionPanel);};
+// An abandoned date range must not silently narrow the next search.
+const periodFields=[periodMode,year,month,from,to];
+const periodValues=()=>periodFields.map(field=>field.value);
+let committedPeriod=periodValues();
+function discardPeriodDraft(){
+  periodFields.forEach((field,i)=>{field.value=committedPeriod[i];});
+  periodChanged();
+}
+function cancelPeriodEdit(){
+  if(!options.open)return;
+  options.open=false;
+  discardPeriodDraft();
+}
+toggle.addEventListener('click',()=>{if(options.open)discardPeriodDraft();});
+options.ontoggle=()=>{
+  toggle.setAttribute('aria-expanded',String(options.open));
+  fitOptions(options,optionPanel);
+};
 const optionPanel=make('div','archive-options-panel'),apply=make('button','archive-options-apply','적용하고 검색');optionPanel.id='archive-options-panel';apply.type='submit';
 const sorting=make('div','archive-sort-choices'),sortButtons=new Map();sorting.setAttribute('role','group');sorting.setAttribute('aria-label','검색 결과 정렬');
 for(const [value,text]of [['newest','최근 날짜순'],['oldest','오래된 날짜순']]){const button=make('button','archive-sort-choice'),check=make('span','','✓');button.type='button';check.setAttribute('aria-hidden','true');check.hidden=value!=='newest';button.append(make('span','',text),check);button.setAttribute('aria-pressed',String(value==='newest'));button.onclick=()=>{appliedSort=value;displayOptions.open=false;void runSearch(false,true);displayToggle.focus();};sorting.append(button);sortButtons.set(value,button);}
 period.append(periodLabel,periodMode,yearLabel,monthLabel,range);optionPanel.append(make('strong','','검색 옵션'),period,apply);options.append(optionPanel);
 function periodLabelText(period){return periodMode.value==='recent'?'최근 3개월 · '+period.from.replaceAll('-','.')+' – '+period.to.replaceAll('-','.'):periodMode.value==='year'?Number(year.value)+'년':periodMode.value==='month'?month.value.replace('-','년 ')+'월':periodMode.value==='range'?period.from.replaceAll('-','.')+' – '+period.to.replaceAll('-','.'):'전체 기간';}
-const initialPeriod=searchPeriod('recent');
+const initParams=new URLSearchParams(location.search);
+const dataMode=document.querySelector('meta[name="dayline-data-mode"]')?.content;
+const inWorkspace=dataMode==='local-api';
+const packagedViewer=inWorkspace||dataMode==='static-json';
+const archiveWindow=globalThis.DaylineDataSource?.calendarWindow?.(location.search);
+function resetSearchPeriod(){
+  periodMode.value=archiveWindow?'range':'recent';
+  if(archiveWindow){from.value=archiveWindow.from;to.value=archiveWindow.to;}
+  periodChanged();
+}
+if(archiveWindow){
+  resetSearchPeriod();
+  committedPeriod=periodValues();
+}
+let appliedPeriodMode=archiveWindow?'range':'recent';
+const initialPeriod=archiveWindow||searchPeriod(appliedPeriodMode);
 const sortLabelText=value=>value==='oldest'?'오래된 날짜순':'최근 날짜순';
 const sortShortText=value=>value==='oldest'?'오래된순':'최근순';
 const appliedScope=make('p','archive-applied-period',periodLabelText(initialPeriod));appliedScope.hidden=true;appliedScope.setAttribute('aria-label','적용된 검색 기간');
 function fitOptions(details,panel){if(details.open)panel.style.maxHeight=Math.max(0,Math.min(innerHeight*.65,innerHeight-panel.getBoundingClientRect().top-16))+'px';}
 function periodChanged(){yearLabel.hidden=periodMode.value!=='year';monthLabel.hidden=periodMode.value!=='month';range.hidden=periodMode.value!=='range';for(const [field,hidden]of [[year,yearLabel.hidden],[month,monthLabel.hidden],[from,range.hidden],[to,range.hidden]]){field.disabled=hidden;field.required=!hidden;}to.setCustomValidity(!range.hidden&&from.value&&to.value&&from.value>to.value?'종료일은 시작일과 같거나 이후여야 합니다.':'');fitOptions(options,optionPanel);}
-periodMode.onchange=year.onchange=month.onchange=from.onchange=to.onchange=()=>{savedPeriodBeforePin=null;periodChanged();};
+periodMode.onchange=year.onchange=month.onchange=from.onchange=to.onchange=periodChanged;
 form.addEventListener('invalid',event=>{if(period.contains(event.target))options.open=true;},true);
-document.addEventListener('click',event=>{if(!options.contains(event.target))options.open=false;if(!displayOptions.contains(event.target))displayOptions.open=false;if(!categoryCombo.contains(event.target))categoryCombo.close();if(!activityCombo.contains(event.target))activityCombo.close();if(!videoKindCombo.contains(event.target))videoKindCombo.close();});
-options.addEventListener('keydown',event=>{if(event.key==='Escape'){options.open=false;toggle.focus();event.stopPropagation();}});
+document.addEventListener('click',event=>{if(!options.contains(event.target))cancelPeriodEdit();if(!displayOptions.contains(event.target))displayOptions.open=false;if(!categoryCombo.contains(event.target))categoryCombo.close();if(!activityCombo.contains(event.target))activityCombo.close();if(!videoKindCombo.contains(event.target))videoKindCombo.close();});
+options.addEventListener('keydown',event=>{if(event.key==='Escape'){cancelPeriodEdit();toggle.focus();event.stopPropagation();}});
 const search=make('section','archive-workspace');search.hidden=true;search.setAttribute('aria-labelledby','archive-results-title');
 const head=make('header','archive-results-heading'),title=make('h1','','기록 찾기');title.id='archive-results-title';const count=make('p','archive-result-count');count.setAttribute('role','status');
 const scopeRow=make('div','archive-period-row'),changePeriod=make('button','archive-change-period','기간 변경');changePeriod.type='button';changePeriod.onclick=event=>{event.stopPropagation();options.open=true;periodMode.focus();};scopeRow.append(appliedScope,changePeriod,count);
-const back=make('button','archive-back','← 달력');back.type='button';back.onclick=()=>{showCalendar();document.querySelector('#month-title').focus();};head.append(title,back,scopeRow);
+const back=make('button','archive-back','← 달력');
+back.type='button';
+back.onclick=returnToCalendar;
+head.append(title,back,scopeRow);
 const filters=make('div','archive-search-filters');filters.setAttribute('role','group');filters.setAttribute('aria-label','자료 종류');let selected='all';
 for(const [key,text]of [['all','전체'],['record','방송'],['video','영상'],['summary','요약']]){const button=make('button','',text);button.type='button';button.setAttribute('aria-label',key==='record'?'방송 기록':key==='summary'?'공개 요약':text);button.setAttribute('aria-pressed',String(key=== 'all'));button.onclick=()=>{selected=key;filters.querySelectorAll('button').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));void runSearch(false,true);};filters.append(button);}
 const displayOptions=make('details','archive-display-options'),displayToggle=make('summary','archive-display-more'),currentSort=make('span','','최근순');const sortChevron=make('span','archive-display-chevron');sortChevron.setAttribute('aria-hidden','true');displayToggle.append(currentSort,sortChevron);displayToggle.setAttribute('role','button');displayToggle.setAttribute('aria-label','표시 옵션 더보기 · 최근 날짜순');displayToggle.setAttribute('aria-expanded','false');displayToggle.setAttribute('aria-controls','archive-display-panel');
@@ -249,10 +397,19 @@ displayOptions.ontoggle=()=>{displayToggle.setAttribute('aria-expanded',String(d
 window.addEventListener('resize',()=>{fitOptions(options,optionPanel);fitOptions(displayOptions,displayForm);});
 
 const discoveryFilters=make('div','archive-discovery-filters');
+discoveryFilters.id='archive-facet-fields';
+const facetTrigger=make('button','archive-facet-trigger','상세 필터');
+facetTrigger.type='button';
+facetTrigger.setAttribute('aria-controls',discoveryFilters.id);
+facetTrigger.setAttribute('aria-expanded','false');
+facetTrigger.onclick=()=>{
+  const open=facetTrigger.getAttribute('aria-expanded')==='true';
+  facetTrigger.setAttribute('aria-expanded',String(!open));
+};
 discoveryFilters.setAttribute('role','group');
 discoveryFilters.setAttribute('aria-label','세부 검색 필터');
 
-const ACTIVITY_KIND_LABELS={server:'서버',tournament:'대회',collab:'합방',event:'활동'};
+const ACTIVITY_KIND_LABELS={server:'서버',tournament:'대회',collab:'합방',story:packagedViewer?'스토리 게임':'스토리',watchparty:'같이보기',event:'활동'};
 let categoryFacetItems=CATEGORY_ALIAS_GROUPS.map(([canonical,aliases])=>({
   value:canonical,label:categoryDisplayLabel(canonical),
   keywords:[canonical,...aliases].join(' ').toLowerCase(),meta:''
@@ -407,9 +564,19 @@ const categoryCombo=createSearchableFilter({
   getItems:()=>categoryFacetItems,
   onSelect:val=>{selectedCategory=val;syncFilterResetVisibility();void runSearch(false,true);}
 });
+const activityTabs=[['','전체'],['server','서버'],['tournament','대회'],['collab','합방']];
+const activityKinds=new Map();
+if(packagedViewer){
+  const taxonomy=globalThis.DAYLINE_CHANNEL_PACK?.taxonomy;
+  for(const [kind,ids] of [['story',taxonomy?.timelineStoryEventIds],['watchparty',taxonomy?.watchpartyActivityIds]]){
+    if(!ids?.length)continue;
+    activityTabs.push([kind,ACTIVITY_KIND_LABELS[kind]]);
+    for(const id of ids)activityKinds.set(id,kind);
+  }
+}
 const activityCombo=createSearchableFilter({
   id:'archive-activity-filter',label:'활동',emptyLabel:'모든 활동',placeholder:'서버, 대회, 합방 등 검색',
-  kindTabs:[['','전체'],['server','서버'],['tournament','대회'],['collab','합방']],
+  kindTabs:activityTabs,
   getItems:()=>activityFacetItems,
   onSelect:val=>{
     selectedActivity=val;
@@ -429,7 +596,7 @@ const videoKindCombo=createSearchableFilter({
     {value:'chzzk_vod',label:'치지직 다시보기'},
     {value:'youtube_full_replay',label:'YouTube 풀 다시보기'},
     {value:'youtube_edit',label:'YouTube 편집본'},
-    {value:'youtube_short',label:'YouTube 쇼츠'}
+    ...(shortsEnabledInPack()?[{value:'youtube_short',label:'YouTube 쇼츠'}]:[])
   ],
   onSelect:val=>{selectedVideoKind=val;syncFilterResetVisibility();void runSearch(false,true);}
 });
@@ -475,7 +642,7 @@ hitTimeline.id='archive-hit-timeline';
 hitTimeline.setAttribute('aria-label','검색 결과 타임라인');
 hitTimeline.hidden=true;
 
-const results=make('div','archive-search-results'),more=make('button','archive-load-more','결과 더 보기'),error=make('p','archive-search-error'),retry=make('button','archive-retry','다시 시도');more.type=retry.type='button';error.setAttribute('role','status');more.hidden=retry.hidden=true;search.append(head,discoveryFilters,toolbar,revisionNotice,hitTimeline,results,error,more,retry);stage.append(search);
+const results=make('div','archive-search-results'),more=make('button','archive-load-more','결과 더 보기'),error=make('p','archive-search-error'),retry=make('button','archive-retry','다시 시도');more.type=retry.type='button';error.setAttribute('role','status');more.hidden=retry.hidden=true;search.append(head,facetTrigger,discoveryFilters,toolbar,revisionNotice,hitTimeline,results,error,more,retry);stage.append(search);
 const calendarNav=document.querySelector('#preview-calendar-nav'),archiveNav=document.querySelector('#preview-archive-nav'),periodNav=document.querySelector('#preview-period-nav'),timelineNav=document.querySelector('#preview-timeline-nav');let controller,searchRequest=0,nextCursor=null,shown=0,appliedQuery='',appliedPeriod=initialPeriod,appliedPeriodLabel=periodLabelText(initialPeriod),appliedSort='newest',appliedCategory='',appliedActivity='',appliedVideoKind='',latestCorpusRevision='',savedPeriodBeforePin=null,savedMatchedDatesBeforePin=null,pinnedHitDate='',activeTimelineTarget=null,requestedBroadcastRef='',requestedVideoRef='',pendingBroadcastLocate=false,autoPageBudget=0;
 const searchPageCache=new Map(),MAX_SEARCH_CACHE=24;
 function clearPinnedTimeline(){savedPeriodBeforePin=null;savedMatchedDatesBeforePin=null;pinnedHitDate='';}
@@ -493,15 +660,12 @@ function buildExplorerHref(baseRel, {from='',to='',month='',months='',q='',categ
     url.searchParams.set('months',String(months || [3,6,12][Math.max(0,period)]));
     if(period>=0&&!months)url.searchParams.set('month',month);
   }else{
-    const useFrom=from||(!search.hidden && appliedPeriod?.from)||'';
-    const useTo=to||(!search.hidden && appliedPeriod?.to)||'';
-    if(useFrom&&useTo){
-      url.searchParams.set('from',useFrom);
-      url.searchParams.set('to',useTo);
+    if(from&&to){
+      url.searchParams.set('from',from);
+      url.searchParams.set('to',to);
+      if(inWorkspace)url.searchParams.set('end',to);
     }else if(months){
       url.searchParams.set('months',String(months));
-    }else if(!month&&periodMode.value==='all'){
-      url.searchParams.set('months','12');
     }
     if(/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month||''))url.searchParams.set('month',month);
   }
@@ -518,16 +682,16 @@ function buildExplorerHref(baseRel, {from='',to='',month='',months='',q='',categ
   if(broadcast)url.searchParams.set('broadcast',broadcast);
   if(video)url.searchParams.set('video',video);
   if(rev)url.searchParams.set('rev',rev);
+  if(typeof location!=='undefined' && new URLSearchParams(location.search).get('viewer')==='1'){
+    url.searchParams.set('viewer','1');
+  }
   return url.href;
 }
 function buildPeriodHref(opts={}){return buildExplorerHref('./period/', opts);}
 function buildTimelineHref(opts={}){return buildExplorerHref('./timeline/', opts);}
-function currentSearchNavContext(){
-  if(search.hidden) return {months:'12',rev:latestCorpusRevision};
+function appliedExplorerFilters(){
   return {
-    from:appliedPeriod?.from||'',
-    to:appliedPeriod?.to||'',
-    month:periodMode.value==='month'?month.value:'',
+    ...explorerPeriod(appliedPeriodMode,appliedPeriod),
     q:appliedQuery,
     category:appliedCategory,
     activity:appliedActivity,
@@ -536,11 +700,14 @@ function currentSearchNavContext(){
     playable:playableOnly,
     scenes:hasScenes,
     sort:appliedSort,
-    broadcast:requestedBroadcastRef,
-    video:requestedVideoRef,
     includeAll:false,
     rev:latestCorpusRevision
   };
+}
+
+function currentSearchNavContext(){
+  if(search.hidden) return {...(archiveWindow||{months:'12'}),rev:latestCorpusRevision};
+  return {...appliedExplorerFilters(),broadcast:requestedBroadcastRef,video:requestedVideoRef};
 }
 
 function attachPeriodLinkSync(link,context,builder=buildPeriodHref){
@@ -551,7 +718,7 @@ function attachPeriodLinkSync(link,context,builder=buildPeriodHref){
 
 const calendarPeriodLink=document.querySelector('#calendar-period-link');
 if(calendarPeriodLink){
-  attachPeriodLinkSync(calendarPeriodLink,()=>({months:'12',rev:latestCorpusRevision}));
+  attachPeriodLinkSync(calendarPeriodLink,()=>({...(archiveWindow||{months:'12'}),rev:latestCorpusRevision}));
 }
 if(periodNav){
   attachPeriodLinkSync(periodNav,currentSearchNavContext,buildPeriodHref);
@@ -562,31 +729,18 @@ if(timelineNav){
 const toolbarPeriodLink=make('a','period-report-link','기간 탐색에서 보기');
 toolbarPeriodLink.target='_blank';toolbarPeriodLink.rel='noopener';
 toolbarPeriodLink.setAttribute('aria-label','현재 조건으로 기간 탐색에서 보기 (새 탭)');
-attachPeriodLinkSync(toolbarPeriodLink,()=>({
-  from:appliedPeriod?.from||'',
-  to:appliedPeriod?.to||'',
-  month:periodMode.value==='month'?month.value:'',
-  q:appliedQuery,
-  category:appliedCategory,
-  activity:appliedActivity,
-  videoKind:appliedVideoKind,
-  kind:selected!=='all'?selected:'',
-  playable:playableOnly,
-  scenes:hasScenes,
-  sort:appliedSort,
-  includeAll:false,
-  rev:latestCorpusRevision
-}));
+attachPeriodLinkSync(toolbarPeriodLink,appliedExplorerFilters);
 toolbar.append(toolbarPeriodLink);
 
 function currentCategoryValue(){
   return canonicalCategory(selectedCategory||'');
 }
 function syncFilterResetVisibility(){
-  const active=Boolean(currentCategoryValue()||selectedActivity||selectedVideoKind||keyOnly||hasScenes||playableOnly);
-  resetFiltersBtn.hidden=!active;
+  const count=[currentCategoryValue(),selectedActivity,selectedVideoKind,keyOnly,hasScenes,playableOnly].filter(Boolean).length;
+  resetFiltersBtn.hidden=count===0;
+  facetTrigger.textContent=count ? `상세 필터 · ${count}개 적용` : '상세 필터';
 }
-resetFiltersBtn.onclick=()=>{
+function resetDetailFilters(){
   clearPinnedTimeline();
   selectedCategory='';selectedActivity='';selectedVideoKind='';
   categoryCombo.setValue('','전체 게임·카테고리');
@@ -597,6 +751,9 @@ resetFiltersBtn.onclick=()=>{
   scenesToggle.setAttribute('aria-pressed','false');
   playableToggle.setAttribute('aria-pressed','false');
   syncFilterResetVisibility();
+}
+resetFiltersBtn.onclick=()=>{
+  resetDetailFilters();
   void runSearch(false,true);
 };
 function restorePinnedPeriod(){
@@ -751,7 +908,7 @@ function renderHitTimeline(matchedDates){
   }
   hitTimeline.append(track,axis);
 }
-function syncSearchUrl(active){
+function syncSearchUrl(active,push=false){
   try{
     const u=new URL(location.href);
     const managed=['view','q','category','activity','videoKind','kind','period','from','to','sort','keyOnly','hasScenes','playableOnly','broadcast','video'];
@@ -763,8 +920,8 @@ function syncSearchUrl(active){
       if(appliedActivity)u.searchParams.set('activity',appliedActivity);
       if(appliedVideoKind)u.searchParams.set('videoKind',appliedVideoKind);
       if(selected&&selected!=='all')u.searchParams.set('kind',selected);
-      if(periodMode.value==='all')u.searchParams.set('period','all');
-      else if(appliedPeriod?.from&&appliedPeriod?.to){
+      if(appliedPeriodMode==='all')u.searchParams.set('period','all');
+      else if(appliedPeriodMode!=='recent'&&appliedPeriod?.from&&appliedPeriod?.to){
         u.searchParams.set('from',appliedPeriod.from);
         u.searchParams.set('to',appliedPeriod.to);
       }
@@ -775,13 +932,74 @@ function syncSearchUrl(active){
       if(requestedBroadcastRef)u.searchParams.set('broadcast',requestedBroadcastRef);
       if(requestedVideoRef)u.searchParams.set('video',requestedVideoRef);
     }
-    history.replaceState(history.state,'',u);
+    if(push)history.pushState({...history.state,daylineArchive:true},'',u);
+    else history.replaceState(history.state,'',u);
   }catch{}
 }
 function navState(finding){calendarNav.classList.toggle('current',!finding);archiveNav.classList.toggle('current',finding);calendarNav.setAttribute('aria-pressed',String(!finding));archiveNav.setAttribute('aria-pressed',String(finding));}
 showCalendar=function(){++navigationIntent;controller?.abort();search.hidden=true;appliedScope.hidden=true;document.querySelector('#calendar-section').hidden=false;stage.classList.remove('is-searching');navState(false);syncSearchUrl(false);return navigationIntent;};
-function showSearch(load=true){++navigationIntent;search.hidden=false;appliedScope.hidden=false;document.querySelector('#calendar-section').hidden=true;stage.classList.add('is-searching');navState(true);if(load)void runSearch();}
-calendarNav.onclick=showCalendar;archiveNav.onclick=()=>{requestedBroadcastRef='';requestedVideoRef='';pendingBroadcastLocate=false;showSearch();query.focus();};form.onsubmit=event=>{event.preventDefault();clearPinnedTimeline();requestedBroadcastRef='';requestedVideoRef='';pendingBroadcastLocate=false;showSearch();};query.oninput=()=>{clear.hidden=!query.value;};clear.onclick=()=>{query.value='';clear.hidden=true;clearPinnedTimeline();query.focus();if(!search.hidden)void runSearch();};more.onclick=()=>runSearch(true);retry.onclick=()=>runSearch(Boolean(nextCursor),true);
+function showSearch(load=true){
+  ++navigationIntent;
+  const entering=search.hidden;
+  search.hidden=false;
+  appliedScope.hidden=false;
+  document.querySelector('#calendar-section').hidden=true;
+  stage.classList.add('is-searching');
+  navState(true);
+  if(load)void runSearch(false,false,entering);
+}
+function returnToCalendar(){
+  if(!search.hidden&&history.state?.daylineArchive){
+    history.back();
+    return;
+  }
+  showCalendar();
+  calendarNav.focus();
+}
+window.addEventListener('popstate',event=>{
+  const finding=new URL(location.href).searchParams.get('view')==='search';
+  if(finding&&event.state?.daylineArchive&&search.hidden){
+    query.value=appliedQuery;
+    clear.hidden=!query.value;
+    showSearch(false);
+    void runSearch(false,true);
+    archiveNav.focus({preventScroll:true});
+  }else if(!search.hidden&&!finding){
+    document.querySelector('#day-details-dialog[open]')?.close();
+    showCalendar();
+    calendarNav.focus({preventScroll:true});
+  }
+});
+function startSearch(){
+  requestedBroadcastRef='';
+  requestedVideoRef='';
+  pendingBroadcastLocate=false;
+  showSearch();
+}
+calendarNav.onclick=returnToCalendar;
+archiveNav.onclick=()=>{
+  cancelPeriodEdit();
+  startSearch();
+  if(matchMedia('(hover: hover) and (pointer: fine)').matches)query.focus();
+  else archiveNav.focus({preventScroll:true});
+};
+form.onsubmit=event=>{
+  event.preventDefault();
+  if(search.hidden){
+    // The calendar exposes only the query and the optional period, never the archive's facets.
+    resetDetailFilters();
+    appliedSort='newest';
+    selected='all';
+    for(const button of filters.children)button.setAttribute('aria-pressed',String(button===filters.firstElementChild));
+    // Enter can target the first submit button even inside collapsed details.
+    if(!options.open||event.submitter!==apply){
+      resetSearchPeriod();
+    }
+  }else clearPinnedTimeline();
+  startSearch();
+  if(form.contains(document.activeElement))archiveNav.focus({preventScroll:true});
+};
+query.oninput=()=>{clear.hidden=!query.value;};clear.onclick=()=>{query.value='';clear.hidden=true;clearPinnedTimeline();query.focus();if(!search.hidden)void runSearch();};more.onclick=()=>runSearch(true);retry.onclick=()=>runSearch(Boolean(nextCursor),true);
 form.inert=false;
 function appendActionArrow(action,arrow){
   const icon=make('span','',arrow);
@@ -793,16 +1011,30 @@ function formatClockSec(sec){
   const n=Math.round(sec),h=Math.floor(n/3600),m=Math.floor((n%3600)/60),s=n%60;
   return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${m}:${String(s).padStart(2,'0')}`;
 }
-const isPlaceholderRecordTitle=t=>/^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보)$/.test(String(t||'').trim());
+const isPlaceholderRecordTitle=t=>{const s=String(t||'').normalize('NFKC').replace(/^【[^】]{1,40}】\s*[-–—]?\s*/,'').trim();if(!s||/^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|방송\s*기록|방제\s*미정)$/.test(s))return true;if(/^(?:ㅎㅇ|하이|하이하이|안녕(?:하세요|하세기|하세욤)?|안뇽|왔어요|켰어요|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(s))return true;const core=s.match(/[\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFFA-Za-z0-9]/gu)||[];return core.length<2;};
+function sceneTimeLink(platform,id,seconds,url,text,title){
+  // Older static exports can have the edit ID on both sides. Never open
+  // a timestamp unless it belongs to the corresponding media asset.
+  const validId=platform==='youtube'?/^[\w-]{11}$/.test(id):platform==='chzzk'&&/^[1-9]\d*$/.test(id);
+  const expected=platform==='youtube'?`https://www.youtube.com/watch?v=${id}&t=${seconds}s`
+    :`https://chzzk.naver.com/video/${id}?currentTime=${seconds}`;
+  if(!validId||!Number.isSafeInteger(seconds)||seconds<0||url!==expected)return make('span','inline-chip-time',text);
+  const link=make('a','inline-chip-time',text);
+  link.href=url;
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  link.setAttribute('aria-label',[text,title,'새 탭'].filter(Boolean).join(' · '));
+  return link;
+}
 function resultCard(item){
   const article=make('article','archive-result'),media=make('div','archive-result-media'),copy=make('div','archive-result-copy');let heading,url,platform,detail='',replay=null;
   article.dataset.resultDate=item.date||'';
   const relDates=[item.date,...(item.kind==='video'?(item.video?.broadcastDates||[]):[])].filter(Boolean);
   article.dataset.resultDates=[...new Set(relDates)].join('|');
-  if(item.kind==='video'){const video=item.video;remember(video);heading=video.title;url=video.url;platform=video.platform;const relation=video.relations.find(relation=>relation.date===item.date);const isYtReplayCard=video.platform==='youtube'&&(video.videoKind==='youtube_full_replay'||relation?.relation==='broadcast_replay');const cardThumb=(isYtReplayCard?findChzzkReplayThumbnailFor({startAt:video.broadcastStartAt,date:item.date}):null)||video.thumbnailUrl;thumbnail(media,cardThumb,cardThumb!==video.thumbnailUrl?video.thumbnailUrl:null);const length=durationLabel(video.durationSeconds);if(length)media.append(make('span','archive-result-duration',length));const fallbackKind=video.videoKind==='youtube_full_replay'?'YouTube 풀 다시보기':video.videoKind==='youtube_edit'?'YouTube 편집본':video.videoKind==='chzzk_vod'?'치지직 다시보기':'등록 영상';detail=relation?.relation==='upload'?'업로드 영상':relation?.relation==='broadcast_edit'?'방송 편집본':relation?.relation==='broadcast_replay'?'방송 다시보기':fallbackKind;}
-  else if(item.kind==='record'){const visual=visualFor(item);article.classList.add('archive-result-record');replay=(item.videos||[]).filter(video=>video.platform==='chzzk'||video.relations.some(relation=>relation.date===item.date&&relation.relation==='broadcast_replay')).sort((a,b)=>(a.platform==='chzzk'?0:1)-(b.platform==='chzzk'?0:1))[0]||null;heading=visual.displayName||(!isPlaceholderRecordTitle(item.title)&&item.title)||(!isPlaceholderRecordTitle(item.curation?.displayTitle)&&item.curation?.displayTitle)||(item.changes||[]).map(c=>c?.title?.trim()).find(t=>t&&!isPlaceholderRecordTitle(t))||replay?.title||visual.label;const chzzkReplayThumb=(item.videos||[]).find(v=>v.platform==='chzzk'&&v.thumbnailUrl)?.thumbnailUrl||findChzzkReplayThumbnailFor({startAt:item.broadcastStartAt||item.startAt,date:item.date},item.videos||[])||replay?.thumbnailUrl;const primaryArt=archiveRecordArtwork(item,chzzkReplayThumb,visual);const fallbackArt=replay?.thumbnailUrl?archiveRecordArtwork(item,replay.thumbnailUrl,visual):null;thumbnail(media,primaryArt,fallbackArt!==primaryArt?fallbackArt:null);if(replay?.durationSeconds!=null)media.append(make('span','archive-result-duration',durationLabel(replay.durationSeconds)));platform='record';detail=visual.label;for(const video of item.videos||[])remember(video);}
+  if(item.kind==='video'){const video=item.video;remember(video);heading=video.title;url=video.url;platform=video.platform;const relation=video.relations.find(relation=>relation.date===item.date);const isYtReplayCard=video.platform==='youtube'&&(video.videoKind==='youtube_full_replay'||relation?.relation==='broadcast_replay');const cardThumb=(isYtReplayCard?findChzzkReplayThumbnailFor({startAt:video.broadcastStartAt,date:item.date}):null)||video.thumbnailUrl;thumbnail(media,cardThumb,cardThumb!==video.thumbnailUrl?video.thumbnailUrl:null);const length=durationLabel(video.durationSeconds);if(length)media.append(make('span','archive-result-duration',length));const fallbackKind=video.videoKind==='youtube_full_replay'?'YouTube 풀 다시보기':video.videoKind==='youtube_edit'?'YouTube 편집본':video.videoKind==='chzzk_vod'?'치지직 다시보기':'등록 영상';detail=relation?.relation==='upload'?'업로드 영상':relation?.relation==='broadcast_edit'?(packagedArchive() && video.matchStatus==='inferred'?'편집본 · 원방송 추정':'방송 편집본'):relation?.relation==='broadcast_replay'?'방송 다시보기':fallbackKind;}
+  else if(item.kind==='record'){const visual=visualFor(item);article.classList.add('archive-result-record');replay=(item.videos||[]).filter(video=>video.platform==='chzzk'||video.relations.some(relation=>relation.date===item.date&&relation.relation==='broadcast_replay')).sort((a,b)=>(a.platform==='chzzk'?0:1)-(b.platform==='chzzk'?0:1))[0]||null;heading=visual.displayName||(!isPlaceholderRecordTitle(item.title)&&item.title)||(!isPlaceholderRecordTitle(item.curation?.displayTitle)&&item.curation?.displayTitle)||(item.changes||[]).map(c=>c?.title?.trim()).find(t=>t&&!isPlaceholderRecordTitle(t))||(!isPlaceholderRecordTitle(replay?.title)&&replay?.title)||(/^(?:talk|just\s*chatting)$/i.test(item.category||'')?'저챗 · 소통':visual.label);const chzzkReplayThumb=(item.videos||[]).find(v=>v.platform==='chzzk'&&v.thumbnailUrl)?.thumbnailUrl||findChzzkReplayThumbnailFor({startAt:item.broadcastStartAt||item.startAt,date:item.date},item.videos||[])||replay?.thumbnailUrl;const primaryArt=archiveRecordArtwork(item,chzzkReplayThumb,visual);const fallbackArt=packagedViewer?chzzkReplayThumb:replay?.thumbnailUrl?archiveRecordArtwork(item,replay.thumbnailUrl,visual):null;thumbnail(media,primaryArt,fallbackArt!==primaryArt?fallbackArt:null);if(replay?.durationSeconds!=null)media.append(make('span','archive-result-duration',durationLabel(replay.durationSeconds)));platform='record';detail=visual.label;for(const video of item.videos||[])remember(video);}
   else{heading=item.summary.title;url=item.summary.url;platform='summary';media.append(make('span','summary-result-mark','DAYLINE'));detail='공개된 방송 요약';}
-  const meta=make('p','archive-result-meta');meta.append(platformBadge(platform,platform==='record'?'방송':null),document.createTextNode(' · '+(item.date?item.date.replaceAll('-','.'): '날짜 확인 전')+(item.kind==='record'?' · '+item.startAt.slice(11,16)+' 시작':'')));
+  const meta=make('p','archive-result-meta');const videoPubDate=item.kind==='video'?(item.video?.publishedOn||''):'';const videoRel=item.kind==='video'?(item.video?.relations||[]).find(r=>r.relation!=='upload'&&r.date===item.date):null;const dateMetaText=(item.kind==='video'&&videoRel&&videoPubDate&&videoPubDate!==item.date)?('업로드 '+videoPubDate.replaceAll('-','.')+' · '+(item.video?.matchStatus==='inferred'?'추정 방송 ':'원방송 ')+item.date.replaceAll('-','.')):(item.date?item.date.replaceAll('-','.'):'날짜 확인 전');meta.append(platformBadge(platform,platform==='record'?'방송':platform==='youtube'?videoSource(item.video):null),document.createTextNode(' · '+dateMetaText+(item.kind==='record'?(item.clockKnown===false?' · 시작 시각 미상':' · '+item.startAt.slice(11,16)+' 시작'):'')));
   if(item.kind==='record'&&item.curation?.isKey)meta.append(make('span','archive-key-badge','핵심 방송'));
   const headingNode=make('h3','',heading);headingNode.title=heading;
   const excerpt=make('p','archive-result-content');
@@ -825,12 +1057,15 @@ function resultCard(item){
     if(at>=0)excerpt.append(document.createTextNode(text.slice(0,at)),make('mark','',text.slice(at,at+appliedQuery.length)),document.createTextNode(text.slice(at+appliedQuery.length)));
     else excerpt.append(document.createTextNode(text));
   }else excerpt.textContent=detail;
-  copy.append(meta,headingNode,excerpt);
+  copy.append(meta,headingNode);
+  const repeatedTitle=packagedViewer && item.kind==='video' && headingAt>=0 &&
+    item.match?.source==='video' && item.match.matchedField!=='searchText';
+  if(!repeatedTitle)copy.append(excerpt);
   if(item.kind==='record'){
     const startMs=Date.parse(item.startAt),endMs=Date.parse(item.endAt);
-    const totalSec=Number.isFinite(replay?.durationSeconds)&&replay.durationSeconds>60
+    const totalSec=replay?.platform==='chzzk'&&Number.isFinite(replay.durationSeconds)&&replay.durationSeconds>60
       ? replay.durationSeconds
-      : (Number.isFinite(startMs)&&Number.isFinite(endMs)&&endMs>startMs+60000?(endMs-startMs)/1000:null);
+      : (item.clockKnown===false ? null : (Number.isFinite(startMs)&&Number.isFinite(endMs)&&endMs>startMs+60000?(endMs-startMs)/1000:null));
     const visibleChips=Array.isArray(item.inlineTimeline)?item.inlineTimeline.slice(0,4):[];
     const timeline=make('ul','archive-inline-timeline');
     timeline.setAttribute('aria-label','방송 구간 타임라인');
@@ -839,14 +1074,17 @@ function resultCard(item){
       const li=make('li');
       const offsetSec=Number.isFinite(chip.startSeconds)?chip.startSeconds:(chip.at&&Number.isFinite(Date.parse(chip.at))&&Number.isFinite(startMs)?(Date.parse(chip.at)-startMs)/1000:null);
       if(chip.kind==='vodmatch_interval'&&chip.verifiedSeek){
-        const span=make('span','inline-timeline-chip is-transition');
+        const span=make('span','inline-timeline-chip is-edit-pair');
         const srcClock=formatClockSec(chip.sourceSeekSec??chip.startSeconds);
         const editClock=formatClockSec(chip.editSeekSec??chip.editStartSec);
-        const timeText=[srcClock?`원본 ${srcClock}`:'',editClock?`편집본 ${editClock}`:''].filter(Boolean).join(' · ');
-        if(timeText)span.append(make('span','inline-chip-time',timeText));
-        if(chip.label)span.append(make('span','inline-chip-label',chip.label));
+        const source=chip.sourcePlatform==='youtube'?'YouTube 다시보기':chip.sourcePlatform==='chzzk'?'치지직':'원본';
+        if(srcClock)span.append(sceneTimeLink(chip.sourcePlatform,chip.sourceVideoId,chip.sourceSeekSec,chip.seekUrl,`${source} ${srcClock}`,chip.label));
+        if(srcClock&&editClock)span.append('·');
+        if(editClock)span.append(sceneTimeLink('youtube',chip.editVideoId,chip.editSeekSec,chip.editSeekUrl,`편집본 ${editClock}`,chip.label));
+        if(chip.label)span.title=chip.label;
         li.append(span);
-        if(totalSec&&offsetSec!=null&&offsetSec>=0&&offsetSec<=totalSec*1.1)barPins.push({offsetSec,endSeconds:chip.endSeconds,label:`${srcClock||''} ${chip.label||''}`.trim()});
+        const onBar=chip.sourcePlatform==='chzzk'&&replay?.platform==='chzzk'&&String(chip.sourceVideoId)===String(replay.videoId);
+        if(onBar&&totalSec&&offsetSec!=null&&offsetSec>=0&&offsetSec<=totalSec)barPins.push({offsetSec,endSeconds:chip.endSeconds,label:`${srcClock||''} ${chip.label||''}`.trim()});
       }else if(chip.verifiedSeek){
         const span=make('span','inline-timeline-chip is-transition');
         const clockText=formatClockSec(chip.startSeconds);
@@ -881,7 +1119,7 @@ function resultCard(item){
       if(totalSec&&barPins.length){
         const miniBar=make('div','broadcast-mini-bar');
         miniBar.setAttribute('aria-label','방송 내 구간 위치');
-        const startEdge=make('span','mini-bar-edge',item.startAt?item.startAt.slice(11,16):'0:00');
+        const startEdge=make('span','mini-bar-edge',(item.clockKnown!==false&&item.startAt)?item.startAt.slice(11,16):'');
         const track=make('div','mini-bar-track');
         for(const pin of barPins){
           const pct=Math.max(2,Math.min(98,(pin.offsetSec/totalSec)*100));
@@ -918,23 +1156,11 @@ function resultCard(item){
     }
     const kindText=v.videoKind==='youtube_full_replay'?'YouTube 풀 다시보기':v.videoKind==='youtube_edit'?'YouTube 편집본':v.videoKind==='chzzk_vod'?'치지직 다시보기':'등록 영상';
     if(url)primaryVideoLabel=kindText;
-    if(detail&&detail!==kindText)secondaryActions.append(make('span','archive-result-secondary is-badge',kindText));
+    if(detail&&detail!==kindText&&!(packagedViewer&&url))secondaryActions.append(make('span','archive-result-secondary is-badge',kindText));
     const navOpts={
-      from:appliedPeriod?.from||'',
-      to:appliedPeriod?.to||'',
-      month:periodMode.value==='month'?month.value:'',
-      q:appliedQuery,
-      category:appliedCategory,
-      activity:appliedActivity,
-      videoKind:appliedVideoKind,
-      kind:selected!=='all'?selected:'',
-      playable:playableOnly,
-      scenes:hasScenes,
-      sort:appliedSort,
+      ...appliedExplorerFilters(),
       broadcast:v.platform==='chzzk'?'chzzk:'+v.videoId:'',
-      video:v.videoId||'',
-      includeAll:false,
-      rev:latestCorpusRevision
+      video:v.videoId||''
     };
     const periodLink=make('a','archive-result-secondary archive-period-card-link','기간 탐색에서 보기');
     periodLink.target='_blank';periodLink.rel='noopener';
@@ -951,7 +1177,7 @@ function resultCard(item){
     const linked=new Map();
     for(const link of item.links||[])if(link.kind==='chzzk'||link.kind==='youtube'&&link.relation==='broadcast_replay')linked.set(link.url,{...link,kindLabel:link.kind==='youtube'?'YouTube 풀 다시보기':'치지직 다시보기'});
     for(const video of item.videos||[])if(video.platform==='chzzk'||video.relations.some(relation=>relation.date===item.date&&relation.relation==='broadcast_replay'))linked.set(video.url,{kind:video.platform,url:video.url,label:video.title,kindLabel:video.platform==='youtube'?'YouTube 풀 다시보기':'치지직 다시보기'});
-    for(const replay of item.broadcastReplays||[])if(replay?.url)linked.set(replay.url,{kind:'youtube',url:replay.url,label:replay.title,kindLabel:(replay.exactClockVerified||replay.relationScope!=='same_day_shared')?'YouTube 풀 다시보기':'YouTube 다시보기 · 같은 날'});
+    for(const replay of item.broadcastReplays||[])if(replay?.url)linked.set(replay.url,{kind:'youtube',url:replay.url,label:replay.title,kindLabel:replay.matchStatus==='inferred'?'YouTube 다시보기 · 추정':(replay.exactClockVerified||replay.relationScope!=='same_day_shared')?'YouTube 풀 다시보기':'YouTube 다시보기 · 같은 날'});
     const ordered=[...linked.values()].sort((a,b)=>(a.kind==='youtube'?0:1)-(b.kind==='youtube'?0:1));
     for(const link of ordered){
       if(!link.url||seenVideoUrls.has(link.url))continue;
@@ -976,32 +1202,39 @@ function resultCard(item){
       ((b.intervals?.length>0?1:0)-(a.intervals?.length>0?1:0)) ||
       ((a.relationScope==='multi_broadcast'||a.relationScope==='inferred_episode_multi'?1:0)-(b.relationScope==='multi_broadcast'||b.relationScope==='inferred_episode_multi'?1:0))
     );
-    const buildEditAnchor=edit=>{
-      const editLink=make('a','archive-result-secondary archive-result-edit');
-      editLink.href=edit.url;editLink.target='_blank';editLink.rel='noopener noreferrer';
-      editLink.setAttribute('aria-label',`${edit.title} · YouTube 편집본 (새 탭)`);
-      editLink.append(platformBadge('youtube','YouTube 편집본'),make('span','archive-edit-title',edit.title));
-      appendActionArrow(editLink,'↗');
-      return editLink;
-    };
     const uniqueEdits=[];
     for(const edit of sortedEdits){
       if(seenVideoUrls.has(edit.url))continue;
       seenVideoUrls.add(edit.url);
       uniqueEdits.push(edit);
     }
-    const maxInlineEdits=2;
-    for(const edit of uniqueEdits.slice(0,maxInlineEdits))secondaryActions.append(buildEditAnchor(edit));
-    if(uniqueEdits.length>maxInlineEdits){
-      const extraEdits=uniqueEdits.slice(maxInlineEdits);
-      const expandEditsBtn=make('button','archive-result-secondary',`편집본 +${extraEdits.length}편 더보기`);
-      expandEditsBtn.type='button';
-      expandEditsBtn.onclick=()=>{
-        const frag=document.createDocumentFragment();
-        for(const edit of extraEdits)frag.append(buildEditAnchor(edit));
-        expandEditsBtn.replaceWith(frag);
-      };
-      secondaryActions.append(expandEditsBtn);
+    let editList;
+    if(uniqueEdits.length>1){
+      const details=make('details','archive-edit-choices');
+      const summary=make('summary','archive-result-secondary');
+      summary.append(platformBadge('youtube',`유튜브 편집본 ${uniqueEdits.length}편`));
+      editList=make('ol');
+      details.append(summary,editList);
+      secondaryActions.append(details);
+    }
+    for(const [index,edit] of uniqueEdits.entries()){
+      const editLink=make('a','archive-result-secondary archive-result-edit');
+      const title=edit.title||`편집본 ${index+1}`;
+      editLink.href=edit.url;editLink.target='_blank';editLink.rel='noopener noreferrer';
+      const estimated=packagedArchive() && edit.matchStatus==='inferred';
+      const label=estimated?'유튜브 편집본 · 원방송 추정':'유튜브 편집본';
+      editLink.title=title;
+      editLink.setAttribute('aria-label',`${label} · ${title} (새 탭)`);
+      if(editList){
+        editLink.append(make('span','archive-edit-title',(estimated?'원방송 추정 · ':'')+title));
+        const li=make('li');
+        li.append(editLink);
+        editList.append(li);
+      }else{
+        editLink.append(platformBadge('youtube',label));
+        secondaryActions.append(editLink);
+      }
+      appendActionArrow(editLink,'↗');
     }
     for(const summary of item.summaries||[]){
       const anchor=make('a','archive-result-secondary','공개 요약');
@@ -1013,28 +1246,16 @@ function resultCard(item){
     const vodId=chzzkLink?.videoId||(/^https:\/\/chzzk\.naver\.com\/video\/([1-9]\d*)$/.exec(chzzkLink?.url||'')?.[1]);
     const broadcastRef=vodId?'chzzk:'+vodId:item.key;
     const matchedVideoUrl=item.match?.source==='video'?item.match.sourceUrl:'';
-    const matchedVidId=matchedVideoUrl?(/(?:[?&]v=|youtu\.be\/|\/video\/)([A-Za-z0-9_-]+)/.exec(matchedVideoUrl)?.[1]||''):'';
+    const matchedVidId=matchedVideoUrl?(parseYoutubeVideoId(matchedVideoUrl)||(/\/video\/([1-9]\d*)/.exec(matchedVideoUrl)?.[1]||'')):'';
     article.dataset.broadcastKey=broadcastRef;
     if(item.key)article.dataset.recordKey=item.key;
     if((requestedBroadcastRef&&(broadcastRef===requestedBroadcastRef||item.key===requestedBroadcastRef))||(requestedVideoRef&&matchedVidId===requestedVideoRef)){
       article.classList.add('is-timeline-target','search-selected-record');
     }
     const navOpts={
-      from:appliedPeriod?.from||'',
-      to:appliedPeriod?.to||'',
-      month:periodMode.value==='month'?month.value:'',
-      q:appliedQuery,
-      category:appliedCategory,
-      activity:appliedActivity,
-      videoKind:appliedVideoKind,
-      kind:selected!=='all'?selected:'',
-      playable:playableOnly,
-      scenes:hasScenes,
-      sort:appliedSort,
+      ...appliedExplorerFilters(),
       broadcast:broadcastRef,
-      video:matchedVidId,
-      includeAll:false,
-      rev:latestCorpusRevision
+      video:matchedVidId
     };
     const periodLink=make('a','archive-result-secondary archive-period-card-link','기간 탐색에서 보기');
     periodLink.target='_blank';periodLink.rel='noopener';
@@ -1084,19 +1305,23 @@ function resultCard(item){
   article.append(media,copy);
   return article;
 }
-async function runSearch(append=false,reuseApplied=false){
+async function runSearch(append=false,reuseApplied=false,push=false){
   if(!append&&!reuseApplied&&!form.reportValidity())return;
   controller?.abort();controller=new AbortController();const request=++searchRequest;
   if(!append){
+    if(reuseApplied)cancelPeriodEdit();
     options.open=false;
+    committedPeriod=periodValues();
     if(!reuseApplied){
-      appliedQuery=query.value.trim();appliedPeriod=searchPeriod(periodMode.value,periodMode.value==='year'?year.value:periodMode.value==='range'?{from:from.value,to:to.value}:month.value);
+      appliedPeriodMode=periodMode.value;
+      appliedQuery=query.value.trim();appliedPeriod=searchPeriod(appliedPeriodMode,periodMode.value==='year'?year.value:periodMode.value==='range'?{from:from.value,to:to.value}:month.value);
       appliedPeriodLabel=periodLabelText(appliedPeriod);appliedScope.textContent=appliedPeriodLabel;
     }
     appliedCategory=currentCategoryValue();
     appliedActivity=selectedActivity;
     appliedVideoKind=selectedVideoKind;
     syncFilterResetVisibility();
+    syncSearchUrl(true,push);
     revisionNotice.hidden=true;
     for(const [value,button]of sortButtons){button.setAttribute('aria-pressed',String(value===appliedSort));button.lastElementChild.hidden=value!==appliedSort;}currentSort.textContent=sortShortText(appliedSort);displayToggle.setAttribute('aria-label','표시 옵션 더보기 · '+sortLabelText(appliedSort));
     shown=0;nextCursor=null;activeTimelineTarget=null;results.replaceChildren();title.textContent=appliedQuery?'‘'+appliedQuery+'’ 검색 결과':appliedCategory?categoryDisplayLabel(appliedCategory)+' 기록':'기록 찾기';
@@ -1120,10 +1345,8 @@ async function runSearch(append=false,reuseApplied=false){
     const hitKey=prevRev?buildSearchCacheKey(prevRev):'';
     const cachedPage=hitKey?searchPageCache.get(hitKey):null;
     if(cachedPage){searchPageCache.delete(hitKey);searchPageCache.set(hitKey,cachedPage);}
-    const [page]=await Promise.all([
-      cachedPage?Promise.resolve(cachedPage):api.search(searchArgs),
-      ...(selected==='video' || selected==='summary' ? [] : [loadPublishedGameArtwork({base:''})])
-    ]);
+    // app.js refreshes the artwork catalogue with the schedule, including Studio updates.
+    const page = cachedPage || await api.search(searchArgs);
     if(request!==searchRequest||search.hidden)return;
     if(page.corpusRevision){
       if(prevRev&&prevRev!==page.corpusRevision){
@@ -1159,13 +1382,15 @@ async function runSearch(append=false,reuseApplied=false){
       categoryCombo.refresh();
     }
     if(Array.isArray(page.facets?.activities)&&page.facets.activities.length){
-      activityFacetItems=page.facets.activities.map(act=>({
-        value:act.id,
-        label:act.title,
-        kind:act.kind||act.activityType||'event',
-        keywords:`${act.title} ${ACTIVITY_KIND_LABELS[act.kind||act.activityType]||''}`.toLowerCase(),
-        meta:[ACTIVITY_KIND_LABELS[act.kind||act.activityType],Number.isFinite(act.count)&&act.count>0?`${act.count}편`:''].filter(Boolean).join(' · ')
-      }));
+      activityFacetItems=page.facets.activities.map(act=>{
+        const kind=activityKinds.get(act.id)||act.kind||act.activityType||'event';
+        const label=ACTIVITY_KIND_LABELS[kind]||'';
+        return {
+          value:act.id, label:act.title, kind,
+          keywords:`${act.title} ${label}`.toLowerCase(),
+          meta:[label,Number.isFinite(act.count)&&act.count>0?`${act.count}편`:''].filter(Boolean).join(' · ')
+        };
+      });
       if(selectedActivity){
         const matchedAct=activityFacetItems.find(i=>i.value===selectedActivity);
         if(matchedAct)activityCombo.setValue(matchedAct.value,matchedAct.label);
@@ -1177,7 +1402,6 @@ async function runSearch(append=false,reuseApplied=false){
       else if (item.kind === 'record') { for (const v of item.videos || []) remember(v); }
     }
     for(const item of page.items)results.append(resultCard(item));shown+=page.items.length;nextCursor=page.nextCursor;more.hidden=!nextCursor;count.textContent=shown+'개 표시'+(nextCursor?' · 더 많은 결과가 있어요':'');
-    syncSearchUrl(true);
     if(!append&&page.facets?.matchedDates!==undefined)renderHitTimeline(page.facets.matchedDates);
     if(!shown){const bounded=Boolean(appliedPeriod.from||appliedPeriod.to),empty=make('div','archive-search-empty');empty.append(make('strong','',bounded?'이 기간에는 검색 결과가 없어요.':'검색 결과가 없습니다.'),make('p','','기간을 넓히거나 필터·검색어를 바꿔 보세요.'));if(bounded){const expand=make('button','archive-expand-search','전체 기간에서 다시 검색');expand.type='button';expand.onclick=()=>{query.value=appliedQuery;clear.hidden=!query.value;clearPinnedTimeline();periodMode.value='all';periodChanged();void runSearch();};empty.append(expand);}results.append(empty);}
     if(pendingBroadcastLocate&&(requestedBroadcastRef||requestedVideoRef)){
@@ -1201,7 +1425,6 @@ async function runSearch(append=false,reuseApplied=false){
   finally{if(request===searchRequest)results.setAttribute('aria-busy','false');}
 }
 
-const initParams=new URLSearchParams(location.search);
 const hasSearchInit=initParams.get('view')==='search'||['q','category','activity','videoKind','from','to','period','keyOnly','hasScenes','playableOnly','sort','broadcast','video'].some(k=>initParams.has(k));
 if(hasSearchInit){
   const qVal=initParams.get('q')||'';
@@ -1228,10 +1451,10 @@ if(hasSearchInit){
   const pFrom=initParams.get('from'),pTo=initParams.get('to'),pMode=initParams.get('period');
   if(pMode==='all'){
     periodMode.value='all';periodChanged();
-    appliedPeriod=searchPeriod('all');appliedPeriodLabel=periodLabelText(appliedPeriod);appliedScope.textContent=appliedPeriodLabel;
+    appliedPeriodMode='all';appliedPeriod=searchPeriod(appliedPeriodMode);appliedPeriodLabel=periodLabelText(appliedPeriod);appliedScope.textContent=appliedPeriodLabel;
   }else if(/^\d{4}-\d{2}-\d{2}$/.test(pFrom||'')&&/^\d{4}-\d{2}-\d{2}$/.test(pTo||'')&&pFrom<=pTo){
     periodMode.value='range';from.value=pFrom;to.value=pTo;periodChanged();
-    appliedPeriod=searchPeriod('range',{from:pFrom,to:pTo});appliedPeriodLabel=periodLabelText(appliedPeriod);appliedScope.textContent=appliedPeriodLabel;
+    appliedPeriodMode='range';appliedPeriod=searchPeriod(appliedPeriodMode,{from:pFrom,to:pTo});appliedPeriodLabel=periodLabelText(appliedPeriod);appliedScope.textContent=appliedPeriodLabel;
   }
   const bVal=initParams.get('broadcast')||'', vVal=initParams.get('video')||'';
   if(bVal||vVal){requestedBroadcastRef=bVal;requestedVideoRef=vVal;pendingBroadcastLocate=true;autoPageBudget=3;}
@@ -1279,13 +1502,22 @@ card.classList.add('archive-record-card');
 const body=card.querySelector('.record-card-body'),session=make('div','archive-session-heading');if(count>1){session.append(make('span','','방송 '+(index+1)));body.prepend(session);}let title=body.querySelector('.record-content-title');
 const heading=make(expanded?'h3':'h4','record-content-title',title.textContent);title.replaceWith(heading);title=heading;
 const time=body.querySelector('.record-time'),minutes=Math.floor((Date.parse(record.endAt)-Date.parse(record.startAt))/60000);
-const clock=make('div','archive-broadcast-clock'),range=make('div','archive-clock-range');
-for(const [endpoint,stamp] of [['시작',record.startAt],['종료',record.endAt]]){
-  const point=make('span','archive-clock-point'),value=make('span','archive-clock-value'),mark=make('time','',stamp.slice(11,16));mark.dateTime=stamp;
-  if(endpoint==='종료'&&stamp.slice(0,10)!==record.startAt.slice(0,10)){const days=Math.round((Date.parse(stamp.slice(0,10))-Date.parse(record.startAt.slice(0,10)))/86400000);value.append(make('span','archive-clock-day',days===1?'다음날':stamp.slice(5,10).replace('-','/')));}
-  value.append(mark);point.append(value);range.append(point);if(endpoint==='시작'){const arrow=make('span','archive-clock-arrow','–');arrow.setAttribute('aria-hidden','true');range.append(arrow);}
+const clock=make('div','archive-broadcast-clock');
+if(record.clockKnown===false){
+  clock.append(make('span','archive-clock-unknown','시작 시각 미상 · 다시보기 복원'));
+}else{
+  const range=make('div','archive-clock-range');
+  for(const [endpoint,stamp] of [['시작',record.startAt],['종료',record.endAt]]){
+    const point=make('span','archive-clock-point'),value=make('span','archive-clock-value'),mark=make('time','',stamp.slice(11,16));mark.dateTime=stamp;
+    if(endpoint==='종료'&&stamp.slice(0,10)!==record.startAt.slice(0,10)){const days=Math.round((Date.parse(stamp.slice(0,10))-Date.parse(record.startAt.slice(0,10)))/86400000);value.append(make('span','archive-clock-day',days===1?'다음날':stamp.slice(5,10).replace('-','/')));}
+    value.append(mark);point.append(value);range.append(point);if(endpoint==='시작'){const arrow=make('span','archive-clock-arrow','–');arrow.setAttribute('aria-hidden','true');range.append(arrow);}
+  }
+  clock.append(range);
+  if(record.reconstructed===true||record.source==='youtube_replay'||record.recoveredFromDeletedChzzk===true){
+    clock.append(make('span','archive-clock-unknown','다시보기 복원'));
+  }
 }
-clock.append(range);if(Number.isFinite(minutes)&&minutes>=0)clock.append(make('span','archive-session-duration','총 '+(minutes>=60?Math.floor(minutes/60)+'시간 ':'')+(minutes%60)+'분'));time.replaceWith(clock);
+if(record.durationKnown!==false&&Number.isFinite(minutes)&&(minutes>0||record.clockKnown!==false))clock.append(make('span','archive-session-duration','총 '+(minutes>=60?Math.floor(minutes/60)+'시간 ':'')+(minutes%60)+'분'));time.replaceWith(clock);
 body.querySelector('.content-label')?.remove();
 const ownSummaries=summariesForRecord(record);if(ownSummaries.length)body.append(summaryGroup(ownSummaries));
 }

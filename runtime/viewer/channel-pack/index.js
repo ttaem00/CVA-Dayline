@@ -66,6 +66,7 @@ export function createEmptyChannelPack(overrides = {}) {
     streamer: {
       schemaVersion: 1,
       slug,
+      ...(typeof streamerIn.includeShorts === 'boolean' ? { includeShorts: streamerIn.includeShorts } : {}),
       channelId: String(streamerIn.channelId || '').trim(),
       youtubeChannelId: String(streamerIn.youtubeChannelId || '').trim(),
       youtubeVodChannelId: String(streamerIn.youtubeVodChannelId || '').trim(),
@@ -77,6 +78,7 @@ export function createEmptyChannelPack(overrides = {}) {
       channelPrefixPatterns: Array.isArray(streamerIn.channelPrefixPatterns) ? [...streamerIn.channelPrefixPatterns] : [],
       replayChannelTitlePatterns: Array.isArray(streamerIn.replayChannelTitlePatterns) ? [...streamerIn.replayChannelTitlePatterns] : [],
       publicOrigin: String(streamerIn.publicOrigin || '').trim(),
+      ...(typeof streamerIn.meetServiceUrl === 'string' ? { meetServiceUrl: streamerIn.meetServiceUrl.trim() } : {}),
       cvaHomeUrl: String(streamerIn.cvaHomeUrl || 'https://ttaem.com').trim(),
       storyHubUrl: String(streamerIn.storyHubUrl || '').trim(),
       editScoringBounds: (streamerIn.editScoringBounds && typeof streamerIn.editScoringBounds === 'object')
@@ -212,6 +214,8 @@ export const DEFAULT_CHANNEL_PACK = Object.freeze(normalizeChannelPack(RAW_CHANN
 
 export function publicChannelPack(pack = DEFAULT_CHANNEL_PACK) {
   const normalized = normalizeChannelPack(pack);
+  // The static exporter adds a validated HTTPS origin. Never expose local preview settings.
+  delete normalized.streamer.meetServiceUrl;
   return {
     schemaVersion: normalized.schemaVersion,
     streamer: normalized.streamer,

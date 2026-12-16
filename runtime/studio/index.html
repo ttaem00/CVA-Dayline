@@ -5,45 +5,48 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>DAYLINE Studio · 내 컴퓨터 전용 편집 화면</title>
+  <link rel="icon" href="../assets/dayline-symbol.svg" type="image/svg+xml">
   <script src="../theme.js"></script>
+  <link rel="stylesheet" href="../assets/fonts/fonts.css">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../polish.css">
   <link rel="stylesheet" href="../editorial.css">
   <link rel="stylesheet" href="../studio.css">
-  <script src="../collab-meet-core.js"></script>
-  <script type="module" src="./studio-local.js"></script>
+  <link rel="stylesheet" href="../quick-plan.css">
+  <link rel="stylesheet" href="./studio-local.css">
+  <script type="module" src="./studio-entry.js"></script>
 </head>
-<body class="admin-body">
+<body class="admin-body dayline-studio">
   <a class="skip-link" href="#main">편집 화면으로 건너뛰기</a>
   <header class="topbar">
-    <a class="brand" href="../"><span class="brand-mark" aria-hidden="true">D</span>DAYLINE <span>Studio</span></a>
-    <nav class="page-nav" aria-label="편집 화면 이동">
-      <a class="public-link" href="../">방송 달력 ↗</a>
-      <a class="public-link" href="../period/">기간 탐색 ↗</a>
-      <a class="public-link" href="../timeline/">타임라인 ↗</a>
-      <a class="public-link" href="../meet/">합방 시간표 ↗</a>
-      <span class="admin-label">내 컴퓨터 전용</span>
+    <a class="brand" href="../"><img class="studio-symbol" src="../assets/dayline-symbol.svg" width="28" height="28" alt="">DAYLINE <span>Studio</span></a>
+    <nav class="page-nav" aria-label="다른 화면으로 이동">
+      <a class="public-link" href="../">방송 달력</a>
+      <a class="studio-meet-link" href="./?tab=collab" target="_blank" rel="noopener noreferrer" aria-label="DAYLINE 합방 열기 (새 창)">합방<span aria-hidden="true">↗</span></a>
+      <details class="studio-menu">
+        <summary>더보기</summary>
+        <div class="studio-menu-actions">
+          <a href="../period/">기간 탐색</a>
+          <a href="../timeline/">타임라인</a>
+          <a href="../public-schedule.json" download="dayline-schedule.json">내 방송 일정 내려받기</a>
+        </div>
+      </details>
       <button type="button" class="theme-toggle" data-theme-toggle>라이트 모드</button>
     </nav>
   </header>
 
   <main id="main" tabindex="-1" class="admin-main">
-    <div class="studio-heading">
-      <div>
-        <p class="eyebrow">내 컴퓨터 전용 편집 화면</p>
-        <h1 id="studio-heading-title">방송 일정 · 기록 · 합방 관리</h1>
-        <p class="studio-description">이 화면은 내 컴퓨터에서만 열리며, 외부 공개용 페이지에는 포함되지 않습니다.</p>
+    <div class="studio-workbench-head">
+      <h1 id="studio-heading-title">내 방송 달력</h1>
+      <div class="studio-tabs" role="tablist" aria-label="편집할 영역">
+        <button id="tab-plans" role="tab" aria-selected="true" aria-controls="plans-panel" data-tab="plans">일정</button>
+        <button id="tab-curation" role="tab" aria-selected="false" aria-controls="curation-panel-shell" data-tab="curation" tabindex="-1">방송기록</button>
+        <button id="tab-artwork" role="tab" aria-selected="false" aria-controls="artwork-panel" data-tab="artwork" tabindex="-1">이미지</button>
+        <button id="tab-automation" role="tab" aria-selected="false" aria-controls="automation-panel" data-tab="automation" tabindex="-1">자동화</button>
       </div>
     </div>
 
-    <div class="studio-tabs" role="tablist" aria-label="편집할 영역">
-      <button id="tab-plans" role="tab" aria-selected="true" aria-controls="plans-panel" data-tab="plans">일정 · 카페 공지</button>
-      <button id="tab-curation" role="tab" aria-selected="false" aria-controls="curation-panel-shell" data-tab="curation" tabindex="-1">방송기록 · 내용 정리</button>
-      <button id="tab-collab" role="tab" aria-selected="false" aria-controls="collab-panel" data-tab="collab" tabindex="-1">합방 시간 맞추기</button>
-      <button id="tab-artwork" role="tab" aria-selected="false" aria-controls="artwork-panel" data-tab="artwork" tabindex="-1">채널 · 게임 이미지</button>
-    </div>
-
-    <p id="studio-status" class="admin-status" role="status" aria-live="polite">편집 화면을 준비하고 있습니다.</p>
+    <p id="studio-status" class="studio-feedback" role="status" aria-live="polite"></p>
 
     <section id="plans-panel" role="tabpanel" aria-labelledby="tab-plans">
       <div class="studio-toolbar">
@@ -54,88 +57,132 @@
           <button id="plan-next" type="button" aria-label="예정 일정 다음 달">→</button>
         </div>
         <div class="toolbar-actions">
-          <button id="edit-date-links" class="secondary" type="button">날짜별 영상·링크</button>
-          <button id="decorate-month" class="secondary" type="button">이 달 배너 · 색상</button>
-          <button id="edit-notice" class="secondary" type="button">채널 정보 · 안내</button>
-          <button id="add-event" class="primary" type="button">+ 일정 만들기</button>
+          <div class="studio-month-view" role="group" aria-label="일정 보기 방식">
+            <button type="button" data-month-view="calendar" aria-pressed="true">달력</button>
+            <button type="button" data-month-view="agenda" aria-pressed="false">일정 목록</button>
+          </div>
+          <a class="studio-meet-link" href="./?tab=collab" target="_blank" rel="noopener noreferrer" aria-label="DAYLINE 합방 열기 (새 창)">합방<span aria-hidden="true">↗</span></a>
+          <details class="studio-menu">
+            <summary>달력 설정</summary>
+            <div class="studio-menu-actions">
+              <button id="edit-date-links" type="button">날짜별 영상 · 링크</button>
+              <button id="decorate-month" type="button">이 달 꾸미기</button>
+              <button id="edit-notice" type="button">채널 안내</button>
+            </div>
+          </details>
+          <button id="add-event" class="primary" type="button">새 일정</button>
         </div>
       </div>
-      <div class="studio-workspace">
+      <div class="studio-schedule-tools">
+        <div class="studio-smart-bar">
+          <div class="studio-smart-input-row">
+            <label for="smart-schedule-input">한 줄 일정 추가</label>
+            <input id="smart-schedule-input" aria-describedby="smart-unresolved" type="text" maxlength="500" placeholder="예: 수 19시 저챗, 목 휴방">
+            <button id="smart-schedule-apply" class="primary" type="button" hidden>등록</button>
+          </div>
+          <p id="smart-unresolved" class="studio-smart-unresolved" hidden></p>
+          <div id="smart-preview-strip" class="studio-smart-preview" hidden></div>
+        </div>
+        <details id="cafe-pending-banner" class="studio-cafe-review" hidden>
+          <summary><strong>카페 일정 제안</strong><span id="cafe-banner-title" role="status"></span></summary>
+          <div class="studio-cafe-review-body">
+            <ul id="cafe-banner-list"></ul>
+          </div>
+        </details>
+      </div>
+      <div class="studio-workspace" data-view="calendar">
         <div class="studio-calendar sheet">
-          <div class="legend"><span><i class="dot confirmed"></i>확정</span><span><i class="dot tentative"></i>미확정</span><span class="quiet">날짜 번호를 눌러 바로 추가</span></div>
+          <button id="studio-day-preview" type="button" hidden></button>
+          <div class="studio-calendar-key">
+            <button id="studio-month-note" type="button" title="이 달 꾸미기" hidden></button>
+            <span class="studio-key-confirmed">확정</span>
+            <span class="studio-key-tentative">미확정</span>
+            <span class="studio-date-tip">날짜를 눌러 추가</span>
+            <span class="studio-drag-tip">끌어 이동 · Alt + 끌어 복제</span>
+          </div>
           <div id="manager-calendar" class="calendar-wrap"></div>
         </div>
-        <aside class="studio-sidebar" aria-labelledby="plans-agenda-title">
-          <div class="agenda-heading"><h2 id="plans-agenda-title">이 달의 예정 일정</h2><span id="plan-count" class="count-pill"></span></div>
-          <ol id="manager-agenda" class="studio-agenda" tabindex="0" aria-label="이 달의 예정 일정 목록"></ol>
+        <aside id="plans-agenda" class="studio-sidebar" aria-labelledby="plans-agenda-title">
+          <div class="agenda-heading"><h2 id="plans-agenda-title">이 달 일정</h2><span id="plan-count" class="count-pill"></span></div>
+          <ol id="manager-agenda" class="studio-agenda" tabindex="0" aria-label="이 달 일정 목록"></ol>
         </aside>
       </div>
-      <div id="cafe-panel"></div>
     </section>
 
     <section id="curation-panel-shell" role="tabpanel" aria-labelledby="tab-curation" hidden>
-      <div class="studio-section-card">
-        <div class="studio-record-toolbar studio-toolbar-split">
-          <div>
-            <strong>지난 방송기록 · 1/2/3부 구간 관리</strong>
-            <span class="quiet">방송 날짜·시간을 직접 추가하거나 1/2/3부 구간을 수정할 수 있습니다.</span>
-          </div>
-          <button id="add-record" class="primary" type="button">+ 지난 방송 직접 추가</button>
-        </div>
+      <div class="studio-record-tools">
         <details id="records-drawer" class="studio-details-box">
-          <summary>지난 방송 원기록 날짜별 목록 펼쳐서 고치기</summary>
+          <summary>날짜별 방송기록</summary>
           <div class="studio-record-toolbar">
             <div class="month-controls">
               <button id="record-prev" type="button" aria-label="기록 이전 달">←</button>
               <input id="record-month" type="month" aria-label="기록 월">
               <button id="record-next" type="button" aria-label="기록 다음 달">→</button>
             </div>
-            <input id="record-search" type="search" placeholder="제목 또는 카테고리로 방송기록 검색">
+            <input id="record-search" type="search" aria-label="날짜별 방송기록 검색" placeholder="제목이나 카테고리 검색">
           </div>
           <ol id="record-list" class="studio-agenda" aria-label="방송기록 목록"></ol>
         </details>
+        <button id="add-record" class="secondary" type="button">지난 방송 추가</button>
       </div>
       <div id="curation-panel"></div>
     </section>
 
-    <section id="collab-panel" role="tabpanel" aria-labelledby="tab-collab" hidden></section>
     <section id="artwork-panel" role="tabpanel" aria-labelledby="tab-artwork" hidden></section>
+    <section id="automation-panel" role="tabpanel" aria-labelledby="tab-automation" hidden></section>
   </main>
 
-  <dialog id="event-dialog" class="editor-dialog" aria-labelledby="event-dialog-title">
+  <dialog closedby="any" id="event-dialog" class="editor-dialog" aria-labelledby="event-dialog-title">
     <form id="event-form">
-      <div class="dialog-heading">
-        <h2 id="event-dialog-title">일정 만들기</h2>
+      <header class="dialog-heading">
+        <h2 id="event-dialog-title">새 일정</h2>
         <button type="button" class="dialog-close" data-close="event-dialog" aria-label="일정 닫기">×</button>
+      </header>
+      <div class="studio-dialog-fields">
+        <label><span id="event-title-label">일정 제목</span><input name="title" maxlength="160" placeholder="어떤 방송을 하나요?" required></label>
+        <div class="studio-dialog-pair">
+          <label>일정 종류 <select name="kind"><option value="broadcast">방송</option><option value="off">휴방</option></select></label>
+          <label>상태 <select name="status"><option value="confirmed">확정</option><option value="tentative">미확정</option></select></label>
+          <label>날짜 <input name="date" type="date" required></label>
+          <label id="event-time-field">시작 시간 <input name="time" type="time"></label>
+        </div>
+        <label id="event-condition-field" hidden>진행 조건 (선택) <input name="condition" maxlength="180" placeholder="예: 컨디션 회복 시 진행"></label>
+        <label id="event-game-field">게임 또는 카테고리 (선택) <input name="gameName" list="studio-game-list" maxlength="120" placeholder="예: 저스트 채팅, 마인크래프트"></label>
+        <datalist id="studio-game-list"></datalist>
+        <details id="event-options" class="studio-dialog-options">
+          <summary>표시 이름과 상세 설명</summary>
+          <div class="studio-dialog-stack">
+            <label>카드 표시 이름 <input name="displayName" maxlength="160" placeholder="비워두면 일정 제목으로 표시"></label>
+            <label>상세 설명 <textarea name="details" rows="3" maxlength="1000"></textarea></label>
+          </div>
+        </details>
       </div>
-      <label>일정 종류 <select name="kind"><option value="broadcast">방송</option><option value="off">휴방</option></select></label>
-      <label>일정 제목 <input name="title" maxlength="160" placeholder="어떤 방송을 하나요?" required></label>
-      <label>카드 표시 이름 (선택) <input name="displayName" maxlength="160" placeholder="비워두면 제목 그대로 표시"></label>
-      <div class="form-grid">
-        <label>날짜 <input name="date" type="date" required></label>
-        <label>시작 시간 <input name="time" type="time"></label>
-        <label>상태 <select name="status"><option value="confirmed">확정</option><option value="tentative">미확정</option></select></label>
-      </div>
-      <label>미확정 조건 (선택) <input name="condition" maxlength="180" placeholder="예: 컨디션 회복 시 진행"></label>
-      <label>게임 · 카테고리 (선택) <input name="gameName" maxlength="120" placeholder="예: 저스트 채팅, 마인크래프트"></label>
-      <label>상세 설명 (선택) <textarea name="details" rows="3" maxlength="1000"></textarea></label>
       <p id="event-error" class="form-error" role="status"></p>
       <div class="dialog-actions">
         <button id="remove-event" class="text-danger" type="button" hidden>일정 삭제</button>
         <button type="button" class="secondary" data-close="event-dialog">취소</button>
-        <button id="save-event" class="primary" type="submit">바로 저장 · 반영</button>
+        <button id="save-event" class="primary" type="submit">일정 저장</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="notice-dialog" class="editor-dialog" aria-labelledby="notice-title">
+
+  <dialog closedby="any" id="notice-dialog" class="editor-dialog" aria-labelledby="notice-title">
     <form id="notice-form">
       <div class="dialog-heading">
-        <h2 id="notice-title">스트리머 · 시청 안내 수정</h2>
+        <h2 id="notice-title">채널 안내 수정</h2>
         <button type="button" class="dialog-close" data-close="notice-dialog" aria-label="안내 닫기">×</button>
       </div>
-      <label>스트리머 표시 이름 <input name="streamer" maxlength="80" required></label>
-      <label>상단 시청 안내 <textarea name="notice" rows="4" maxlength="1000"></textarea></label>
+      <div class="studio-dialog-fields">
+        <label>스트리머 표시 이름 <input name="streamer" maxlength="80" required></label>
+        <label>상단 시청 안내 <textarea name="notice" rows="4" maxlength="1000"></textarea></label>
+        <label>수집된 방송 범위 내 빈 날짜 휴방 표시
+          <select name="inferredRestMode">
+            <option value="rest">휴방 (기본 · 수집된 방송 기록 기준)</option>
+            <option value="likely_rest">휴방 추정</option>
+          </select>
+        </label>
+      </div>
       <p id="notice-error" class="form-error" role="status"></p>
       <div class="dialog-actions">
         <button type="button" class="secondary" data-close="notice-dialog">취소</button>
@@ -144,33 +191,45 @@
     </form>
   </dialog>
 
-  <dialog id="decoration-dialog" class="editor-dialog" aria-labelledby="decoration-title">
+  <dialog closedby="any" id="decoration-dialog" class="editor-dialog" aria-labelledby="decoration-title">
     <form id="decoration-form">
       <div class="dialog-heading">
         <h2 id="decoration-title">이 달 꾸미기</h2>
         <button type="button" class="dialog-close" data-close="decoration-dialog" aria-label="꾸미기 닫기">×</button>
       </div>
-      <label>대상 월 <input name="month" type="month" required></label>
-      <label>이번 달 한마디 <input name="title" maxlength="80"></label>
-      <label>달력 색상 <select name="theme"></select></label>
-      <label>배너 이미지 파일 (선택, JPG/PNG/WebP) <input name="imageFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      <div class="studio-dialog-fields">
+        <label>대상 월 <input name="month" type="month" required></label>
+        <label>이번 달 한마디 <input name="title" maxlength="80"></label>
+        <label>달력 색상 <select name="theme"></select></label>
+        <label>배너 이미지 파일 (선택, JPG/PNG/WebP) <input name="imageFile" class="studio-native-file" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      </div>
       <p id="decoration-error" class="form-error" role="status"></p>
       <div class="dialog-actions">
-        <button id="remove-decoration" class="text-danger" type="button">배너 제거</button>
+        <button id="remove-decoration" class="text-danger" type="button">꾸미기 삭제</button>
         <button type="button" class="secondary" data-close="decoration-dialog">취소</button>
         <button class="primary" type="submit">바로 저장 · 반영</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="date-links-dialog" class="editor-dialog" aria-labelledby="date-links-title">
+  <dialog closedby="any" id="date-links-dialog" class="editor-dialog" aria-labelledby="date-links-title">
     <form id="date-links-form">
       <div class="dialog-heading">
         <h2 id="date-links-title">날짜별 영상 · 외부 링크</h2>
         <button type="button" class="dialog-close" data-close="date-links-dialog" aria-label="링크 닫기">×</button>
       </div>
-      <label>날짜 <input name="date" type="date" required></label>
-      <label>링크 목록 (한 줄에 1개: URL | 이름 | 용도=방송 편집본) <textarea name="links" rows="4" maxlength="20000" spellcheck="false"></textarea></label>
+      <div class="studio-dialog-fields">
+        <label>날짜 <input name="date" type="date" required></label>
+        <div class="studio-dialog-stack">
+          <label for="url-linker-input">영상 또는 글의 주소</label>
+          <div class="studio-url-row">
+            <input id="url-linker-input" type="url" placeholder="YouTube, 치지직 또는 네이버 카페 URL">
+            <button id="url-linker-resolve" class="secondary" type="button">불러오기</button>
+          </div>
+        </div>
+        <div id="url-linker-preview"></div>
+        <div id="date-links-cards" class="studio-link-cards"></div>
+      </div>
       <p id="date-links-error" class="form-error" role="status"></p>
       <div class="dialog-actions">
         <button type="button" class="secondary" data-close="date-links-dialog">취소</button>
@@ -179,27 +238,29 @@
     </form>
   </dialog>
 
-  <dialog id="record-dialog" class="editor-dialog" aria-labelledby="record-title">
+  <dialog closedby="any" id="record-dialog" class="editor-dialog" aria-labelledby="record-title">
     <form id="record-form">
       <div class="dialog-heading">
         <h2 id="record-title">방송기록 수정 · 추가</h2>
         <button type="button" class="dialog-close" data-close="record-dialog" aria-label="방송기록 닫기">×</button>
       </div>
-      <label>실제 방송 제목 <input name="title" maxlength="500" required></label>
-      <label>카드 표시 이름 (선택) <input name="displayName" maxlength="160"></label>
-      <div class="record-time-grid">
-        <label>방송 시작 (KST) <input name="startAt" type="datetime-local" step="1" required></label>
-        <label>방송 종료 (KST) <input name="endAt" type="datetime-local" step="1" required></label>
-      </div>
-      <label>대표 카테고리 <input name="category" maxlength="120"></label>
-      <details id="record-changes" class="visual-disclosure">
-        <summary>1·2·3부 콘텐츠 전환 구간</summary>
-        <div id="change-rows" class="change-rows"></div>
-        <button id="add-change" class="secondary" type="button">+ 구간 추가</button>
-      </details>
-      <div class="studio-checkbox-grid">
-        <label class="studio-check-pill"><input type="checkbox" name="managerLocked"> 내 수정 내용 고정 (AI 덮어쓰기 방지)</label>
-        <label class="studio-check-pill"><input type="checkbox" name="withdrawn"> 화면에서 숨기기</label>
+      <div class="studio-dialog-fields">
+        <label>실제 방송 제목 <input name="title" maxlength="500" required></label>
+        <label>카드 표시 이름 (선택) <input name="displayName" maxlength="160"></label>
+        <div class="studio-dialog-pair studio-record-times">
+          <label>방송 시작 (KST) <input name="startAt" type="datetime-local" step="1" required></label>
+          <label>방송 종료 (KST) <input name="endAt" type="datetime-local" step="1" required></label>
+        </div>
+        <label>대표 카테고리 <input name="category" maxlength="120"></label>
+        <details id="record-changes" class="visual-disclosure studio-dialog-options">
+          <summary>방송 구간</summary>
+          <div id="change-rows" class="change-rows"></div>
+          <button id="add-change" class="secondary" type="button">+ 구간 추가</button>
+        </details>
+        <div class="studio-checkbox-grid">
+          <label class="studio-check-pill"><input type="checkbox" name="managerLocked"> 내 수정 내용 고정 (AI 덮어쓰기 방지)</label>
+          <label class="studio-check-pill"><input type="checkbox" name="withdrawn"> 화면에서 숨기기</label>
+        </div>
       </div>
       <p id="record-error" class="form-error" role="status"></p>
       <div class="dialog-actions">

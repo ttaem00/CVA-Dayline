@@ -43,4 +43,10 @@ Use this prompt during onboarding (Step 4) or periodic re-calibration to tune pe
 - **`keyQuotaRatio` / `targetAnnualKeyCount` / `durationVsViewWeight`**:
   - Marathon long-streamers: keep `durationVsViewWeight` near `0.30-0.35`. Short daily streamers where VOD views matter most: `0.20-0.25`.
   - Keep `keyQuotaRatio` in `0.22-0.32` (`22-32%` fallback key highlight rate). Optional `targetAnnualKeyCount` (`[36, 80]`, default `56`) controls the concave annual key-item visual budget across combined edits + replays.
+- **Low-Stats / Low-Frequency / Creator Style Adaptation**:
+  - First inspect `channelDataProfile` (`recommendationReadiness`, `observedYoutubeVideos`, `editCount`, `replayCount`, `avgBroadcastsPerActiveMonth`) and `distribution`.
+  - Variety / short-burst streamers: focus `keyQuotaRatio` around `0.24-0.30`; highlight distinct game debuts and multi-edit collaborations.
+  - Story-game / long-term server streamers: tune `vodTauHours` (`36-54h`) and prioritize opening episodes, turning points, and finale sessions via `broadcastCurations` (`isKey: true`, `roleLabel`, `whyWatch`).
+  - Edit-centric vs replay-centric or low-cadence streamers: adjust `tauHours` / `targetAnnualKeyCount` (`[36, 80]`) proportionally to total uploads so small pools never artificially saturate.
+  - **Missing Stats (`observedYoutubeVideos < 2` or zero view/like observations)**: NEVER invent synthetic popularity scores (`10`, `50`, etc.). Leave popularity scores unset (`null`) and guide users to content-based `isKey` selection (`broadcastCurations` / `editCurations`) or honest full-period exploration.
 - **Platform Separation**: Never combine YouTube reaction metrics into the CHZZK broadcast core recommendation score (`recommendationScore` vs `youtubeReaction` remain strictly separate).

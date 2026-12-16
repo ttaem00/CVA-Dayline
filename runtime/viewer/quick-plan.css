@@ -1,0 +1,344 @@
+.quick-add-cell {
+  position: relative;
+}
+
+.quick-add-cell > .quick-add-anchor {
+  cursor: pointer;
+}
+
+.quick-add-cell > .quick-add-anchor::before {
+  position: absolute;
+  inset: 0;
+  content: '';
+  z-index: 2;
+  border-radius: inherit;
+}
+
+.quick-add-cell > .quick-add-anchor::after {
+  position: absolute;
+  inset: auto 4px 8px;
+  margin: 0;
+  color: var(--ink);
+  content: none;
+  font-size: clamp(9px, 1vw, 12px);
+  font-weight: 650;
+  line-height: 1.1;
+  text-align: center;
+  pointer-events: none;
+}
+
+.quick-add-cell:has(> .quick-add-anchor:is(:hover, :focus-visible, [data-quick-open])) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 32%, transparent);
+  background-color: color-mix(in srgb, var(--surface-soft) 64%, var(--surface));
+}
+
+.quick-add-cell > .quick-add-anchor:is(:hover, :focus-visible, [data-quick-open])::after {
+  content: '+ 일정 추가';
+}
+
+@media (max-width: 480px) {
+  .quick-add-cell > .quick-add-anchor:is(:hover, :focus-visible, [data-quick-open])::after {
+    content: '+ 추가';
+  }
+}
+
+#quick-plan-popover {
+  position: fixed;
+  box-sizing: border-box;
+  inline-size: min(404px, calc(100vw - 16px));
+  max-block-size: calc(100dvh - 16px);
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 12px 38px #12182355;
+  overflow: auto;
+  z-index: 100;
+}
+
+[data-quick-open] {
+  anchor-name: --quick-plan-trigger;
+}
+
+#quick-plan-popover[data-position='anchor'] {
+  inset: auto;
+  margin: 6px 8px;
+  position-anchor: --quick-plan-trigger;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, --quick-plan-meet-viewport;
+}
+
+@position-try --quick-plan-meet-viewport {
+  position-area: none;
+  inset: auto 8px 8px;
+  margin: 0 auto;
+}
+
+#quick-plan-popover[data-position='measured'] {
+  inset: 0 auto auto 0;
+  margin: 0;
+}
+
+#quick-plan-popover [hidden] {
+  display: none;
+}
+
+#quick-plan-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  margin: 0;
+}
+
+.quick-plan-heading,
+.quick-plan-time,
+.quick-plan-actions,
+.quick-plan-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.quick-plan-heading,
+.quick-plan-actions {
+  justify-content: space-between;
+}
+
+#quick-plan-form .quick-plan-existing {
+  min-inline-size: 0;
+  padding-block-end: 8px;
+  border-block-end: 1px solid var(--line);
+}
+
+.quick-plan-existing strong,
+#quick-plan-form .quick-plan-add-label:not([hidden]) {
+  display: block;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+#quick-plan-form .quick-plan-add-label {
+  margin-block-end: -6px;
+}
+
+.quick-plan-entry-list {
+  display: grid;
+  gap: 2px;
+  margin-block-start: 4px;
+  max-block-size: 9rem;
+  overflow-y: auto;
+}
+
+#quick-plan-form [data-quick-entry] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 34px;
+  border: 0;
+  text-align: start;
+}
+
+#quick-plan-form [data-quick-entry]:focus-visible {
+  outline-offset: -2px;
+}
+
+#quick-plan-form [data-quick-entry] span:first-child {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#quick-plan-form [data-quick-entry] span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-plan-heading strong {
+  font-size: 15px;
+}
+
+.quick-plan-chips {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+}
+
+#quick-plan-form input {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  min-block-size: 34px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+#quick-plan-form input::placeholder {
+  color: var(--muted);
+}
+
+#quick-plan-form input[type='time'] {
+  inline-size: auto;
+  padding-inline: 4px;
+  color-scheme: light;
+}
+
+[data-theme='dark'] #quick-plan-form input[type='time'] {
+  color-scheme: dark;
+}
+
+#quick-plan-form button {
+  box-sizing: border-box;
+  min-block-size: 28px;
+  margin: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font: 650 12px/1.25 Pretendard, system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#quick-plan-form .quick-plan-time:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.quick-plan-actions {
+  flex-wrap: wrap;
+}
+
+#quick-plan-form .quick-plan-time .quick-plan-chips {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+}
+
+#quick-plan-form [data-quick-time] {
+  padding-inline: 0;
+}
+
+#quick-game-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(28px, auto);
+}
+
+#quick-game-pills > span {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#quick-game-pills button {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#quick-plan-form [data-quick-close] {
+  min-inline-size: 28px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+#quick-plan-form button[aria-pressed] {
+  transition-property: box-shadow, transform;
+}
+
+#quick-plan-form :is(button.is-active, .quick-plan-save) {
+  border-color: transparent;
+  background: var(--review-peach-fill, #f1ac95);
+  color: #302327;
+}
+
+#quick-plan-form .quick-plan-save {
+  min-block-size: 34px;
+  min-inline-size: 46px;
+}
+
+#quick-plan-form button:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+
+#quick-plan-form :focus-visible {
+  outline: 2px solid var(--review-peach, var(--ink));
+  outline-offset: 2px;
+}
+
+#quick-plan-error {
+  margin: 0;
+  color: var(--review-peach, var(--ink));
+  font-size: 12px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+#quick-plan-error:empty {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  #quick-plan-form button,
+  #quick-plan-form input {
+    min-block-size: 38px;
+  }
+
+  #quick-plan-form :is([data-quick-close], .quick-plan-save) {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  #quick-plan-form input[name="title"] {
+    min-block-size: 44px;
+    font-size: 16px;
+  }
+
+  #quick-plan-form .quick-plan-actions button {
+    padding-inline: 10px;
+  }
+
+  #quick-plan-form #quick-game-pills button {
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    max-block-size: 44px;
+  }
+}
+
+@media (max-width: 360px) {
+  #quick-plan-popover {
+    padding: 11px 9px;
+  }
+
+  #quick-plan-form .quick-plan-time {
+    column-gap: 4px;
+  }
+
+  #quick-plan-form input[type='time'] {
+    padding-inline: 2px;
+  }
+
+  #quick-plan-form .quick-plan-actions button,
+  #quick-plan-form button {
+    padding-inline: 5px;
+  }
+
+  #quick-plan-form [data-quick-time] {
+    padding-inline: 0;
+  }
+}
+
+@media (max-width: 300px) {
+  #quick-plan-form .quick-plan-time:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

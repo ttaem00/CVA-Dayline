@@ -1,9 +1,10 @@
-import { CONTENT, TYPES, ACCENTS, gameArtworkKey, normalizeGameName, normalizeVisual } from '../viewer/content.js';
+import { canonicalCategory, detectTextCategories, normalizeCategoryKey } from '../viewer/category-aliases.js';
+import { CONTENT, TYPES, ACCENTS, extractNamedActivityPrefix, gameArtworkKey, normalizeGameName, normalizeVisual } from '../viewer/content.js';
 import { linksForDate, normalizeLinks } from '../viewer/links.js';
 import { eventKind } from '../viewer/plan-view.js';
 import { normalizeRecords } from '../viewer/records.js';
 import { normalizeSchedule, preservedOutlook } from '../viewer/schedule-model.js';
-import { contentHash } from './model.mjs';
+import { contentHash, kstDate } from './model.mjs';
 
 const VALID_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_MONTH_RE = /^20\d{2}-(?:0[1-9]|1[0-2])$/;
@@ -94,7 +95,132 @@ async function bumpArchiveStateVersion(db) {
   }
 }
 
+async function readOptionalOverviewTable(db, table, sql) {
+  try {
+    return await db.prepare(sql).all();
+  } catch (error) {
+    const missingTable = /\bno such table:[ \t]+(?:main\.)?([a-z_][a-z0-9_]*)\b/i.exec(error?.message || '')?.[1];
+    if (missingTable !== table) throw error;
+    return { results: [] };
+  }
+}
+
+const DAY_MS = 86_400_000;
+const TALK_SUGGESTION = '저챗 · 소통';
+const TALK_KEYS = new Set([
+  TALK_SUGGESTION, CONTENT.talk.label, '저챗', '저스트채팅', '소통', '토크', 'Just Chatting', 'talk',
+].map(normalizeCategoryKey));
+
+function getQuickPlanSuggestions(broadcasts, plans, activities, artwork, today) {
+  const todayMs = Date.parse(today);
+  const ageOn = (date) => (todayMs - Date.parse(date)) / DAY_MS;
+  const namesForPlan = (plan) => [plan.gameName, plan.title, extractNamedActivityPrefix(plan.title)].map(normalizeCategoryKey);
+  const broadcastPlans = plans.filter((plan) => VALID_DATE_RE.test(plan?.date || '') && eventKind(plan) === 'broadcast' && !plan.outlook);
+  const activityByAlias = new Map();
+  const activityInfo = new Map();
+  const activityNamesByBroadcast = new Map();
+
+  for (const activity of activities) {
+    if (activity.withdrawn) continue;
+    const name = normalizeGameName(activity.title);
+    if (!name) continue;
+    const key = normalizeCategoryKey(name);
+    const aliases = new Set([name, ...activity.aliases].map(normalizeCategoryKey).filter(Boolean));
+    for (const alias of aliases) if (!activityByAlias.has(alias)) activityByAlias.set(alias, name);
+    const ranges = activity.officialRanges.filter((range) => (
+      VALID_DATE_RE.test(range?.startDate || '') && VALID_DATE_RE.test(range?.endDate || '') && range.startDate <= range.endDate
+    ));
+    const memberDates = new Set(activity.members.map((member) => member.date));
+    // Legacy producers store participation dates as singleton ranges. An explicit
+    // confirmed calendar entry can corroborate an otherwise ambiguous singleton.
+    const hasOfficialRange = ranges.some(({ startDate, endDate }) => (
+      startDate !== endDate || !memberDates.has(startDate) ||
+      broadcastPlans.some((plan) => plan.date === startDate && plan.status === 'confirmed' &&
+        namesForPlan(plan).some((alias) => aliases.has(alias)))
+    ));
+    const expired = hasOfficialRange && ranges.every(({ endDate }) => endDate < today);
+    const recurring = activity.activityType === 'server' || activity.activityType === 'story' ||
+      activity.sourceIds.includes('story');
+    const ongoing = !expired && recurring && ranges.some(({ startDate, endDate }) => startDate <= today && today <= endDate);
+    const recentParticipation = recurring && activity.members.some(({ role, date }) => {
+      const age = ageOn(date);
+      return role === 'actual_participation' && age >= 0 && age <= 90;
+    });
+    activityInfo.set(key, { name, expired, recurring, ongoing, recentParticipation, planned: false });
+
+    for (const { broadcastKey, role } of activity.members) {
+      if (role !== 'actual_participation' && role !== 'spectating') continue;
+      const names = activityNamesByBroadcast.get(broadcastKey) || [];
+      names.push(name);
+      activityNamesByBroadcast.set(broadcastKey, names);
+    }
+  }
+
+  const scores = new Map();
+  const observedStarts = new Set();
+  function countOccurrence(names, date, id, startAt, isPlan) {
+    const age = ageOn(date);
+    if (!Number.isFinite(age) || (isPlan ? age > 0 : age < 0 || age > 90)) return;
+    const weight = Math.exp(-Math.max(age, 0) / 30);
+    const startMs = Date.parse(startAt);
+    for (const value of names) {
+      const name = activityByAlias.get(normalizeCategoryKey(value)) || normalizeGameName(canonicalCategory(value));
+      const key = normalizeCategoryKey(name);
+      const info = activityInfo.get(key);
+      if (!key || TALK_KEYS.has(key.replace(/[・•\/]/g, '')) || info?.expired) continue;
+      if (isPlan && info?.recurring) info.planned = true;
+      if (Number.isFinite(startMs)) {
+        const startKey = key + ':' + startMs;
+        if (isPlan && observedStarts.has(startKey)) continue;
+        if (!isPlan) observedStarts.add(startKey);
+      }
+      const candidate = scores.get(key) || { key, name, score: 0, latest: '', seen: new Set() };
+      if (candidate.seen.has(id)) continue;
+      candidate.seen.add(id);
+      candidate.score += weight;
+      if (date > candidate.latest) candidate.latest = date;
+      scores.set(key, candidate);
+    }
+  }
+
+  for (const broadcast of broadcasts) {
+    if (broadcast.withdrawn) continue;
+    countOccurrence([
+      broadcast.category,
+      ...broadcast.changes.map((change) => change?.category),
+      ...broadcast.gameChapters.map((chapter) => chapter?.category || chapter?.gameName),
+      ...(activityNamesByBroadcast.get(broadcast.broadcastKey) || []),
+    ], broadcast.date, broadcast.broadcastKey, broadcast.broadcastStartAt, false);
+  }
+  for (const plan of broadcastPlans) {
+    if (plan.date < today) continue;
+    const activityName = namesForPlan(plan).map((key) => activityByAlias.get(key)).find(Boolean);
+    const names = plan.gameName || activityName ? [plan.gameName, activityName] : detectTextCategories(plan.title);
+    countOccurrence(names, plan.date, 'plan:' + plan.id, plan.startAt, true);
+  }
+
+  const ranked = [...scores.values()].sort((a, b) => (
+    b.score - a.score || b.latest.localeCompare(a.latest) || a.name.localeCompare(b.name, 'ko')
+  ));
+  const registeredNames = new Map();
+  for (const { name } of artwork) {
+    const artworkKey = normalizeCategoryKey(name);
+    const contentKey = normalizeCategoryKey(activityByAlias.get(artworkKey) || canonicalCategory(name));
+    if (!registeredNames.has(contentKey) || artworkKey === contentKey) registeredNames.set(contentKey, name);
+  }
+  const suggestionFor = (name) => ({ name, gameName: registeredNames.get(normalizeCategoryKey(name)) || name });
+  const suggestions = ranked.filter(({ key }) => !activityInfo.get(key)?.recurring).slice(0, 4)
+    .map(({ name }) => suggestionFor(name));
+  const active = ranked.find(({ key }) => {
+    const info = activityInfo.get(key);
+    return info?.ongoing || (info?.recentParticipation && info.planned);
+  }) || [...activityInfo.values()].find(({ ongoing }) => ongoing);
+  if (active) suggestions.push(suggestionFor(active.name));
+  return [...suggestions, { name: TALK_SUGGESTION, gameName: '' }];
+}
+
 export async function getStudioOverview(db, query = new URLSearchParams(), { streamerName = 'Creator', nowMs = Date.now() } = {}) {
+  const quickPlanOnly = query?.get?.('view') === 'quick-plan';
   const qRaw = String(query?.get?.('q') || '').trim().toLowerCase();
   const monthFilter = String(query?.get?.('month') || '').trim();
   const filterMode = String(query?.get?.('filter') || 'all').trim().toLowerCase();
@@ -102,40 +228,59 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
   const draft = safeJsonParse(row.draft_json, { streamer: streamerName, timezone: 'Asia/Seoul', notice: '', events: [] });
   const published = row.published_json ? safeJsonParse(row.published_json, null) : null;
 
+  // Keep the editorial list bounded while ranking from the complete recent date range.
+  const today = kstDate(new Date(nowMs));
+  const recommendationStartDate = new Date(Date.parse(today) - 90 * DAY_MS).toISOString().slice(0, 10);
+
+  const recordScope = quickPlanOnly
+    ? 'SELECT rowid AS row_id, 0 AS in_overview FROM broadcast_records WHERE local_date BETWEEN ? AND ?'
+    : `SELECT row_id, MAX(in_overview) AS in_overview FROM (
+         SELECT row_id, 1 AS in_overview FROM (
+           SELECT rowid AS row_id FROM broadcast_records
+           WHERE local_date IS NOT NULL
+           ORDER BY start_at DESC LIMIT 600
+         )
+         UNION ALL
+         SELECT rowid, 0 FROM broadcast_records WHERE local_date BETWEEN ? AND ?
+       ) GROUP BY row_id`;
+
+  const curationFields = quickPlanOnly
+    ? 'broadcast_key, game_chapters_json, withdrawn'
+    : `broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch,
+       scenes_json, game_chapters_json, score_snapshot_json, manager_locked, withdrawn, updated_at`;
+  const recordFields = quickPlanOnly ? '' : 'r.end_at AS endAt, r.title, r.visual_json AS visualJson, r.updated_at AS updatedAt,';
+
   const [recRes, curRes, actRes, memRes, vidRes, relRes, artRes] = await Promise.all([
     db.prepare(
-      `SELECT source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt, ended_ms AS endedMs,
-              title, category, visual_json AS visualJson, details_json AS detailsJson, updated_at AS updatedAt
-       FROM broadcast_records
-       WHERE local_date IS NOT NULL
-       ORDER BY start_at DESC LIMIT 600`,
-    ).all().catch(() => ({ results: [] })),
-    db.prepare(
-      `SELECT broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch,
-              scenes_json, game_chapters_json, score_snapshot_json, manager_locked, withdrawn, updated_at
-       FROM dayline_curations`,
-    ).all().catch(() => ({ results: [] })),
-    db.prepare(
+      `WITH selected_record_ids AS (${recordScope})
+       SELECT r.source, r.record_id AS id, r.local_date AS date, r.start_at AS startAt,
+              ${recordFields}
+              r.category, r.details_json AS detailsJson, s.in_overview AS inOverview
+       FROM selected_record_ids AS s JOIN broadcast_records AS r ON r.rowid = s.row_id
+       ORDER BY r.start_at DESC, r.rowid`,
+    ).bind(recommendationStartDate, today).all(),
+    readOptionalOverviewTable(db, 'dayline_curations', `SELECT ${curationFields} FROM dayline_curations`),
+    readOptionalOverviewTable(db, 'dayline_activities',
       `SELECT activity_id, channel_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn, updated_at
        FROM dayline_activities ORDER BY withdrawn ASC, updated_at DESC`,
-    ).all().catch(() => ({ results: [] })),
-    db.prepare(
+    ),
+    readOptionalOverviewTable(db, 'dayline_activity_memberships',
       `SELECT activity_id, broadcast_key, local_date, participation_role, is_actual_participation, evidence, source_ids_json, updated_at
        FROM dayline_activity_memberships ORDER BY local_date DESC`,
-    ).all().catch(() => ({ results: [] })),
-    db.prepare(
+    ),
+    quickPlanOnly ? null : readOptionalOverviewTable(db, 'dayline_archive_videos',
       `SELECT platform, video_id, channel_id, title, published_on, metadata_json, video_kind, playback_status, match_status
        FROM dayline_archive_videos
        WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_short', 'youtube_full_replay')
        ORDER BY published_on DESC LIMIT 500`,
-    ).all().catch(() => ({ results: [] })),
-    db.prepare(
+    ),
+    quickPlanOnly ? null : readOptionalOverviewTable(db, 'dayline_archive_relations',
       `SELECT platform, video_id, local_date, relation, source_url, evidence
        FROM dayline_archive_relations WHERE platform = 'youtube'`,
-    ).all().catch(() => ({ results: [] })),
-    db.prepare(
+    ),
+    readOptionalOverviewTable(db, 'schedule_game_artwork',
       `SELECT game_key AS gameKey, game_name AS name, image_id AS imageId FROM schedule_game_artwork ORDER BY game_key`,
-    ).all().catch(() => ({ results: [] })),
+    ),
   ]);
 
   const curationMap = new Map();
@@ -158,46 +303,51 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
     actsByBroadcast.get(m.broadcast_key).push(m.activity_id);
   }
 
-  const allBroadcasts = (recRes.results || []).map((r) => {
+  const recordRows = recRes.results || [];
+  const recommendationBroadcasts = recordRows.map((r) => {
     const details = safeJsonParse(r.detailsJson, {});
-    const visual = safeJsonParse(r.visualJson, {});
     const bKey = resolveBroadcastKeyFromRecord({ source: r.source, record_id: r.id, details_json: r.detailsJson });
     const cur = curationMap.get(bKey) || null;
-    const scoreSnap = safeJsonParse(cur?.score_snapshot_json, {});
     const gameChapters = safeJsonParse(cur?.game_chapters_json, []);
-    const withdrawn = Boolean(details?.withdrawn === true || cur?.withdrawn === 1);
-    const managerLocked = Boolean(details?.managerLocked === true || cur?.manager_locked === 1);
-    return {
-      source: r.source,
-      id: r.id,
+    const forSuggestions = {
       broadcastKey: bKey,
       date: r.date,
+      category: r.category || '',
+      changes: Array.isArray(details?.changes) ? details.changes : [],
+      broadcastStartAt: details?.broadcastStartAt || r.startAt,
+      gameChapters: Array.isArray(gameChapters) ? gameChapters : [],
+      withdrawn: Boolean(details?.withdrawn === true || cur?.withdrawn === 1),
+    };
+    if (quickPlanOnly) return forSuggestions;
+    const visual = safeJsonParse(r.visualJson, {});
+    const scoreSnap = safeJsonParse(cur?.score_snapshot_json, {});
+    return {
+      ...forSuggestions,
+      source: r.source,
+      id: r.id,
       startAt: r.startAt,
       endAt: r.endAt,
       title: r.title,
-      category: r.category || '',
       visual,
-      changes: Array.isArray(details?.changes) ? details.changes : [],
       links: Array.isArray(details?.links) ? details.links : [],
       originalVodId: details?.originalVodId || (/^[1-9]\d{0,19}$/.test(String(r.id)) ? String(r.id) : null),
-      broadcastStartAt: details?.broadcastStartAt || r.startAt,
       isKey: Boolean(cur?.is_key === 1),
       curationSource: cur?.curation_source || '',
       displayTitle: cur?.display_title || visual?.displayName || '',
       roleLabel: cur?.role_label || '',
       whatHappened: cur?.what_happened || '',
       whyWatch: cur?.why_watch || '',
-      gameChapters: Array.isArray(gameChapters) ? gameChapters : [],
       score: scoreSnap?.value ?? null,
       activityIds: [...new Set(actsByBroadcast.get(bKey) || [])],
-      managerLocked,
-      withdrawn,
+      managerLocked: Boolean(details?.managerLocked === true || cur?.manager_locked === 1),
       updatedAt: cur?.updated_at || r.updatedAt,
     };
   });
 
+  const allBroadcasts = recommendationBroadcasts.filter((_, index) => recordRows[index].inOverview === 1);
+
   const relsByVideo = new Map();
-  for (const rel of relRes.results || []) {
+  for (const rel of relRes?.results || []) {
     if (!rel?.video_id) continue;
     if (!relsByVideo.has(rel.video_id)) relsByVideo.set(rel.video_id, []);
     relsByVideo.get(rel.video_id).push({
@@ -207,7 +357,7 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
     });
   }
 
-  const allVideos = (vidRes.results || []).map((v) => {
+  const allVideos = (vidRes?.results || []).map((v) => {
     const meta = safeJsonParse(v.metadata_json, {});
     const rels = relsByVideo.get(v.video_id) || [];
     const targetKeys = new Set();
@@ -243,7 +393,8 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
   });
 
   const activities = (actRes.results || []).map((a) => {
-    const srcIds = safeJsonParse(a.source_ids_json, []);
+    const rawSourceIds = safeJsonParse(a.source_ids_json, []);
+    const srcIds = Array.isArray(rawSourceIds) ? rawSourceIds : [];
     const ranges = safeJsonParse(a.official_ranges_json, []);
     const aliases = safeJsonParse(a.aliases_json, []);
     const members = actMembersMap.get(a.activity_id) || [];
@@ -251,11 +402,13 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
       activityId: a.activity_id,
       title: a.title,
       activityType: a.activity_type,
-      semanticType: a.activity_type === 'event' && srcIds.includes('watchparty') ? 'watchparty' : (a.activity_type === 'event' ? 'story' : a.activity_type),
+      semanticType: a.activity_type !== 'event' ? a.activity_type
+        : srcIds.includes('watchparty') ? 'watchparty'
+        : srcIds.includes('story') || (srcIds.includes('auto_extracted') && /^story-/.test(a.activity_id)) ? 'story' : 'event',
       summary: a.summary || '',
       aliases: Array.isArray(aliases) ? aliases : [],
       officialRanges: Array.isArray(ranges) ? ranges : [],
-      sourceIds: Array.isArray(srcIds) ? srcIds : [],
+      sourceIds: srcIds,
       members,
       memberCount: members.length,
       managerLocked: srcIds.includes('manager_locked') || srcIds.includes('manager'),
@@ -263,6 +416,11 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
       updatedAt: a.updated_at,
     };
   });
+
+  const quickPlanSuggestions = getQuickPlanSuggestions(
+    recommendationBroadcasts, Array.isArray(draft?.events) ? draft.events : [], activities, artRes.results || [], today,
+  );
+  if (quickPlanOnly) return { quickPlanSuggestions };
 
   const matchesSearch = (text) => !qRaw || String(text || '').toLowerCase().includes(qRaw);
   const broadcasts = allBroadcasts.filter((b) => {
@@ -293,6 +451,7 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
     activities: activities.filter((a) => matchesSearch([a.title, a.summary, ...(a.aliases || [])].join(' '))),
     youtubeEdits,
     gameArtwork: artRes.results || [],
+    quickPlanSuggestions,
     counts: {
       totalBroadcasts: allBroadcasts.length,
       lockedBroadcasts: allBroadcasts.filter((b) => b.managerLocked).length,
@@ -444,6 +603,148 @@ export async function removeSchedulePlanOp(db, input, opts = {}) {
   return { ...res, removedId: removeId, existed: Boolean(removed) };
 }
 
+export async function batchUpsertSchedulePlansOp(db, input, opts = {}) {
+  const rawItems = Array.isArray(input?.items) ? input.items : [];
+  if (!rawItems.length || rawItems.length > 31) {
+    throw new Error('BATCH_ITEMS_REQUIRED');
+  }
+  const normalizedItems = rawItems.map((item) => {
+    const date = cleanStr(item?.date, 10);
+    const kind = item?.kind === 'off' ? 'off' : 'broadcast';
+    const title = cleanStr(item?.title || (kind === 'off' ? '휴방' : ''), 160);
+    const status = item?.status === 'tentative' ? 'tentative' : 'confirmed';
+    if (!VALID_DATE_RE.test(date)) throw new Error(`INVALID_DATE:${date}`);
+    if (!title) throw new Error('INVALID_TITLE');
+    let startAt = null;
+    if (kind !== 'off' && item?.startAt) {
+      startAt = cleanStr(item.startAt, 35);
+    } else if (kind !== 'off' && item?.time && /^\d{2}:\d{2}$/.test(String(item.time).trim())) {
+      startAt = `${date}T${String(item.time).trim()}:00+09:00`;
+    }
+    const gameName = item?.gameName && kind !== 'off' ? normalizeGameName(String(item.gameName)) : null;
+    return {
+      id: cleanStr(item?.id, 80) && !String(item.id).startsWith('smart-') ? cleanStr(item.id, 80) : `event-${crypto.randomUUID()}`,
+      date,
+      kind,
+      startAt,
+      title,
+      status,
+      details: cleanStr(item?.details ?? '', 1000),
+      condition: status === 'tentative' ? cleanStr(item?.condition ?? '', 180) : '',
+      ...(gameName ? { gameName } : {}),
+    };
+  });
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  const savedEvents = [];
+  const res = await applyScheduleMutation(db, {
+    ...opts,
+    baseVersion: input?.baseVersion ?? null,
+    publish: input?.publish !== false,
+    mutateFn(draft) {
+      let nextEvents = [...draft.events];
+      for (const entry of normalizedItems) {
+        const dupIdx = nextEvents.findIndex((e) => e.id === entry.id || (e.date === entry.date && e.title === entry.title));
+        if (dupIdx >= 0) {
+          const prev = nextEvents[dupIdx];
+          const merged = {
+            ...entry,
+            id: prev.id,
+            ...(prev.links ? { links: prev.links } : {}),
+            ...(prev.visual ? { visual: prev.visual } : {}),
+          };
+          nextEvents[dupIdx] = merged;
+          savedEvents.push(merged);
+          updatedCount += 1;
+        } else {
+          nextEvents.push(entry);
+          savedEvents.push(entry);
+          addedCount += 1;
+        }
+      }
+      return { ...draft, events: nextEvents };
+    },
+  });
+  return { ...res, addedCount, updatedCount, events: savedEvents };
+}
+
+export async function moveOrCloneSchedulePlanOp(db, input, opts = {}) {
+  const id = cleanStr(input?.id, 80);
+  if (!id) throw new Error('EVENT_ID_REQUIRED');
+  const targetDate = input?.targetDate ? cleanStr(input.targetDate, 10) : '';
+  if (targetDate && !VALID_DATE_RE.test(targetDate)) throw new Error('INVALID_DATE');
+  const clone = Boolean(input?.clone);
+  const cycleStatus = Boolean(input?.cycleStatus);
+
+  let updatedEvent = null;
+  let previousEvent = null;
+  const res = await applyScheduleMutation(db, {
+    ...opts,
+    baseVersion: input?.baseVersion ?? null,
+    publish: input?.publish !== false,
+    mutateFn(draft) {
+      const idx = draft.events.findIndex((e) => e.id === id);
+      if (idx < 0) throw new Error('EVENT_NOT_FOUND');
+      const prev = draft.events[idx];
+      previousEvent = prev;
+      const nextDate = targetDate || prev.date;
+      let nextKind = input?.kind === 'off' ? 'off' : (input?.kind === 'broadcast' ? 'broadcast' : prev.kind);
+      let nextStatus = input?.status === 'tentative' ? 'tentative' : (input?.status === 'confirmed' ? 'confirmed' : prev.status);
+      if (cycleStatus) {
+        if (prev.kind !== 'off' && prev.status === 'confirmed') {
+          nextKind = 'broadcast';
+          nextStatus = 'tentative';
+        } else if (prev.kind !== 'off' && prev.status === 'tentative') {
+          nextKind = 'off';
+          nextStatus = 'confirmed';
+        } else {
+          nextKind = 'broadcast';
+          nextStatus = 'confirmed';
+        }
+      }
+
+      const prevTime = prev.startAt && prev.startAt.length >= 16 ? prev.startAt.slice(11, 16) : null;
+      const nextStartAt = nextKind === 'off' ? null : (prevTime ? `${nextDate}T${prevTime}:00+09:00` : null);
+      let nextTitle = prev.title;
+      if (nextKind === 'off' && prev.kind !== 'off' && prev.title !== '휴방') {
+        nextTitle = prev.title.includes('휴방') ? prev.title : `${prev.title} (휴방)`;
+      } else if (nextKind === 'broadcast' && prev.kind === 'off') {
+        nextTitle = prev.title.replace(/\s*\(휴방\)$/, '') || '방송';
+      }
+
+      const candidate = {
+        ...prev,
+        id: clone ? `event-${crypto.randomUUID()}` : prev.id,
+        date: nextDate,
+        kind: nextKind,
+        status: nextStatus,
+        startAt: nextStartAt,
+        title: nextTitle,
+      };
+      if (candidate.links?.length) {
+        candidate.links = candidate.links.filter((l) => l.relation !== 'upload' || !l.publishedOn || l.publishedOn === nextDate);
+      }
+
+      const nextEvents = [...draft.events];
+      if (clone) {
+        if (nextEvents.some((e) => e.date === candidate.date && e.title === candidate.title)) {
+          candidate.title = `${candidate.title} (복제)`.slice(0, 160);
+        }
+        nextEvents.push(candidate);
+      } else {
+        if (nextDate !== prev.date && nextEvents.some((e, i) => i !== idx && e.date === candidate.date && e.title === candidate.title)) {
+          throw new Error(`DUPLICATE_EVENT_ON_DATE:${candidate.date}`);
+        }
+        nextEvents[idx] = candidate;
+      }
+      updatedEvent = candidate;
+      return { ...draft, events: nextEvents };
+    },
+  });
+  return { ...res, event: updatedEvent, previousEvent };
+}
+
 export async function updateScheduleMetaOp(db, input, opts = {}) {
   if (!input || typeof input !== 'object') throw new Error('INVALID_SCHEDULE_META');
   return applyScheduleMutation(db, {
@@ -454,6 +755,11 @@ export async function updateScheduleMetaOp(db, input, opts = {}) {
       const next = { ...draft };
       if (input.streamer !== undefined) next.streamer = cleanStr(input.streamer, 80) || next.streamer;
       if (input.notice !== undefined) next.notice = cleanStr(input.notice, 1000);
+      if (input.inferredRestMode !== undefined) {
+        const mode = cleanStr(input.inferredRestMode, 24);
+        if (!['rest', 'likely_rest'].includes(mode)) throw new Error('INVALID_INFERRED_REST_MODE');
+        next.inferredRestMode = mode;
+      }
       if (input.decoration && typeof input.decoration === 'object') {
         const month = cleanStr(input.decoration.month, 7);
         if (!VALID_MONTH_RE.test(month)) throw new Error('INVALID_DECORATION_MONTH');
@@ -719,8 +1025,18 @@ export async function editBroadcastCurationOp(db, input, { channelId = '', nowMs
     ).bind(broadcastKey.replace(/^chzzk:/, ''), broadcastKey, broadcastKey, broadcastKey).first();
     const localDate = cleanStr(input.date || recRow?.local_date || '', 10);
     if (VALID_DATE_RE.test(localDate)) {
-      statements.push(db.prepare(`DELETE FROM dayline_activity_memberships WHERE broadcast_key = ?`).bind(broadcastKey));
-      for (const rawActId of [...new Set(input.activityIds.map((x) => cleanStr(x, 80)).filter(Boolean))]) {
+      const selected = new Set(input.activityIds.map(x => cleanStr(x, 80)).filter(Boolean));
+      // Re-saving a title must not rewrite a practice or spectator as a player.
+      const { results: prior } = await db.prepare(
+        'SELECT DISTINCT activity_id FROM dayline_activity_memberships WHERE broadcast_key = ?'
+      ).bind(broadcastKey).all();
+      for (const { activity_id } of prior) {
+        if (selected.delete(activity_id)) continue;
+        statements.push(db.prepare(
+          'DELETE FROM dayline_activity_memberships WHERE broadcast_key = ? AND activity_id = ?'
+        ).bind(broadcastKey, activity_id));
+      }
+      for (const rawActId of selected) {
         const actRow = await db.prepare(`SELECT activity_type, source_ids_json FROM dayline_activities WHERE activity_id = ?`).bind(rawActId).first();
         if (!actRow) continue;
         const srcIds = safeJsonParse(actRow.source_ids_json, []);
@@ -755,11 +1071,13 @@ export async function upsertActivityGroupOp(db, input, { channelId = '', nowMs =
   const nowIso = new Date(nowMs).toISOString();
 
   const activityId = cleanStr(input.activityId || input.id, 80)
-    || `${rawType === 'tournament' ? 'trn' : rawType === 'server' ? 'srv' : rawType === 'collab' ? 'col' : 'story'}-${crypto.randomUUID().slice(0, 8)}`;
+    || `${rawType === 'tournament' ? 'trn' : rawType === 'server' ? 'srv' : rawType === 'collab' ? 'col' : rawType}-${crypto.randomUUID().slice(0, 8)}`;
 
   const existing = await db.prepare(`SELECT * FROM dayline_activities WHERE activity_id = ?`).bind(activityId).first();
   const prevSources = safeJsonParse(existing?.source_ids_json || '[]', []);
   const sourceSet = new Set([...(Array.isArray(prevSources) ? prevSources : []), 'manager', 'manager_locked', 'agent_curated']);
+  // A manual decision supersedes both the earlier class and its legacy ID prefix.
+  for (const tag of ['auto_extracted', 'watchparty', 'story']) sourceSet.delete(tag);
   if (rawType === 'watchparty') sourceSet.add('watchparty');
   if (rawType === 'story') sourceSet.add('story');
   const withdrawn = input.withdrawn !== undefined ? (input.withdrawn ? 1 : 0) : (existing?.withdrawn || 0);
@@ -769,6 +1087,7 @@ export async function upsertActivityGroupOp(db, input, { channelId = '', nowMs =
   ])];
 
   const statements = [];
+  const mergeStatements = [];
   if (input.mergeFromActivityId && cleanStr(input.mergeFromActivityId, 80) !== activityId) {
     const mergeFromId = cleanStr(input.mergeFromActivityId, 80);
     const { results: srcMembers } = await db.prepare(
@@ -776,7 +1095,7 @@ export async function upsertActivityGroupOp(db, input, { channelId = '', nowMs =
        FROM dayline_activity_memberships WHERE activity_id = ?`,
     ).bind(mergeFromId).all();
     for (const m of srcMembers || []) {
-      statements.push(db.prepare(`
+      mergeStatements.push(db.prepare(`
         INSERT INTO dayline_activity_memberships
           (activity_id, broadcast_key, local_date, participation_role, is_actual_participation, evidence, source_ids_json, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -789,9 +1108,19 @@ export async function upsertActivityGroupOp(db, input, { channelId = '', nowMs =
 
   let effectiveMembers = [];
   if (Array.isArray(input.members) || Array.isArray(input.broadcastKeys)) {
-    const rawMembers = Array.isArray(input.members)
-      ? input.members
-      : input.broadcastKeys.map((bk) => ({ broadcastKey: bk, role: rawType === 'watchparty' ? 'spectating' : 'actual_participation' }));
+    const rawMembers = Array.isArray(input.members) ? input.members : [];
+    if (!Array.isArray(input.members)) {
+      // A checkbox edit changes membership, not the role of a retained broadcast.
+      const { results } = await db.prepare(`SELECT broadcast_key AS broadcastKey, participation_role AS role
+        FROM dayline_activity_memberships WHERE activity_id = ?`).bind(activityId).all();
+      const remaining = new Set(input.broadcastKeys);
+      if (rawType !== 'watchparty' && !(Array.isArray(prevSources) && prevSources.includes('watchparty'))) {
+        const prior = results.filter(m => remaining.has(m.broadcastKey));
+        rawMembers.push(...prior);
+        for (const m of prior) remaining.delete(m.broadcastKey);
+      }
+      for (const broadcastKey of remaining) rawMembers.push({ broadcastKey });
+    }
     const { results: recRows } = await db.prepare(`SELECT source, record_id, local_date, details_json FROM broadcast_records`).all();
     const dateByKey = new Map();
     for (const r of recRows || []) {
@@ -801,9 +1130,10 @@ export async function upsertActivityGroupOp(db, input, { channelId = '', nowMs =
     for (const m of rawMembers) {
       const bk = cleanStr(typeof m === 'string' ? m : m?.broadcastKey, 160);
       if (!bk) continue;
-      const dt = cleanStr(m?.date || dateByKey.get(bk) || '', 10);
-      if (!VALID_DATE_RE.test(dt)) continue;
-      const role = VALID_PARTICIPATION_ROLES.has(m?.role) ? m.role : (rawType === 'watchparty' ? 'spectating' : 'actual_participation');
+      const dt = dateByKey.get(bk);
+      if (!dt || (m?.date && dt !== m.date)) throw new Error('INVALID_ACTIVITY_MEMBER_DATE');
+      if (m?.role && !VALID_PARTICIPATION_ROLES.has(m.role)) throw new Error('INVALID_ACTIVITY_MEMBER_ROLE');
+      const role = rawType === 'watchparty' ? 'spectating' : m?.role || 'actual_participation';
       const isActual = role === 'actual_participation' ? 1 : 0;
       effectiveMembers.push({ broadcastKey: bk, localDate: dt, role });
       statements.push(db.prepare(`
@@ -825,9 +1155,10 @@ export async function upsertActivityGroupOp(db, input, { channelId = '', nowMs =
   }
 
   const dates = [...new Set(effectiveMembers.map((m) => m.localDate))].filter(Boolean).sort();
-  const officialRanges = Array.isArray(input.officialRanges) && input.officialRanges.length
+  statements.push(...mergeStatements);
+  const officialRanges = Array.isArray(input.officialRanges)
     ? input.officialRanges
-    : (dates.length ? dates.map((d) => ({ startDate: d, endDate: d })) : safeJsonParse(existing?.official_ranges_json || '[]', []));
+    : safeJsonParse(existing?.official_ranges_json || '[]', []);
   const summary = input.summary !== undefined
     ? cleanStr(input.summary, 500)
     : (existing?.summary || (dates.length ? `${dates[0]} ~ ${dates.at(-1)} (${dates.length}회)` : ''));

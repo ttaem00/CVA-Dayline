@@ -76,10 +76,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ---
 
-## 2. 선택적 런타임 도구 — `yt-dlp` 부트스트랩 고지
+## 2. 내려받는 실행 도구
+
+- Windows에서 필요한 경우 [Node.js](https://nodejs.org/en/download) 공식 휴대용 배포본을 확인하고 별도 폴더에서 실행합니다. 배포본의 라이선스와 고지를 유지합니다.
+- CSV 수집에는 [Playwright](https://github.com/microsoft/playwright/blob/main/LICENSE) (Apache-2.0) 및 필요시 Chromium을 사용합니다. 도구 파일은 ZIP에 포함되지 않습니다.
 
 - `CVA-Dayline` 배포 아카이브 자체에는 `yt-dlp` 실행 파일이 **포함되어 있지 않습니다**.
-- 사용자가 `keyless` 모드 백필 또는 5단계 0MB VTT 자막 추출(`vodmatch-vtt`, `vodmatch-export --fetch-subtitles`)을 실행할 때만 공식 [yt-dlp/yt-dlp-nightly-builds](https://github.com/yt-dlp/yt-dlp-nightly-builds) 릴리즈의 `SHA2-256SUMS` 해시를 검증한 뒤 워크스페이스 외부 격리 경로(`.tools/`)에 내려받아 실행합니다.
+- 공개 유튜브 채널 결산, 백필 및 공개 자막 추출 시 기존 도구가 없으면 [yt-dlp 공식 배포](https://github.com/yt-dlp/yt-dlp-nightly-builds)의 SHA-256을 검증한 뒤 작업공간 `.tools` 안에 준비합니다.
 - `yt-dlp` 본체는 원본 저장소의 Unlicense(The Unlicense) 및 동봉된 제3자 고지 조건을 따릅니다.
 
 ---
@@ -97,6 +100,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ---
 
-## 5. 방송 원자료 및 크리에이터 콘텐츠
+## 5. 게임 및 대회 이미지
+
+달력의 게임과 대회를 식별하는 그림은 [Steam 게임 소개](https://store.steampowered.com/), [Riot Games](https://www.leagueoflegends.com/), [LoL Esports](https://lolesports.com/ko-KR), [메이플스토리](https://maplestory.nexon.com/), [Blizzard](https://overwatch.blizzard.com/), [LCK 로고](https://commons.wikimedia.org/wiki/File:League_of_Legends_Champions_Korea_logo.svg) 등에서 가져왔습니다. 이미지와 상표는 각 권리자에게 귀속됩니다. 이 도구의 라이선스는 그 이미지의 재사용 권한을 부여하지 않습니다. 달력을 다른 곳에 공개할 때는 해당 자료의 사용 조건을 확인하세요.
+
+## 6. 방송 원자료 및 크리에이터 콘텐츠
 
 방송 영상, 자막, 채팅, 썸네일 및 크리에이터 아카이브 데이터에 대한 권리는 각 권리자에게 있으며 본 코드 라이선스가 별도 이용 권리를 부여하지 않습니다.

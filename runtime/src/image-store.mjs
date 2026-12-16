@@ -32,7 +32,7 @@ export function detectImageFormat(rawBytes, hintMime = '') {
   throw new Error(`INVALID_IMAGE_FORMAT:${String(hintMime || 'unknown')}`);
 }
 
-export async function importWorkspaceImage(workspaceDir, db, bytesOrPath, { contentType = '' } = {}) {
+export async function importWorkspaceImage(workspaceDir, db, bytesOrPath, { contentType = '', preserveUnpublished = false } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
   let buf;
   let mimeHint = contentType;
@@ -54,11 +54,13 @@ export async function importWorkspaceImage(workspaceDir, db, bytesOrPath, { cont
     await writeFile(dstPath, buf);
   }
   const nowIso = new Date().toISOString();
-  await db.prepare(
+  const saved = await db.prepare(
     `INSERT INTO schedule_images (id, mime, size, published, created_at)
      VALUES (?, ?, ?, 1, ?)
-     ON CONFLICT(id) DO UPDATE SET published = 1`,
-  ).bind(imageId, mime, buf.byteLength, nowIso).run();
+     ON CONFLICT(id) DO UPDATE SET published = 1
+     WHERE ? = 0 OR schedule_images.published = 1`,
+  ).bind(imageId, mime, buf.byteLength, nowIso, preserveUnpublished ? 1 : 0).run();
+  if (preserveUnpublished && !saved.meta.changes) return {ok: false};
 
   return {
     ok: true,

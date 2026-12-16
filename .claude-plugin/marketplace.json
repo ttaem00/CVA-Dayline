@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "CVA-Dayline Source-Available plugin marketplace for Claude Code.",
-    "version": "1.2.1"
+    "version": "1.0.0"
   },
   "plugins": [
     {
       "name": "cva-dayline",
-      "version": "1.2.1",
+      "version": "1.0.0",
       "source": "./",
-      "description": "One-touch streamer Dayline local server, daemon, VODMatch-lite, CVA-Loki bridge & static export.",
+      "description": "스트리머의 최근 1년 방송을 DAYLINE 달력으로 엽니다. 기록 찾기에서 방송을 검색하고 기간 탐색과 타임라인에서 흐름을 살펴보세요. 바탕화면 달력 설치와 자동 갱신은 각각 선택할 수 있습니다.",
       "license": "LicenseRef-TTaem-CVA-Source-Available-1.1"
     }
   ]

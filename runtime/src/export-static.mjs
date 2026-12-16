@@ -1,15 +1,18 @@
+import { recordGameLabel, withReviewedGames } from './game-evidence.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { officialReplayHints } from './vodmatch-lite.mjs';
+import { toKstDate } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
-import { setOrInsertMetaTag } from './init.mjs';
+import { setOrInsertMetaTag, syncWorkspaceViewerAssets, writeChannelPackFiles } from './init.mjs';
 import { hashWithdrawnKey, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
-const HEAD_BOOT_CSP_HASH = "'sha256-r6BzimCOyixOkQ4lp6f+ypyBu8aPtr40K4S5074b08A='";
-const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://nng-phinf.pstatic.net https://video-phinf.pstatic.net data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none';`;
+const HEAD_BOOT_CSP_HASH = "'sha256-kP4RJJJmja6MiJ2Tz3EWfkp16Swh4uvx4KWzJrJ7/Dw='";
+const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none';`;
 
 function normalizeBasePath(value = '') {
   const cleaned = String(value || '').trim().replace(/^\/+|\/+$/g, '');
@@ -20,9 +23,90 @@ function sha256Hex(content) {
   return createHash('sha256').update(content).digest('hex');
 }
 
+function sanitizePublicArchiveItem(item, engine) {
+  if (!item || typeof item !== 'object') return item;
+  const sanitizeVideo = engine.archiveApi.sanitizePublicVideoMetadata;
+  if (item.kind === 'video') {
+    return item.video ? { ...item, video: sanitizeVideo(item.video) } : item;
+  }
+  if (item.kind === 'record') {
+    return {
+      ...item,
+      ...(Array.isArray(item.videos) ? { videos: item.videos.map((v) => sanitizeVideo(v)) } : {}),
+      ...(Array.isArray(item.broadcastReplays) ? { broadcastReplays: item.broadcastReplays.map((v) => sanitizeVideo(v)) } : {}),
+      ...(Array.isArray(item.broadcastEdits) ? { broadcastEdits: item.broadcastEdits.map((v) => sanitizeVideo(v)) } : {}),
+    };
+  }
+  return item;
+}
+
+function sanitizeSeedVideoRow(row, engine) {
+  const meta = JSON.parse(row.metadata_json || '{}');
+  return { ...row, metadata_json: JSON.stringify(engine.archiveApi.sanitizePublicVideoMetadata(meta)) };
+}
+
+export function hasArtworkFileOnDisk(imageId, ...imageDirs) {
+  const clean = String(imageId || '').trim();
+  if (!/^[\w.-]+\.(?:avif|gif|jpg|jpeg|png|webp|svg)$/i.test(clean)) return false;
+  return imageDirs.some((dir) => Boolean(dir && existsSync(join(dir, clean))));
+}
+
+export function sanitizeScheduleLinks(schedObj, withdrawnKeys) {
+  if (!schedObj || typeof schedObj !== 'object') return schedObj;
+  const out = { ...schedObj };
+  if (Array.isArray(out.events)) {
+    out.events = out.events.map((ev) => (
+      ev && Array.isArray(ev.links)
+        ? { ...ev, links: stripWithdrawnFromRecordLinks(ev.links, withdrawnKeys) }
+        : ev
+    ));
+  }
+  if (out.linksByDate && typeof out.linksByDate === 'object') {
+    const cleanedByDate = {};
+    for (const [dt, links] of Object.entries(out.linksByDate)) {
+      const kept = stripWithdrawnFromRecordLinks(links, withdrawnKeys);
+      if (kept.length) cleanedByDate[dt] = kept;
+    }
+    out.linksByDate = Object.keys(cleanedByDate).length ? cleanedByDate : undefined;
+  }
+  return out;
+}
+
+function sanitizePublicSeedCurations(rows, withdrawnKeys, engine) {
+  return (rows || []).map((row) => {
+    let scenes = [];
+    try { scenes = JSON.parse(row?.scenes_json || '[]'); } catch { scenes = []; }
+    const filteredScenes = (Array.isArray(scenes) ? scenes : []).filter((sc) => {
+      if (!engine.archiveApi.isPublicScene(sc, { withdrawnKeys })) return false;
+      return ![sc.url, sc.editUrl].some((url) => extractVideoKeysFromUrl(url).some((key) => withdrawnKeys.has(key)));
+    });
+    return {
+      ...row,
+      scenes_json: JSON.stringify(filteredScenes),
+    };
+  });
+}
+
+function publicSeedRecords(rows, withdrawnKeys, engine) {
+  const records = [];
+  for (const row of rows || []) {
+    const details = JSON.parse(row.details_json || '{}');
+    if (details.withdrawn === true || withdrawnKeys.has(row.record_id)
+        || withdrawnKeys.has(row.source + ':' + row.record_id)
+        || (details.broadcastId && withdrawnKeys.has(details.broadcastId))) continue;
+    const visible = engine.archiveApi.sanitizePublicRecordDetails(details);
+    if (Array.isArray(visible.links)) {
+      visible.links = stripWithdrawnFromRecordLinks(visible.links, withdrawnKeys);
+    }
+    records.push({ ...row, details_json: JSON.stringify(visible) });
+  }
+  return records;
+}
+
 function injectStaticMetaAndCsp(html, basePath) {
   let out = setOrInsertMetaTag(String(html || ''), 'dayline-data-mode', 'static-json');
   out = setOrInsertMetaTag(out, 'dayline-base-path', basePath);
+  out = setOrInsertMetaTag(out, 'dayline-viewer-only', 'true');
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${STATIC_CSP}">`;
   const cspRe = /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i;
   if (cspRe.test(out)) {
@@ -120,7 +204,7 @@ function extractVideoKeysFromUrl(rawUrl) {
   return keys;
 }
 
-function stripWithdrawnFromRecordLinks(links = [], withdrawnKeys) {
+export function stripWithdrawnFromRecordLinks(links = [], withdrawnKeys) {
   if (!Array.isArray(links)) return [];
   return links.filter((link) => {
     const key = link?.platform && link?.videoId ? `${link.platform}:${link.videoId}` : '';
@@ -220,7 +304,9 @@ async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
         await walk(fullSrc);
         continue;
       }
-      if (['studio.css', 'studio-curation-ui.js'].includes(entry.name)) continue;
+      // Rebuild runtime configuration from the canonical public fields below.
+      if (/^channel-pack\/(?:streamer\.config\.json|taxonomy\.json|curation-overrides\.json|scoring-profile\.json|browser-pack\.js|pack-data\.js)$/.test(rel)) continue;
+      if (['studio.css', 'studio-curation-ui.js', 'studio-client.js', 'quick-plan.js'].includes(entry.name)) continue;
       const target = join(stagingDir, rel);
       await mkdir(dirname(target), { recursive: true });
       if (entry.name.endsWith('.html')) {
@@ -260,6 +346,229 @@ async function resolveBaselineCounts(baselineManifest, targetOutDir) {
   return manifestObj?.counts && typeof manifestObj.counts === 'object' ? manifestObj.counts : null;
 }
 
+// Match the public calendar's two-minute maximum gap, including the edges of the KST day.
+function coveredOffline(ev, start, end, nowMs) {
+  const { firstCheckedAtMs: first, lastCheckedAtMs: last, successfulChecks, closeChecks,
+    unknownChecks, maxGapMs, openChecks } = ev;
+  const gap = 120_000;
+  if (end > nowMs || ![first, last, successfulChecks, closeChecks, unknownChecks, maxGapMs].every(Number.isSafeInteger)
+    || first < start || last >= end || first >= last || openChecks !== 0 || successfulChecks !== closeChecks
+    || unknownChecks < 0 || maxGapMs <= 0 || maxGapMs * (unknownChecks + 1) > gap) return false;
+  const allowance = gap - unknownChecks * maxGapMs;
+  return first - start <= allowance && end - last <= allowance &&
+    successfulChecks >= Math.ceil((last - first) / gap) + 1 &&
+    successfulChecks + unknownChecks >= Math.ceil((last - first) / maxGapMs) + 1;
+}
+
+// A playlist can be uploaded out of order. Reorder only the slots of one
+// numbered series, leaving other days, speakers and undated videos alone.
+export function orderCalendarReplays(items) {
+  const series = new Map();
+  for (const [index, item] of items.entries()) {
+    const video = item.video;
+    if (video?.platform !== 'youtube' || !video.channelId || video.videoKind !== 'youtube_full_replay') continue;
+    const [link, other] = (video.relations || []).filter(r => r.relation === 'broadcast_replay');
+    if (!link?.date || other) continue;
+    const heading = /^\s*[\[【(]\s*(20\d\d)[./-]\s*(\d\d?)[./-]\s*(\d\d?)\s+([1-9]\d?)\s*(편|부)\s*[\]】)]/u.exec(video.title);
+    if (!heading) continue;
+    const [,year,month,day,number,unit] = heading;
+    if ([year,month.padStart(2,'0'),day.padStart(2,'0')].join('-') !== link.date) continue;
+    const key = video.channelId + '/' + link.date + '/' + unit;
+    if (!series.has(key)) series.set(key, []);
+    series.get(key).push({index, part:Number(number), item});
+  }
+  for (const group of series.values()) {
+    if (group.length < 2 || new Set(group.map(row=>row.part)).size < group.length) continue;
+    const ordered = [...group].sort((a,b)=>a.part-b.part);
+    group.forEach(({index},i)=>{items[index]=ordered[i].item;});
+  }
+}
+
+// Only a bounded, completed broadcast is projected. This is never a VOD.
+export function includeEndedBroadcast(days, month, span, nowMs) {
+  const start = Date.parse(span.startAt), end = Date.parse(span.endAt);
+  if (!(start > 0 && end > start && end <= nowMs)) return;
+  const origin = toKstDate(start);
+  const first = Math.max(Date.parse(origin+'T00:00:00+09:00'), Date.parse(month+'-01T00:00:00+09:00'));
+  for (let t = first; t < end; t += 86_400_000) {
+    const date = toKstDate(t);
+    if (!date.startsWith(month+'-')) break;
+    let day = days.find(d => d.date === date);
+    if (!day) {
+      day = {date};
+      days.push(day);
+    }
+    day.status = 'broadcast';
+    delete day.reason;
+    if (date === origin) {
+      day.started = true;
+      day.ended = span;
+    } else {
+      day.overnight = true;
+      day.carryovers ??= [];
+      if (!day.carryovers.some(row => Date.parse(row.startAt) === start)) {
+        day.carryovers.push({ date:origin, ...span });
+      }
+    }
+  }
+}
+
+// Monthly observation polls should not rescan every upload when the only
+// source is SQLite. A separate replay listing can change independently.
+const replayDescriptions = new WeakMap();
+async function calendarReplayHints(store, channelId) {
+  if (!channelId) return new Map();
+  const { sqlite, paths } = store;
+  const load = () => officialReplayHints(store, channelId, { includeDetails:true });
+  if (!sqlite || sqlite.isTransaction || existsSync(join(paths.stateDir, 'replay-titles.json'))) return load();
+  // data_version detects other connections, total_changes includes our writes.
+  const { version, changes } = sqlite.prepare(
+    'SELECT data_version AS version, total_changes() AS changes FROM pragma_data_version'
+  ).get();
+  const prev = replayDescriptions.get(sqlite);
+  if (prev?.channelId === channelId && prev.version === version && prev.changes === changes) return prev.hints;
+  const hints = await load();
+  replayDescriptions.set(sqlite, { channelId, version, changes, hints });
+  return hints;
+}
+
+export async function calendarDays(store, month, nowMs, withdrawnKeys, replayHints) {
+  const monthStart = Date.parse(`${month}-01T00:00:00+09:00`);
+  const monthEnd = Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 1) - 9 * 3_600_000;
+  const dayMs = 86_400_000;
+  const weekMs = 7 * dayMs;
+  // Use the same visibility rules for history coverage and day classification.
+  const visible = `
+    COALESCE(json_extract(br.details_json,'$.withdrawn'), 0) <> 1
+    AND NOT EXISTS (
+      SELECT 1 FROM dayline_curations dc WHERE dc.withdrawn = 1 AND dc.broadcast_key IN (
+        'chzzk:' || br.record_id, 'record:' || br.source || ':' || br.record_id,
+        json_extract(br.details_json,'$.broadcastId')))
+    AND NOT EXISTS (
+      SELECT 1 FROM cva_dayline_availability_state av
+      WHERE av.video_key='chzzk:' || br.record_id AND av.availability_status='withdrawn')
+    AND NOT EXISTS (
+      SELECT 1 FROM dayline_archive_videos v WHERE v.platform='chzzk' AND v.video_id=br.record_id
+        AND (v.playback_status='withdrawn' OR json_extract(v.metadata_json,'$.withdrawn')=1))`;
+  const [polls, records] = await Promise.all([
+    store.DB.prepare('SELECT * FROM live_observation_days WHERE date BETWEEN ? AND ? ORDER BY date')
+      .bind(toKstDate(monthStart - weekMs), toKstDate(monthEnd - 1)).all(),
+    store.DB.prepare(`
+      SELECT br.source, br.record_id, json_extract(br.details_json,'$.broadcastId') AS broadcast_id,
+             json_extract(br.details_json,'$.historySource') AS history_source,
+             COALESCE(json_extract(details_json,'$.broadcastStartAt'), start_at) AS start_at, end_at, updated_at
+      FROM broadcast_records br
+      WHERE ended_ms > ? AND ended_ms <= ? AND local_date < ?
+        AND ${visible}`).bind(monthStart - weekMs, nowMs, toKstDate(monthEnd + weekMs)).all(),
+  ]);
+  const byDate = new Map();
+  const completed = [];
+  for (const row of polls.results) {
+    const start = Date.parse(`${row.date}T00:00:00+09:00`);
+    if (toKstDate(start) !== row.date) continue;
+    let ev;
+    try { ev = JSON.parse(row.evidence_json) || {}; } catch { ev = {}; }
+    if (ev.broadcast?.endAt && toKstDate(ev.broadcast.startAt) === row.date) completed.push(ev.broadcast);
+    if (start < monthStart || start >= monthEnd) continue;
+    const end = start + 86_400_000;
+    const overnight = Boolean(row.overnight);
+    const ids = new Set(Array.isArray(ev.liveIds) ? ev.liveIds.filter(Boolean) : []);
+    const status = row.had_open ? 'broadcast' :
+      !overnight && ids.size === 0 && coveredOffline(ev, start, end, nowMs) ? 'observed_off' : 'unverified';
+    const started = !row.had_open ? false : ev.broadcast || ev.startedHere ? true : overnight ? false : null;
+    byDate.set(row.date, {
+      date: row.date, status, overnight, started, checkedAtMs: row.checked_at_ms,
+      ...(status === 'unverified' ? { reason: end > nowMs ? 'day_not_finished' : 'incomplete_observation' } : {}),
+    });
+  }
+  const carryovers = new Map();
+  const origins = new Set();
+  const anchors = new Set();
+  for (const rec of records.results) {
+    if (withdrawnKeys && [rec.record_id, rec.broadcast_id, `${rec.source}:${rec.record_id}`,
+      `record:${rec.source}:${rec.record_id}`, `chzzk:${rec.record_id}`].some(key => withdrawnKeys.has(key))) continue;
+    const start = Date.parse(rec.start_at), end = Date.parse(rec.end_at);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end > nowMs) continue;
+    const origin = toKstDate(start);
+    origins.add(origin);
+    if (rec.source === 'chzzk_vod' || rec.history_source === 'chhez') {
+      anchors.add(Date.parse(origin + 'T00:00:00+09:00'));
+    }
+    const first = Math.max(Date.parse(`${origin}T00:00:00+09:00`), monthStart);
+    for (let midnight = first; midnight < Math.min(end, monthEnd); midnight += 86_400_000) {
+      const date = toKstDate(midnight);
+      const previous = byDate.get(date);
+      const overnight = start < midnight;
+      if (!overnight && rec.source !== 'collector' && rec.source !== 'youtube_replay' && !previous) continue;
+      byDate.set(date, {
+        date, status: 'broadcast', started: overnight ? (previous?.started ?? false) : true,
+        overnight: Boolean(previous?.overnight || overnight),
+        ...(rec.source === 'youtube_replay' && !previous ? { reconstructed: true } : previous?.reconstructed ? { reconstructed: true } : {}),
+        checkedAtMs: Math.max(previous?.checkedAtMs || 0, Date.parse(rec.updated_at) || 0),
+      });
+      if (!overnight) continue;
+      if (!carryovers.has(date)) carryovers.set(date, new Map());
+      const streams = carryovers.get(date);
+      const existing = streams.get(start);
+      if (!existing || end > Date.parse(existing.endAt)) {
+        streams.set(start, { date: origin, startAt: rec.start_at, endAt: rec.end_at });
+      }
+    }
+  }
+  // Only check a partial opening month. The normal window includes a week
+  // on either side, so most months can rule this out without another query.
+  const first = [...origins].sort()[0];
+  if (first?.startsWith(month+'-') && first > month+'-01') {
+    const earlier = await store.DB.prepare(`
+      SELECT 1 FROM live_observation_days WHERE date < ? AND had_open = 1
+      UNION ALL
+      SELECT 1 FROM broadcast_records br WHERE br.ended_ms <= ? AND ${visible}
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(?) WHERE value IN (br.record_id, json_extract(br.details_json,'$.broadcastId'),
+            br.source || ':' || br.record_id, 'record:' || br.source || ':' || br.record_id, 'chzzk:' || br.record_id))
+      LIMIT 1
+    `).bind(first, monthStart - weekMs, JSON.stringify([...(withdrawnKeys || [])])).first();
+    if (!earlier) {
+      const day = byDate.get(first) || {date:first, status:'broadcast', started:true, overnight:false};
+      day.firstRecordedDate = first;
+      byDate.set(first, day);
+    }
+  }
+  // Apply a single decision to a whole interval, including month boundaries.
+  // A replay title, upload or incomplete poll cannot anchor an inferred day off.
+  const days = [...anchors].sort((a,b) => a-b);
+  for (let i = 1; i < days.length; ++i) {
+    if (days[i] - days[i-1] > weekMs) continue;
+    const end = Math.min(days[i], monthEnd);
+    for (let offset = Math.max(days[i-1] + dayMs, monthStart); offset < end; offset += dayMs) {
+      const date = toKstDate(offset);
+      if (offset + dayMs > nowMs || byDate.has(date) || origins.has(date)) continue;
+      byDate.set(date, { date, status: 'unverified', reason: 'between_broadcasts', started: false, overnight: false });
+    }
+  }
+  // Public replay listings can disprove a gap assumption. Do not invent a
+  // start time or expose a playback link that has never been checked.
+  if (!replayHints && store.paths?.configPath && existsSync(store.paths.configPath)) {
+    const { streamer } = JSON.parse(await readFile(store.paths.configPath, 'utf8'));
+    replayHints = await calendarReplayHints(store, streamer?.youtubeVodChannelId);
+  }
+  if (replayHints) {
+    for (const { date } of replayHints.values()) {
+      if (!date.startsWith(month + '-') || date >= toKstDate(nowMs) || origins.has(date)) continue;
+      const existing = byDate.get(date);
+      if (!existing || existing.reason === 'between_broadcasts') {
+        byDate.set(date, { date, status:'unverified', reason:'dated_replay', started:false, overnight:false });
+      }
+    }
+  }
+  for (const [date, streams] of carryovers) {
+    byDate.get(date).carryovers = [...streams.values()].sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
+  }
+  const outcomes = [...byDate.values()];
+  for (const span of completed) includeEndedBroadcast(outcomes, month, span, nowMs);
+  return outcomes.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export async function exportStaticSite({
   workspace,
   outDir,
@@ -280,6 +589,7 @@ export async function exportStaticSite({
     const withdrawnKeys = await collectWithdrawnKeys(store);
 
     let channelPack = null;
+    let meetServiceUrl;
     const cfgPath = join(paths.channelPackDir, 'streamer.config.json');
     if (existsSync(cfgPath)) {
       const [streamer, taxonomy, curation] = await Promise.all([
@@ -291,6 +601,8 @@ export async function exportStaticSite({
       const scoringProfile = existsSync(scoringPath)
         ? await readFile(scoringPath, 'utf8').then(JSON.parse)
         : null;
+      const { meetServiceRoot } = await import(pathToFileURL(join(engine.layout.viewerTemplateDir, 'meet/service-address.js')).href);
+      meetServiceUrl = meetServiceRoot(streamer.meetServiceUrl)?.href;
       channelPack = engine.channelPackLib.normalizeChannelPack({
         schemaVersion: 1,
         streamer,
@@ -300,10 +612,16 @@ export async function exportStaticSite({
       });
     }
 
+    await syncWorkspaceViewerAssets(paths.root, { rootDir }).catch(() => {});
     await mkdir(stagingDir, { recursive: true });
     if (existsSync(paths.webDir)) {
       await copyStaticViewerTree(paths.webDir, stagingDir, normalizedBase);
     }
+
+    channelPack = await withReviewedGames(store, channelPack);
+    const publicPack = engine.channelPackLib.publicChannelPack(channelPack);
+    if (meetServiceUrl) publicPack.streamer.meetServiceUrl = meetServiceUrl;
+    await writeChannelPackFiles([join(stagingDir, 'channel-pack')], publicPack);
 
     const dataDir = join(stagingDir, 'data');
     const recordsDir = join(dataDir, 'records');
@@ -334,13 +652,17 @@ export async function exportStaticSite({
       const yr = String(r.yr || '');
       if (/^20\d{2}$/.test(yr)) yearsSet.add(yr);
     }
+    const stagingImagesDir = join(stagingDir, 'images');
+    const webImagesDir = join(paths.webDir, 'images');
+    const templateImagesDir = join(engine.layout.viewerTemplateDir, 'images');
+    const hasExportImageFile = (imgId) => hasArtworkFileOnDisk(imgId, stagingImagesDir, webImagesDir, templateImagesDir);
     const fullPeriod = filterPayloadTombstones(
       await engine.periodApi.publicPeriod(
         store.DB,
         new URLSearchParams({ from: '2018-01-01', end: '2035-12-31' }),
         nowMs,
         null,
-        channelPack ? { channelPack } : {},
+        { ...(channelPack ? { channelPack } : {}), hasImageFile: hasExportImageFile },
       ),
       withdrawnKeys,
     );
@@ -358,7 +680,7 @@ export async function exportStaticSite({
         new URLSearchParams({ months: '12' }),
         nowMs,
         null,
-        channelPack ? { channelPack } : {},
+        { ...(channelPack ? { channelPack } : {}), hasImageFile: hasExportImageFile },
       ),
       withdrawnKeys,
     );
@@ -383,7 +705,7 @@ export async function exportStaticSite({
           new URLSearchParams({ from: `${yr}-01-01`, end: `${yr}-12-31` }),
           nowMs,
           null,
-          channelPack ? { channelPack } : {},
+          { ...(channelPack ? { channelPack } : {}), hasImageFile: hasExportImageFile },
         ),
         withdrawnKeys,
       ));
@@ -429,7 +751,7 @@ export async function exportStaticSite({
             continue;
           }
           if (Array.isArray(item.summary?.scenes)) {
-            item.summary.scenes = item.summary.scenes.filter((s) => s?.approvalStatus === 'approved' && !s?.localReadback);
+            item.summary.scenes = item.summary.scenes.filter((s) => engine.archiveApi.isPublicScene(s, { withdrawnKeys }));
           }
         } else if (item.kind === 'record') {
           if (item.withdrawn === true || withdrawnKeys.has(item.key) || withdrawnKeys.has(`${item.record?.source}:${item.record?.id}`) || (item.record?.id && withdrawnKeys.has(item.record.id))) {
@@ -437,10 +759,11 @@ export async function exportStaticSite({
           }
           item.links = stripWithdrawnFromRecordLinks(item.links, withdrawnKeys);
         }
-        archiveItems.push(item);
+        archiveItems.push(sanitizePublicArchiveItem(item, engine));
       }
       cursor = page.nextCursor;
     } while (cursor);
+    orderCalendarReplays(archiveItems);
     await writeJsonArtifact('data/archive-index.json', {
       items: archiveItems,
       total: archiveItems.length,
@@ -450,8 +773,11 @@ export async function exportStaticSite({
 
     // 4. Sharded monthly records.
     const { results: monthRows } = await store.DB.prepare(
-      `SELECT DISTINCT substr(local_date, 1, 7) AS month FROM broadcast_records WHERE ended_ms <= ? ORDER BY month ASC`
-    ).bind(nowMs).all();
+      `SELECT substr(local_date, 1, 7) AS month FROM broadcast_records WHERE ended_ms <= ?
+       UNION SELECT strftime('%Y-%m', (ended_ms-1)/1000, 'unixepoch', '+9 hours') FROM broadcast_records WHERE ended_ms <= ?
+       UNION SELECT substr(date, 1, 7) FROM live_observation_days WHERE checked_at_ms <= ?
+       ORDER BY month ASC`
+    ).bind(nowMs, nowMs, nowMs).all();
     const isGreetingOrEmpty = (t) => {
       const s = String(t || '').trim();
       return !s || /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|ㅎㅇ|하이|안녕(?:하세요|하세기|하세욤)?|안뇽|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(s);
@@ -461,6 +787,7 @@ export async function exportStaticSite({
       return Boolean(s && !/^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보)$/.test(s));
     };
     const exportedMonths = [];
+    const replayHints = await calendarReplayHints(store, channelPack?.streamer?.youtubeVodChannelId);
     for (const mr of monthRows || []) {
       const month = String(mr.month || '');
       if (!/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) continue;
@@ -493,6 +820,7 @@ export async function exportStaticSite({
         const vTitle = isRealTitle(vodTitle) ? String(vodTitle).trim() : '';
         const aTitle = typeof activityTitle === 'string' && activityTitle.trim() ? activityTitle.trim() : '';
         const aType = typeof activityType === 'string' && activityType.trim() ? activityType.trim() : '';
+        const visual = JSON.parse(visualJson || '{}');
         const rawTitle = r.title;
         let resolvedTitle = rawTitle;
         if (cTitle && (cTitle !== rawTitle || isGreetingOrEmpty(rawTitle))) resolvedTitle = cTitle;
@@ -500,9 +828,12 @@ export async function exportStaticSite({
         else if (!isRealTitle(rawTitle) && (cTitle || vTitle)) resolvedTitle = cTitle || vTitle;
         return {
           ...r,
-          ...details,
+          ...engine.archiveApi.sanitizePublicRecordDetails(details),
+          clockKnown: details.clockKnown !== false,
+          ...(details.recoveredFromDeletedChzzk || r.source === 'youtube_replay' ? { reconstructed: true } : {}),
+          visual,
           links: stripWithdrawnFromRecordLinks(details.links || [], withdrawnKeys),
-          visual: JSON.parse(visualJson || '{}'),
+          ...recordGameLabel(r, details, channelPack, visual),
           title: resolvedTitle,
           ...(resolvedTitle !== rawTitle ? { rawTitle } : {}),
           ...(cTitle ? { displayTitle: cTitle } : {}),
@@ -510,35 +841,26 @@ export async function exportStaticSite({
           ...(aType ? { activityType: aType } : {}),
         };
       }).filter(Boolean);
-      await writeJsonArtifact(`data/records/${month}.json`, { month, records });
+      const days = (await calendarDays(store, month, nowMs, withdrawnKeys, replayHints)).map(day => ({
+        date: day.date, status: day.status, overnight: day.overnight, started: day.started,
+        ...(day.firstRecordedDate ? { firstRecordedDate: day.firstRecordedDate } : {}),
+        ...(day.reconstructed ? { reconstructed: true } : {}),
+        ...(['between_broadcasts','dated_replay'].includes(day.reason) ? { reason: day.reason } : {}),
+        ...(day.carryovers ? { carryovers: day.carryovers.map(({ date, endAt }) => ({ date, endAt })) } : {}),
+      }));
+      await writeJsonArtifact(`data/records/${month}.json`, {
+        month,
+        records,
+        days,
+      });
       exportedMonths.push(month);
     }
 
     // 5. Schedule, public-schedule.json, schedule.ics & Game artwork.
-    const sanitizeScheduleLinks = (schedObj) => {
-      if (!schedObj || typeof schedObj !== 'object') return schedObj;
-      const out = { ...schedObj };
-      if (Array.isArray(out.events)) {
-        out.events = out.events.map((ev) => (
-          ev && Array.isArray(ev.links)
-            ? { ...ev, links: stripWithdrawnFromRecordLinks(ev.links, withdrawnKeys) }
-            : ev
-        ));
-      }
-      if (out.linksByDate && typeof out.linksByDate === 'object') {
-        const cleanedByDate = {};
-        for (const [dt, links] of Object.entries(out.linksByDate)) {
-          const kept = stripWithdrawnFromRecordLinks(links, withdrawnKeys);
-          if (kept.length) cleanedByDate[dt] = kept;
-        }
-        out.linksByDate = Object.keys(cleanedByDate).length ? cleanedByDate : undefined;
-      }
-      return out;
-    };
     const schedRow = await store.DB.prepare(
       'SELECT draft_version, draft_json, published_version, published_json, published_at FROM schedule_state WHERE id = 1'
     ).first();
-    const publishedSchedule = schedRow?.published_json ? sanitizeScheduleLinks(JSON.parse(schedRow.published_json)) : null;
+    const publishedSchedule = schedRow?.published_json ? sanitizeScheduleLinks(JSON.parse(schedRow.published_json), withdrawnKeys) : null;
     await writeJsonArtifact('data/schedule.json', {
       schedule: publishedSchedule,
       version: schedRow?.published_version || 0,
@@ -562,16 +884,20 @@ export async function exportStaticSite({
     const { results: artworkRows } = await store.DB.prepare(
       'SELECT game_name AS name, image_id AS imageId FROM schedule_game_artwork ORDER BY game_key'
     ).all();
-    let exportedArtwork = artworkRows || [];
+    const presentArtwork = (artworkRows || []).filter((row) => hasExportImageFile(row?.imageId));
+    let exportedArtwork = presentArtwork;
     try {
       const contentHelpers = await import(pathToFileURL(join(engine.layout.viewerTemplateDir, 'content.js')).href);
       const mergedMap = new Map();
       for (const row of exportedArtwork) {
         const key = contentHelpers.gameArtworkKey(row?.name || '');
-        if (key && row?.imageId && !mergedMap.has(key)) mergedMap.set(key, { name: row.name, imageId: row.imageId });
+        if (key && row?.imageId && hasExportImageFile(row.imageId) && !mergedMap.has(key)) {
+          mergedMap.set(key, { name: row.name, imageId: row.imageId });
+        }
       }
       for (const ev of publishedSchedule?.events || []) {
         if (!ev || ev.kind === 'off' || !ev.visual?.imageId || contentHelpers.isSharedArtwork(ev.visual.imageId)) continue;
+        if (!hasExportImageFile(ev.visual.imageId)) continue;
         const name = contentHelpers.normalizeGameName(ev.gameName || ev.visual?.displayName || contentHelpers.extractNamedActivityPrefix(ev.title || ''));
         const key = name ? contentHelpers.gameArtworkKey(name) : '';
         if (key && !contentHelpers.sharedGameArtwork(name) && !mergedMap.has(key)) {
@@ -579,7 +905,7 @@ export async function exportStaticSite({
         }
       }
       exportedArtwork = [...mergedMap.values()];
-    } catch { /* fallback to explicit artworkRows */ }
+    } catch { /* fallback to explicit disk-verified artworkRows */ }
     await writeJsonArtifact('data/game-artwork.json', { games: exportedArtwork });
 
     // 6. Cloudflare Pages _headers.
@@ -697,13 +1023,10 @@ export async function exportStaticSite({
       generatedAt: new Date(nowMs).toISOString(),
       counts,
       tables: {
-        broadcastRecords: (seedRecords || []).filter((r) => {
-          let details = {};
-          try { details = JSON.parse(r.details_json || '{}'); } catch {}
-          if (details.withdrawn === true) return false;
-          return !withdrawnKeys.has(r.record_id) && !withdrawnKeys.has(`${r.source}:${r.record_id}`) && !(details.broadcastId && withdrawnKeys.has(details.broadcastId));
-        }),
-        archiveVideos: (seedVideos || []).filter((v) => !withdrawnKeys.has(v.video_id) && !withdrawnKeys.has(`${v.platform}:${v.video_id}`)),
+        broadcastRecords: publicSeedRecords(seedRecords, withdrawnKeys, engine),
+        archiveVideos: (seedVideos || [])
+          .filter((v) => !withdrawnKeys.has(v.video_id) && !withdrawnKeys.has(`${v.platform}:${v.video_id}`))
+          .map((v) => sanitizeSeedVideoRow(v, engine)),
         archiveRelations: (seedRelations || []).filter((r) => !withdrawnKeys.has(r.video_id) && !withdrawnKeys.has(`${r.platform}:${r.video_id}`)),
         videoObservations: (seedObservations || []).filter((o) => !withdrawnKeys.has(o.video_id) && !withdrawnKeys.has(`${o.platform}:${o.video_id}`)),
         vodmatchIntervals: (seedIntervals || []).filter((iv) => (
@@ -714,7 +1037,7 @@ export async function exportStaticSite({
         )),
         activities: seedActivities || [],
         activityMemberships: seedMemberships || [],
-        curations: seedCurations || [],
+        curations: sanitizePublicSeedCurations(seedCurations, withdrawnKeys, engine),
         scheduleState: publishedSchedule ? {
           draft_version: schedRow?.published_version || 0,
           draft_json: cleanPublishedJson,
@@ -722,8 +1045,8 @@ export async function exportStaticSite({
           published_json: cleanPublishedJson,
           published_at: schedRow?.published_at || null,
         } : null,
-        gameArtwork: artworkRows || [],
-        scheduleImages: seedImages || [],
+        gameArtwork: presentArtwork,
+        scheduleImages: (seedImages || []).filter((row) => hasExportImageFile(row.id)),
         withdrawnKeyHashes: [...withdrawnHashSet].sort(),
       },
     };
@@ -798,6 +1121,7 @@ export async function exportStaticSite({
 
 export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.now(), rootDir = undefined } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
+  const engine = await loadSharedEngine(rootDir);
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
     const withdrawnKeys = await collectWithdrawnKeys(store);
@@ -872,7 +1196,7 @@ export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.
       ).all(),
       store.DB.prepare(
         `SELECT broadcast_key, channel_id, is_key, curation_source, role_label, display_title, what_happened, why_watch,
-                scenes_json, game_chapters_json, score_snapshot_json, llm_proposal_json, manager_locked, withdrawn, updated_at
+                scenes_json, game_chapters_json, score_snapshot_json, NULL AS llm_proposal_json, manager_locked, withdrawn, updated_at
          FROM dayline_curations WHERE withdrawn = 0`,
       ).all(),
       store.DB.prepare(`SELECT game_key, game_name, image_id FROM schedule_game_artwork ORDER BY game_key`).all().catch(() => ({ results: [] })),
@@ -880,33 +1204,15 @@ export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.
       store.DB.prepare(`SELECT key_hash FROM cva_dayline_withdrawn_hashes`).all().catch(() => ({ results: [] })),
     ]);
 
-    const sanitizeSched = (rawJson) => {
-      if (!rawJson) return null;
-      const obj = JSON.parse(rawJson);
-      if (Array.isArray(obj.events)) {
-        obj.events = obj.events.map((ev) => (ev && Array.isArray(ev.links) ? { ...ev, links: stripWithdrawnFromRecordLinks(ev.links, withdrawnKeys) } : ev));
-      }
-      if (obj.linksByDate && typeof obj.linksByDate === 'object') {
-        const cleaned = {};
-        for (const [dt, links] of Object.entries(obj.linksByDate)) {
-          const kept = stripWithdrawnFromRecordLinks(links, withdrawnKeys);
-          if (kept.length) cleaned[dt] = kept;
-        }
-        obj.linksByDate = Object.keys(cleaned).length ? cleaned : undefined;
-      }
-      return obj;
-    };
-    const cleanPublished = schedRow?.published_json ? sanitizeSched(schedRow.published_json) : null;
-    const cleanDraft = schedRow?.draft_json ? sanitizeSched(schedRow.draft_json) : cleanPublished;
+    const imageDirs = [join(paths.webDir, 'images'), join(engine.layout.viewerTemplateDir, 'images')];
+    const cleanPublished = schedRow?.published_json
+      ? sanitizeScheduleLinks(JSON.parse(schedRow.published_json), withdrawnKeys)
+      : null;
+    const cleanPublishedJson = cleanPublished ? JSON.stringify(cleanPublished) : null;
     const hashSet = new Set((seedWithdrawnHashes || []).map((r) => String(r.key_hash || '').trim()).filter(Boolean));
     for (const wk of withdrawnKeys) hashSet.add(hashWithdrawnKey(wk));
 
-    const filteredRecords = (seedRecords || []).filter((r) => {
-      let details = {};
-      try { details = JSON.parse(r.details_json || '{}'); } catch {}
-      if (details.withdrawn === true) return false;
-      return !withdrawnKeys.has(r.record_id) && !withdrawnKeys.has(`${r.source}:${r.record_id}`) && !(details.broadcastId && withdrawnKeys.has(details.broadcastId));
-    });
+    const filteredRecords = publicSeedRecords(seedRecords, withdrawnKeys, engine);
     const publicSeed = {
       schema: 'cva-dayline.public-seed.v1',
       generatedAt: new Date(nowMs).toISOString(),
@@ -917,7 +1223,9 @@ export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.
       },
       tables: {
         broadcastRecords: filteredRecords,
-        archiveVideos: (seedVideos || []).filter((v) => !withdrawnKeys.has(v.video_id) && !withdrawnKeys.has(`${v.platform}:${v.video_id}`)),
+        archiveVideos: (seedVideos || [])
+          .filter((v) => !withdrawnKeys.has(v.video_id) && !withdrawnKeys.has(`${v.platform}:${v.video_id}`))
+          .map((v) => sanitizeSeedVideoRow(v, engine)),
         archiveRelations: (seedRelations || []).filter((r) => !withdrawnKeys.has(r.video_id) && !withdrawnKeys.has(`${r.platform}:${r.video_id}`)),
         videoObservations: (seedObservations || []).filter((o) => !withdrawnKeys.has(o.video_id) && !withdrawnKeys.has(`${o.platform}:${o.video_id}`)),
         vodmatchIntervals: (seedIntervals || []).filter((iv) => (
@@ -928,16 +1236,16 @@ export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.
         )),
         activities: seedActivities || [],
         activityMemberships: seedMemberships || [],
-        curations: seedCurations || [],
-        scheduleState: cleanPublished || cleanDraft ? {
-          draft_version: schedRow?.draft_version || 0,
-          draft_json: JSON.stringify(cleanDraft || { streamer: 'Creator', timezone: 'Asia/Seoul', notice: '', events: [] }),
+        curations: sanitizePublicSeedCurations(seedCurations, withdrawnKeys, engine),
+        scheduleState: cleanPublished ? {
+          draft_version: schedRow?.published_version || 0,
+          draft_json: cleanPublishedJson,
           published_version: schedRow?.published_version || 0,
-          published_json: cleanPublished ? JSON.stringify(cleanPublished) : null,
+          published_json: cleanPublishedJson,
           published_at: schedRow?.published_at || null,
         } : null,
-        gameArtwork: seedArtwork || [],
-        scheduleImages: seedImages || [],
+        gameArtwork: (seedArtwork || []).filter((row) => hasArtworkFileOnDisk(row.image_id, ...imageDirs)),
+        scheduleImages: (seedImages || []).filter((row) => hasArtworkFileOnDisk(row.id, ...imageDirs)),
         withdrawnKeyHashes: [...hashSet].sort(),
       },
     };
