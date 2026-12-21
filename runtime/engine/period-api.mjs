@@ -826,7 +826,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         OR video_kind NOT IN ('youtube_full_replay', 'unknown')
         OR playback_status = 'withdrawn'
         OR EXISTS (SELECT 1 FROM dayline_archive_relations r WHERE r.platform=dayline_archive_videos.platform AND r.video_id=dayline_archive_videos.video_id AND r.local_date >= ?)
-        OR EXISTS (SELECT 1 FROM dayline_vodmatch_intervals v WHERE ((v.edit_platform=dayline_archive_videos.platform AND v.edit_video_id=dayline_archive_videos.video_id) OR (v.source_platform=dayline_archive_videos.platform AND v.source_video_id=dayline_archive_videos.video_id)) AND v.status='verified')
+        OR EXISTS (SELECT 1 FROM dayline_vodmatch_intervals v WHERE v.edit_platform=dayline_archive_videos.platform AND v.edit_video_id=dayline_archive_videos.video_id AND v.status='verified')
+        OR EXISTS (SELECT 1 FROM dayline_vodmatch_intervals v WHERE v.source_platform=dayline_archive_videos.platform AND v.source_video_id=dayline_archive_videos.video_id AND v.status='verified')
       )`).bind(minVideoDate, minVideoDate),
     db.prepare(`SELECT platform,video_id,local_date,relation,source_url,evidence FROM dayline_archive_relations
       WHERE local_date >= ? OR relation <> 'broadcast_replay'

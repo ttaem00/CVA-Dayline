@@ -2282,10 +2282,14 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
       UNION
       SELECT l.recordKey,v.platform,v.video_id,v.title,v.search_text,v.search_fields_json FROM record_links l JOIN video_identity v ON v.url=l.url
     ), summary_links AS (
-      SELECT DISTINCT r.recordKey,s.video_no FROM eligible_records r JOIN eligible_summaries s ON
-        EXISTS(SELECT 1 FROM json_each(COALESCE(json_extract(r.details_json,'$.links'),'[]')) l
-          WHERE json_extract(l.value,'$.url')='https://chzzk.naver.com/video/'||s.video_no)
-        OR EXISTS(SELECT 1 FROM video_links v WHERE v.recordKey=r.recordKey AND v.platform='chzzk' AND v.video_id=s.video_no)
+      SELECT r.recordKey,s.video_no FROM eligible_records r
+      JOIN json_each(COALESCE(json_extract(r.details_json,'$.links'),'[]')) l
+      JOIN eligible_summaries s
+        ON s.video_no=substr(json_extract(l.value,'$.url'),length('https://chzzk.naver.com/video/')+1)
+        AND json_extract(l.value,'$.url')='https://chzzk.naver.com/video/'||s.video_no
+      UNION
+      SELECT v.recordKey,s.video_no FROM video_links v JOIN eligible_summaries s ON s.video_no=v.video_id
+      WHERE v.platform='chzzk'
     ), archive AS (
       SELECT 'record' AS kind,r.recordKey AS key,r.local_date AS date,r.title,r.category,r.source,NULL AS platform,NULL AS videoId,NULL AS metadataJson,
         r.start_at AS startAt,r.end_at AS endAt,r.visual_json AS visualJson,r.details_json AS detailsJson,r.searchText,NULL AS rawSearchText,NULL AS searchFieldsJson,
