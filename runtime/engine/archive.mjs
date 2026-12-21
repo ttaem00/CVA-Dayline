@@ -1058,7 +1058,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
         (SELECT COUNT(*) FROM dayline_archive_relations) AS rel_n,
         (SELECT COUNT(*) FROM dayline_activities WHERE withdrawn=0) AS act_n,
         (SELECT COUNT(*) FROM dayline_activity_memberships m JOIN dayline_activities a ON a.activity_id=m.activity_id WHERE a.withdrawn=0) AS mem_n,
-        (SELECT COUNT(DISTINCT platform || ':' || video_id) FROM dayline_video_observations WHERE view_count IS NOT NULL) AS obs_n`)
+        (SELECT COUNT(DISTINCT video_id) FROM dayline_video_observations WHERE platform='youtube' AND view_count IS NOT NULL) AS obs_n`)
         .bind(...(includeRecords ? [now] : [])).first();
       if (fpRow) {
         cacheFingerprint = formatCtxFingerprint({ ...fpRow, dbId, packSig: packCtx.packSig, includeRecords });
@@ -1080,7 +1080,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
   let membershipsRows = [];
   let intervals = [];
   let videosRows = [];
-  let observedVideoKeys = new Set();
+  let observedYoutubeIds = new Set();
   let relationsRows = [];
   let recordRows = [];
   let metaRow = null;
@@ -1117,7 +1117,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
         video_kind, playback_status, match_status FROM dayline_archive_videos ORDER BY rowid ASC LIMIT 1000`),
       db.prepare(`SELECT rowid AS _rowid, platform, video_id, local_date, relation, source_url, evidence
         FROM dayline_archive_relations ORDER BY rowid ASC LIMIT 2000`),
-      db.prepare(`SELECT DISTINCT platform || ':' || video_id AS k FROM dayline_video_observations WHERE view_count IS NOT NULL`),
+      db.prepare(`SELECT DISTINCT video_id FROM dayline_video_observations WHERE platform='youtube' AND view_count IS NOT NULL`),
       ...(includeRecords
         ? [db.prepare(`SELECT rowid AS _rowid, source, record_id AS id, local_date AS date, start_at AS startAt, end_at AS endAt,
             title, category, visual_json AS visualJson, details_json AS detailsJson
@@ -1130,7 +1130,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
     membershipsRows = memRes.results || [];
     intervals = ivRes.results || [];
     metaRow = metaRes.results?.[0] || {};
-    observedVideoKeys = new Set((obsRes.results || []).map(r => r.k));
+    observedYoutubeIds = new Set((obsRes.results || []).map(r => r.video_id));
 
     videosRows = vidFirstRes.results || [];
     if (videosRows.length === 1000) {
@@ -1304,7 +1304,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
       rawPlayback === 'unverified' &&
       v.platform === 'youtube' &&
       Boolean(base.thumbnailUrl) &&
-      observedVideoKeys.has(key)
+      observedYoutubeIds.has(v.video_id)
     ) ? 'playable' : rawPlayback;
     const pub = publicVideo(base);
     if (base.searchFields !== undefined || v.search_fields_json !== '["videoId","title"]') pub.searchFields = searchFields;
@@ -1438,7 +1438,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
       rel_n: relationsRows.length,
       act_n: activitiesRows.length,
       mem_n: membershipsRows.length,
-      obs_n: observedVideoKeys.size,
+      obs_n: observedYoutubeIds.size,
       packSig: packCtx.packSig,
       includeRecords,
     });
@@ -2215,6 +2215,20 @@ function collectRecordFilterState(ctx, options, from, to) {
   return { enrichmentByKey, categoryCounts, recordLinkedVideoKeys, allowedRecordVideoKeys, recordCategoriesByVideoKey: normalizedRecCats, dateSampleFallback, allowedRecordKeys, projected };
 }
 
+async function findCategorySummaryIds(db, { category, from, to }, packCtx) {
+  const { results } = await db.prepare(`SELECT video_no,title,COALESCE(json_extract(metadata_json,'$.searchText'),'') AS body
+    FROM dayline_archive_summaries
+    WHERE (broadcast_date >= ? AND broadcast_date <= ? ${from ? '' : 'OR broadcast_date IS NULL'})
+      AND json_type(metadata_json,'$.lokiVersionCode')='integer'
+      AND json_extract(metadata_json,'$.lokiVersionCode')>=${MIN_LOKI_VERSION_CODE}
+      AND COALESCE(json_extract(metadata_json,'$.withdrawn'),0)<>1`).bind(from, to).all();
+  const ids = [];
+  for (const row of results) {
+    if (textMatchesAliases(row.title + ' ' + row.body, category, packCtx)) ids.push(row.video_no);
+  }
+  return ids;
+}
+
 async function broadcastArchive(db, options, queryHash, now, packCtx = resolveArchivePackContext()) {
   const { q, kind, sort, from, to, limit, cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly, includeShorts = true } = options;
   const qTerms = buildSearchTerms(q, packCtx);
@@ -2231,16 +2245,8 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
   const { matchingVideoKeys: matchingCategoryVideos, hasScopedVideoFilter } =
     resolveScopedVideoFilter(ctx, allowedRecordVideoKeys, recordLinkedVideoKeys, { category, activity }, recordCategoriesByVideoKey);
   const blockStandaloneForRecordRestriction = Boolean(keyOnly || hasScenes || (activity && kind === 'record'));
-  const matchingCategorySummaries = [];
-  if (category) {
-    const sums = await db.prepare(`SELECT video_no,title,COALESCE(json_extract(metadata_json,'$.searchText'),'') AS body FROM dayline_archive_summaries
-      WHERE json_type(metadata_json,'$.lokiVersionCode')='integer'
-        AND json_extract(metadata_json,'$.lokiVersionCode')>=${MIN_LOKI_VERSION_CODE}
-        AND COALESCE(json_extract(metadata_json,'$.withdrawn'),0)<>1`).all();
-    for (const sumRow of sums.results) {
-      if (textMatchesAliases(sumRow.title + ' ' + sumRow.body, category, packCtx)) matchingCategorySummaries.push(sumRow.video_no);
-    }
-  }
+  const includeStandaloneSummaries = kind === 'all' && !nonRecordRestricted && !videoKind && !playableOnly;
+  const matchingCategorySummaries = category && includeStandaloneSummaries ? await findCategorySummaryIds(db, options, packCtx) : [];
   const vSearchCol = ctx.hasDiscovery0017 ? 'v.search_text' : "json_extract(v.metadata_json,'$.searchText')";
   const vFieldsCol = ctx.hasDiscovery0017 ? 'v.search_fields_json' : '\'["videoId","title"]\'';
   const vKindCol = ctx.hasDiscovery0017 ? 'v.video_kind' : "COALESCE(json_extract(v.metadata_json,'$.videoKind'),'unknown')";
@@ -2290,7 +2296,7 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
       UNION
       SELECT v.recordKey,s.video_no FROM video_links v JOIN eligible_summaries s ON s.video_no=v.video_id
       WHERE v.platform='chzzk'
-    ), archive AS (
+    ), archive AS ${cursor ? '' : 'NOT MATERIALIZED '}(
       SELECT 'record' AS kind,r.recordKey AS key,r.local_date AS date,r.title,r.category,r.source,NULL AS platform,NULL AS videoId,NULL AS metadataJson,
         r.start_at AS startAt,r.end_at AS endAt,r.visual_json AS visualJson,r.details_json AS detailsJson,r.searchText,NULL AS rawSearchText,NULL AS searchFieldsJson,
         (SELECT json_group_array(videoKey) FROM (SELECT platform||':'||video_id AS videoKey FROM video_links WHERE recordKey=r.recordKey ORDER BY platform,video_id)) AS videoRefs,
@@ -2324,11 +2330,11 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
         s.video_no||' '||s.title||' '||COALESCE(json_extract(s.metadata_json,'$.searchText'),''),NULL,NULL,'[]','[]',NULL,NULL,NULL,
         -1 AS viewCount FROM eligible_summaries s
         WHERE NOT EXISTS(SELECT 1 FROM summary_links l WHERE l.video_no=s.video_no)
-          AND ?=0 AND ?='' AND ?=0 AND (?='' OR s.video_no IN (SELECT value FROM json_each(?)))
+          AND ?=1 AND (?='' OR s.video_no IN (SELECT value FROM json_each(?)))
     )`;
   const archiveWhereSql = `WHERE (?='all' OR kind=?) AND date>=? AND date<=?
       AND (?='' OR EXISTS(SELECT 1 FROM json_each(?) qt WHERE instr(lower(searchText),lower(qt.value))>0) OR matchedVideo IS NOT NULL OR matchedSummary IS NOT NULL)`;
-  const baseBinds = [
+  const archiveBinds = [
     JSON.stringify(projected),
     q, qTermsJson, q, qTermsJson,
     from, to, from, to,
@@ -2336,37 +2342,50 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
     videoKind, videoKind, includeShorts ? 1 : 0,
     playableOnly ? 1 : 0,
     hasScopedVideoFilter ? '1' : '', JSON.stringify(matchingCategoryVideos),
-    nonRecordRestricted ? 1 : 0, videoKind, playableOnly ? 1 : 0, category, JSON.stringify(matchingCategorySummaries),
-    kind, kind, from, to, q, qTermsJson
+    includeStandaloneSummaries ? 1 : 0, category, JSON.stringify(matchingCategorySummaries),
   ];
-
-  const rows = sort === 'views'
-    ? await db.prepare(`${archiveCte} SELECT * FROM archive ${archiveWhereSql}
-        AND (?='' OR viewCount < ? OR (viewCount = ? AND ((date='')>(?='') OR ((date='')=(?='') AND (date < ? OR (date = ? AND key > ?))))))
-        ORDER BY viewCount DESC, (date='') ASC, date DESC, key ASC LIMIT ?`)
-        .bind(...baseBinds, cursor?.key || '', cursor?.views ?? -1, cursor?.views ?? -1, cursorDate, cursorDate, cursorDate, cursorDate, cursor?.key || '', limit + 1)
-        .all()
-    : await db.prepare(`${archiveCte} SELECT * FROM archive ${archiveWhereSql}
-        AND (?='' OR (date='')>(?='') OR ((date='')=(?='') AND (date${comparison}? OR (date=? AND key>?))))
-        ORDER BY (date='') ASC,date ${direction},key ASC LIMIT ?`)
-        .bind(...baseBinds, cursor?.key || '', cursorDate, cursorDate, cursorDate, cursorDate, cursor?.key || '', limit + 1)
-        .all();
-
+  const filterBinds = [kind, kind, from, to, q, qTermsJson];
+  const pageOrder = sort === 'views' ? "viewCount DESC, (date='') ASC, date DESC, key ASC" : `(date='') ASC, date ${direction}, key ASC`;
+  let pageRows;
   let matchedDates = null;
   if (!cursor) {
-    const dateRows = await db.prepare(`${archiveCte}
+    // Share the video and summary links while leaving each consumer free to read only its needed columns.
+    const result = await db.prepare(`${archiveCte}, page AS (
+      SELECT * FROM archive ${archiveWhereSql} ORDER BY ${pageOrder} LIMIT ?
+    ), dates AS (
       SELECT date,
         COUNT(*) AS count,
         SUM(CASE WHEN kind='record' THEN 1 ELSE 0 END) AS recordCount,
         MIN(CASE WHEN kind='record' THEN '0:'||title ELSE '1:'||title END) AS sampleTagged
-      FROM archive ${archiveWhereSql} AND date<>''
-      GROUP BY date ORDER BY date ASC`)
-      .bind(...baseBinds)
+      FROM archive ${archiveWhereSql} AND date<>'' GROUP BY date
+    )
+    SELECT * FROM (
+      SELECT page.*, NULL AS count, NULL AS recordCount, NULL AS sampleTagged FROM page
+      UNION ALL
+      SELECT NULL, NULL, date, NULL, NULL, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+        count, recordCount, sampleTagged FROM dates
+    ) ORDER BY count IS NOT NULL, CASE WHEN count IS NOT NULL THEN date END, ${pageOrder}`)
+      .bind(...archiveBinds, ...filterBinds, limit + 1, ...filterBinds)
       .all();
-    matchedDates = mapMatchedDates(dateRows.results, dateSampleFallback, options);
+    pageRows = result.results.filter(row => row.count === null);
+    matchedDates = mapMatchedDates(result.results.filter(row => row.count !== null), dateSampleFallback, options);
+  } else {
+    const rows = sort === 'views'
+      ? await db.prepare(`${archiveCte} SELECT * FROM archive ${archiveWhereSql}
+          AND (viewCount < ? OR (viewCount = ? AND ((date='')>(?='') OR ((date='')=(?='') AND (date < ? OR (date = ? AND key > ?))))))
+          ORDER BY ${pageOrder} LIMIT ?`)
+          .bind(...archiveBinds, ...filterBinds, cursor.views ?? -1, cursor.views ?? -1, cursorDate, cursorDate, cursorDate, cursorDate, cursor.key, limit + 1)
+          .all()
+      : await db.prepare(`${archiveCte} SELECT * FROM archive ${archiveWhereSql}
+          AND ((date='')>(?='') OR ((date='')=(?='') AND (date${comparison}? OR (date=? AND key>?))))
+          ORDER BY ${pageOrder} LIMIT ?`)
+          .bind(...archiveBinds, ...filterBinds, cursorDate, cursorDate, cursorDate, cursorDate, cursor.key, limit + 1)
+          .all();
+    pageRows = rows.results;
   }
 
-  const selected = rows.results.slice(0, limit);
+  const selected = pageRows.slice(0, limit);
   for (const row of selected) { row.videoRefs = JSON.parse(row.videoRefs); row.summaryRefs = JSON.parse(row.summaryRefs); }
   const videos = ctx.publicVideosByKey;
   const summaries = await bundleSummaries(db, selected.flatMap(row => row.summaryRefs), q, ctx);
@@ -2418,7 +2437,7 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
     };
     return attachEnrichment(item, enrichmentByKey.get(row.key), packCtx);
   });
-  const last = selected.at(-1), nextCursor = rows.results.length > limit
+  const last = selected.at(-1), nextCursor = pageRows.length > limit
     ? btoa(JSON.stringify({ date: last.date, key: last.key, query: queryHash })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : null;
   return { items, nextCursor, limit, corpusRevision: ctx.corpusRevision, facets: { activities: ctx.activities, categories: buildCategoryFacets(categoryCounts, packCtx), matchedDates } };
 }
@@ -2744,16 +2763,8 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
 
   const { matchingVideoKeys: matchingCategoryVideos, hasScopedVideoFilter } =
     resolveScopedVideoFilter(ctx, allowedRecordVideoKeys, recordLinkedVideoKeys, { category, activity }, recordCategoriesByVideoKey);
-  const matchingCategorySummaries = [];
-  if (category) {
-    const sums = await db.prepare(`SELECT video_no,title,COALESCE(json_extract(metadata_json,'$.searchText'),'') AS body FROM dayline_archive_summaries
-      WHERE json_type(metadata_json,'$.lokiVersionCode')='integer'
-        AND json_extract(metadata_json,'$.lokiVersionCode')>=${MIN_LOKI_VERSION_CODE}
-        AND COALESCE(json_extract(metadata_json,'$.withdrawn'),0)<>1`).all();
-    for (const row of sums.results) {
-      if (textMatchesAliases(row.title + ' ' + row.body, category, packCtx)) matchingCategorySummaries.push(row.video_no);
-    }
-  }
+  const includeStandaloneSummaries = ['all', 'summary'].includes(kind) && !nonRecordRestricted && !videoKind && !playableOnly;
+  const matchingCategorySummaries = category && includeStandaloneSummaries ? await findCategorySummaryIds(db, options, packCtx) : [];
 
   const qTerms = buildSearchTerms(q, packCtx);
   const qTermsJson = JSON.stringify(qTerms);
@@ -2803,8 +2814,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
         AND json_extract(metadata_json,'$.lokiVersionCode')>=${MIN_LOKI_VERSION_CODE}
         AND COALESCE(json_extract(metadata_json,'$.withdrawn'),0)<>1
         AND NOT EXISTS (SELECT 1 FROM dayline_archive_videos wv WHERE wv.platform='chzzk' AND wv.video_id=dayline_archive_summaries.video_no AND (COALESCE(${ctx.hasDiscovery0017 ? 'wv.playback_status' : "json_extract(wv.metadata_json,'$.playbackStatus')"},'')='withdrawn' OR COALESCE(json_extract(wv.metadata_json,'$.withdrawn'),0)=1))
-        AND ?=0 AND ?='' AND ?=0
-        AND (?='' OR video_no IN (SELECT value FROM json_each(?)))
+        AND ?=1 AND (?='' OR video_no IN (SELECT value FROM json_each(?)))
     )`;
   const flatWhereSql = `WHERE (?='all' OR kind=?) AND date>=? AND date<=?
       AND (?='' OR EXISTS(SELECT 1 FROM json_each(?) qt WHERE instr(lower(searchText),lower(qt.value))>0))`;
@@ -2813,7 +2823,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
     from, to, from, to,
     nonRecordRestricted && activity && kind === 'record' ? 1 : 0, JSON.stringify([...allowedRecordVideoKeys]),
     videoKind, videoKind, includeShorts ? 1 : 0, playableOnly ? 1 : 0, hasScopedVideoFilter ? '1' : '', JSON.stringify(matchingCategoryVideos),
-    nonRecordRestricted ? 1 : 0, videoKind, playableOnly ? 1 : 0, category, JSON.stringify(matchingCategorySummaries),
+    includeStandaloneSummaries ? 1 : 0, category, JSON.stringify(matchingCategorySummaries),
     kind, kind, from, to, q, qTermsJson
   ];
   const rows = sort === 'views'
@@ -2906,43 +2916,38 @@ export async function publicArchiveMonth(db, params, opts = {}) {
   const from = `${month}-01`;
   const to = `${month}-${lastDay}`;
 
+  const monthVideoKeys = `WITH month_video_keys AS (
+    SELECT v.platform, v.video_id FROM dayline_archive_videos v
+    WHERE v.published_on >= ? AND v.published_on <= ?
+      AND NOT (
+        v.platform = 'chzzk' AND v.match_status = 'verified_broadcast'
+        AND EXISTS (SELECT 1 FROM dayline_archive_relations r
+          WHERE r.platform=v.platform AND r.video_id=v.video_id AND r.relation='broadcast_replay')
+      )
+    UNION
+    SELECT r.platform, r.video_id FROM dayline_archive_relations r
+    WHERE r.local_date >= ? AND r.local_date <= ? AND r.relation <> 'upload'
+  )`;
+  const monthBinds = [from, to, from, to];
   let vidRows = [];
   let relRows = [];
   let sumRows = [];
   try {
     const [vidRes, relRes, sumRes] = await runBatchStatements(db, [
-      db.prepare(`SELECT v.platform, v.video_id, v.title, v.published_on, v.metadata_json,
+      db.prepare(`${monthVideoKeys}
+        SELECT v.platform, v.video_id, v.title, v.published_on, v.metadata_json,
           v.search_fields_json, v.video_kind, v.playback_status, v.match_status,
           EXISTS(SELECT 1 FROM dayline_video_observations o WHERE o.platform=v.platform AND o.video_id=v.video_id AND o.view_count IS NOT NULL) AS has_obs
-        FROM dayline_archive_videos v
+        FROM month_video_keys k JOIN dayline_archive_videos v ON v.platform=k.platform AND v.video_id=k.video_id
         WHERE COALESCE(v.playback_status, '') <> 'withdrawn'
           AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1
-          AND (
-            EXISTS (SELECT 1 FROM dayline_archive_relations r
-              WHERE r.platform=v.platform AND r.video_id=v.video_id AND r.relation<>'upload' AND r.local_date >= ? AND r.local_date <= ?)
-            OR (
-              NOT (
-                v.platform = 'chzzk' AND v.match_status = 'verified_broadcast'
-                AND EXISTS (SELECT 1 FROM dayline_archive_relations r2
-                  WHERE r2.platform=v.platform AND r2.video_id=v.video_id AND r2.relation='broadcast_replay')
-              )
-              AND v.published_on >= ? AND v.published_on <= ?
-            )
-          )
         ORDER BY v.published_on DESC, v.platform ASC, v.video_id ASC`)
-        .bind(from, to, from, to),
-      db.prepare(`SELECT r.platform, r.video_id, r.local_date, r.relation, r.source_url, r.evidence
-        FROM dayline_archive_relations r
-        WHERE (r.local_date >= ? AND r.local_date <= ?)
-          OR EXISTS (SELECT 1 FROM dayline_archive_videos v
-            WHERE v.platform=r.platform AND v.video_id=r.video_id
-              AND (
-                (v.published_on >= ? AND v.published_on <= ?)
-                OR EXISTS (SELECT 1 FROM dayline_archive_relations rx
-                  WHERE rx.platform=v.platform AND rx.video_id=v.video_id AND rx.relation<>'upload' AND rx.local_date >= ? AND rx.local_date <= ?)
-              ))
+        .bind(...monthBinds),
+      db.prepare(`${monthVideoKeys}
+        SELECT r.platform, r.video_id, r.local_date, r.relation, r.source_url, r.evidence
+        FROM month_video_keys k JOIN dayline_archive_relations r ON r.platform=k.platform AND r.video_id=k.video_id
         ORDER BY r.local_date, r.relation`)
-        .bind(from, to, from, to, from, to),
+        .bind(...monthBinds),
       db.prepare(`SELECT s.video_no, s.metadata_json FROM dayline_archive_summaries s
         WHERE s.broadcast_date >= ? AND s.broadcast_date <= ?
           AND json_type(s.metadata_json, '$.lokiVersionCode') = 'integer'

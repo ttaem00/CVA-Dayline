@@ -471,9 +471,25 @@ export async function startDaylineServer({
     rootDir,
     onMutated: () => invalidateAfterStudioWrite(true),
   });
+  // data_version detects commits from other handles. total_changes detects
+  // writes on this handle, but also counts writes that are later rolled back.
+  const revisionStamp = typeof store.sqlite.isTransaction === 'boolean'
+    ? store.sqlite.prepare('SELECT data_version, total_changes() AS total_changes FROM pragma_data_version')
+    : null;
+  let corpusRevisionCache;
   const readRevision = async () => {
     try {
-      return await engine.discoveryStore.computeCorpusRevision(store.DB);
+      const before = revisionStamp && !store.sqlite.isTransaction ? revisionStamp.get() : null;
+      if (before && corpusRevisionCache?.data_version === before.data_version
+        && corpusRevisionCache.total_changes === before.total_changes) {
+        return corpusRevisionCache.revision;
+      }
+      const revision = await engine.discoveryStore.computeCorpusRevision(store.DB);
+      const after = before && !store.sqlite.isTransaction ? revisionStamp.get() : null;
+      if (after && after.data_version === before.data_version && after.total_changes === before.total_changes) {
+        corpusRevisionCache = { ...after, revision };
+      }
+      return revision;
     } catch {
       return String(Date.now());
     }

@@ -446,18 +446,15 @@ export async function computeCorpusRevision(db) {
     const row = await db.prepare(`SELECT
       COALESCE((SELECT COALESCE(published_version, 0) FROM schedule_state WHERE id=1), 0) AS s_v,
       COALESCE((SELECT COALESCE(version, 0) FROM dayline_archive_state WHERE id=1), 0) AS a_v,
-      (SELECT COUNT(*) FROM broadcast_records) AS r_n,
-      (SELECT COALESCE(MAX(updated_at), '') FROM broadcast_records) AS r_u,
-      (SELECT COUNT(*) FROM dayline_curations) AS c_n,
-      (SELECT COALESCE(MAX(updated_at), '') FROM dayline_curations) AS c_u`).first();
-    return `s${row?.s_v ?? 0}-a${row?.a_v ?? 0}-r${row?.r_n ?? 0}:${row?.r_u ?? ''}-c${row?.c_n ?? 0}:${row?.c_u ?? ''}`;
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') FROM broadcast_records) AS r_rev,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') FROM dayline_curations) AS c_rev`).first();
+    return `s${row?.s_v ?? 0}-a${row?.a_v ?? 0}-r${row?.r_rev ?? '0:'}-c${row?.c_rev ?? '0:'}`;
   } catch (error) {
     if (!/no such table|no such column/i.test(String(error?.message || ''))) throw error;
     const row = await db.prepare(`SELECT
       COALESCE((SELECT COALESCE(published_version, 0) FROM schedule_state WHERE id=1), 0) AS s_v,
       COALESCE((SELECT COALESCE(version, 0) FROM dayline_archive_state WHERE id=1), 0) AS a_v,
-      (SELECT COUNT(*) FROM broadcast_records) AS r_n,
-      (SELECT COALESCE(MAX(updated_at), '') FROM broadcast_records) AS r_u`).first();
-    return `s${row?.s_v ?? 0}-a${row?.a_v ?? 0}-r${row?.r_n ?? 0}:${row?.r_u ?? ''}-c0:`;
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') FROM broadcast_records) AS r_rev`).first();
+    return `s${row?.s_v ?? 0}-a${row?.a_v ?? 0}-r${row?.r_rev ?? '0:'}-c0:`;
   }
 }

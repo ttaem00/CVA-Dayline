@@ -95,9 +95,9 @@ async function bumpArchiveStateVersion(db) {
   }
 }
 
-async function readOptionalOverviewTable(db, table, sql) {
+async function readOptionalOverviewTable(db, table, sql, ...bindings) {
   try {
-    return await db.prepare(sql).all();
+    return await db.prepare(sql).bind(...bindings).all();
   } catch (error) {
     const missingTable = /\bno such table:[ \t]+(?:main\.)?([a-z_][a-z0-9_]*)\b/i.exec(error?.message || '')?.[1];
     if (missingTable !== table) throw error;
@@ -250,7 +250,7 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
        scenes_json, game_chapters_json, score_snapshot_json, manager_locked, withdrawn, updated_at`;
   const recordFields = quickPlanOnly ? '' : 'r.end_at AS endAt, r.title, r.visual_json AS visualJson, r.updated_at AS updatedAt,';
 
-  const [recRes, curRes, actRes, memRes, vidRes, relRes, artRes] = await Promise.all([
+  const [recRes, actRes, memRes, vidRes, relRes, artRes] = await Promise.all([
     db.prepare(
       `WITH selected_record_ids AS (${recordScope})
        SELECT r.source, r.record_id AS id, r.local_date AS date, r.start_at AS startAt,
@@ -259,7 +259,6 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
        FROM selected_record_ids AS s JOIN broadcast_records AS r ON r.rowid = s.row_id
        ORDER BY r.start_at DESC, r.rowid`,
     ).bind(recommendationStartDate, today).all(),
-    readOptionalOverviewTable(db, 'dayline_curations', `SELECT ${curationFields} FROM dayline_curations`),
     readOptionalOverviewTable(db, 'dayline_activities',
       `SELECT activity_id, channel_id, title, activity_type, official_ranges_json, aliases_json, summary, source_ids_json, withdrawn, updated_at
        FROM dayline_activities ORDER BY withdrawn ASC, updated_at DESC`,
@@ -283,6 +282,13 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
     ),
   ]);
 
+  const recordRows = recRes.results || [];
+  const broadcastKeys = recordRows.map(r =>
+    resolveBroadcastKeyFromRecord({ source: r.source, record_id: r.id, details_json: r.detailsJson }));
+  const curRes = await readOptionalOverviewTable(db, 'dayline_curations',
+    `SELECT ${curationFields} FROM dayline_curations
+     WHERE broadcast_key IN (SELECT value FROM json_each(?))`, JSON.stringify(broadcastKeys));
+
   const curationMap = new Map();
   for (const c of curRes.results || []) {
     if (c?.broadcast_key) curationMap.set(c.broadcast_key, c);
@@ -303,10 +309,9 @@ export async function getStudioOverview(db, query = new URLSearchParams(), { str
     actsByBroadcast.get(m.broadcast_key).push(m.activity_id);
   }
 
-  const recordRows = recRes.results || [];
-  const recommendationBroadcasts = recordRows.map((r) => {
+  const recommendationBroadcasts = recordRows.map((r, index) => {
     const details = safeJsonParse(r.detailsJson, {});
-    const bKey = resolveBroadcastKeyFromRecord({ source: r.source, record_id: r.id, details_json: r.detailsJson });
+    const bKey = broadcastKeys[index];
     const cur = curationMap.get(bKey) || null;
     const gameChapters = safeJsonParse(cur?.game_chapters_json, []);
     const forSuggestions = {
