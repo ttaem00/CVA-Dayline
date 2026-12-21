@@ -144,10 +144,15 @@ export function createArchiveClient(options = {}){
     async month(month,signal){
       const [year,number]=month.split('-').map(Number),last=new Date(Date.UTC(year,number,0)).getUTCDate();
       const params={from:month+'-01',to:month+'-'+last,limit:'50',kind:'all'},items=[];
+      const followedCursors=new Set();
       do{
         const page=ds ? await ds.fetchArchive(params,signal) : await read('/api/archive',params,signal);
         items.push(...page.items);
-        if(!page.nextCursor)break;params.cursor=page.nextCursor;
+        if(!page.nextCursor)break;
+        const cursor=String(page.nextCursor);
+        if(followedCursors.has(cursor))throw new Error('ARCHIVE_UNAVAILABLE');
+        followedCursors.add(cursor);
+        params.cursor=cursor;
       }while(true);
       return items;
     },

@@ -638,11 +638,11 @@ export async function exportStaticSite({
 
     // 1. Discover years across broadcast_records and period corpus.
     const yearsSet = new Set();
-    const { results: yrRows } = await store.DB.prepare(
-      `SELECT DISTINCT substr(local_date, 1, 4) AS yr FROM broadcast_records WHERE ended_ms <= ? ORDER BY yr ASC`
+    const { results: startMonthRows } = await store.DB.prepare(
+      `SELECT DISTINCT substr(local_date, 1, 7) AS month FROM broadcast_records WHERE ended_ms <= ? ORDER BY month ASC`
     ).bind(nowMs).all();
-    for (const r of yrRows || []) {
-      const yr = String(r.yr || '');
+    for (const r of startMonthRows || []) {
+      const yr = String(r.month || '').slice(0, 4);
       if (/^20\d{2}$/.test(yr)) yearsSet.add(yr);
     }
     const { results: relYrRows } = await store.DB.prepare(
@@ -772,12 +772,14 @@ export async function exportStaticSite({
     });
 
     // 4. Sharded monthly records.
-    const { results: monthRows } = await store.DB.prepare(
-      `SELECT substr(local_date, 1, 7) AS month FROM broadcast_records WHERE ended_ms <= ?
-       UNION SELECT strftime('%Y-%m', (ended_ms-1)/1000, 'unixepoch', '+9 hours') FROM broadcast_records WHERE ended_ms <= ?
-       UNION SELECT substr(date, 1, 7) FROM live_observation_days WHERE checked_at_ms <= ?
-       ORDER BY month ASC`
-    ).bind(nowMs, nowMs, nowMs).all();
+    const { results: otherMonthRows } = await store.DB.prepare(
+      `SELECT strftime('%Y-%m', (ended_ms-1)/1000, 'unixepoch', '+9 hours') AS month
+       FROM broadcast_records WHERE ended_ms <= ?
+       UNION SELECT substr(date, 1, 7) FROM live_observation_days WHERE checked_at_ms <= ?`
+    ).bind(nowMs, nowMs).all();
+    const months = [...new Set([...startMonthRows, ...otherMonthRows].map(r => r.month))]
+      .filter(month => /^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month))
+      .sort();
     const isGreetingOrEmpty = (t) => {
       const s = String(t || '').trim();
       return !s || /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|ㅎㅇ|하이|안녕(?:하세요|하세기|하세욤)?|안뇽|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(s);
@@ -788,9 +790,7 @@ export async function exportStaticSite({
     };
     const exportedMonths = [];
     const replayHints = await calendarReplayHints(store, channelPack?.streamer?.youtubeVodChannelId);
-    for (const mr of monthRows || []) {
-      const month = String(mr.month || '');
-      if (!/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(month)) continue;
+    for (const month of months) {
       let recRows;
       try {
         ({ results: recRows } = await store.DB.prepare(`
