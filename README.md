@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.0.2 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·Dayline Studio·합방 조율·바탕화면 위젯 도구" />
+  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.0.3 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·Dayline Studio·합방 조율·바탕화면 위젯 도구" />
 </p>
 
-<h1 align="center">CVA-Dayline 1.0.2</h1>
-<p align="center"><a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.0.2/CVA-Dayline-1.0.2.zip"><strong>1.0.2 다운로드</strong></a> · <a href="#quickstart">채널 주소로 시작하기</a> · <a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.0.2/SHA256SUMS.txt">SHA-256</a> · <a href="CHANGELOG.md">변경 내용</a></p>
+<h1 align="center">CVA-Dayline 1.0.3</h1>
+<p align="center"><a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.0.3/CVA-Dayline-1.0.3.zip"><strong>1.0.3 다운로드</strong></a> · <a href="#quickstart">채널 주소로 시작하기</a> · <a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.0.3/SHA256SUMS.txt">SHA-256</a> · <a href="CHANGELOG.md">변경 내용</a></p>
 <p align="center"><strong>채널 주소를 알려주면 지난 1년의 방송이 DAYLINE 달력에 모입니다. 날짜별로 방송을 열고 기록을 찾거나 기간 탐색과 타임라인에서 한 해를 돌아보세요.</strong></p>
 
 <p align="center">
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="plugin.json"><img alt="버전-1.0.2" src="https://img.shields.io/badge/버전-1.0.2-EF9638?style=flat-square" /></a>
+  <a href="plugin.json"><img alt="버전-1.0.3" src="https://img.shields.io/badge/버전-1.0.3-EF9638?style=flat-square" /></a>
   <a href="#requirements"><img alt="Node.js 22.13+" src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" /></a>
   <a href="#quickstart"><img alt="내장 SQLite 사용" src="https://img.shields.io/badge/저장소-내장%20SQLite-2563EB?style=flat-square" /></a>
   <a href="#cli-plugins"><img alt="AI 도구별 연결 안내" src="https://img.shields.io/badge/AI%20CLI-Codex%20·%20Claude%20·%20Antigravity%20·%20Gemini-8B5CF6?style=flat-square" /></a>
@@ -135,7 +135,7 @@
 
 처음이라면 파일과 터미널을 쓸 수 있는 AI 도구에 아래 요청을 보내세요. 검증한 패키지를 이미 풀었다면 저장소 주소 대신 그 폴더를 지정하세요. 에이전트는 [실행 지침](skills/cva-dayline/SKILL.md)을 따라 별도 폴더에 달력을 만듭니다. 채팅만 가능한 환경에서는 로컬 실행이 지원되지 않습니다.
 
-> https://github.com/ttaem00/CVA-Dayline 의 1.0.2 패키지로 최근 1년 방송 달력을 만들어 줘.
+> https://github.com/ttaem00/CVA-Dayline 의 1.0.3 패키지로 최근 1년 방송 달력을 만들어 줘.
 > 치지직 [채널 주소], 유튜브 편집본 [채널 주소], 유튜브 다시보기 [있으면 채널 주소].
 > 원방송과 영상은 근거가 있을 때 연결하고, 달력을 열어 준 다음 Windows 달력 설치와 자동 갱신 등록을 각각 물어봐.
 
@@ -307,8 +307,8 @@ node runtime/bin/cva-dayline.mjs widget --workspace ../my-channel --build --port
 <a id="verification"></a>
 
 - 2026년 12월 16일에 버전 번호를 1.0.0으로 다시 시작했습니다. 이전 버전을 사용했다면 기존 채널 폴더를 백업하고 새 ZIP을 다른 폴더에 풀어 주세요. 기존 채널은 `node runtime/bin/cva-dayline.mjs recap --workspace "채널 폴더" --existing --serve`로 엽니다.
-- [릴리스 페이지](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.0.2)에서 ZIP과 SHA256SUMS.txt를 받으세요. Windows에서는 `Get-FileHash .\CVA-Dayline-1.0.2.zip`의 결과를 대조한 뒤 새 폴더에 압축을 푸세요.
-- `python verify_release.py`를 실행하면 파일 목록과 SHA-256, 버전(`1.0.2`), 출처 푸터와 일부 비밀키 패턴을 확인합니다. 공개하기 전에는 개인 정보나 비공개 자료가 없는지 별도로 확인하세요.
+- [릴리스 페이지](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.0.3)에서 ZIP과 SHA256SUMS.txt를 받으세요. Windows에서는 `Get-FileHash .\CVA-Dayline-1.0.3.zip`의 결과를 대조한 뒤 새 폴더에 압축을 푸세요.
+- `python verify_release.py`를 실행하면 파일 목록과 SHA-256, 버전(`1.0.3`), 출처 푸터와 일부 비밀키 패턴을 확인합니다. 공개하기 전에는 개인 정보나 비공개 자료가 없는지 별도로 확인하세요.
 - **웹 루트 격리**: `.env.local`(YouTube API 키), `.tools/`(`yt-dlp`), `state/dayline.sqlite`는 모두 웹 루트(`web/`) 밖에 저장되며 `.gitignore`로 Git 커밋이 차단됩니다.
 - **루프백 전용 바인딩 및 Studio 4-레이어 보호**: 로컬 HTTP 서버는 `127.0.0.1`에만 바인딩되고 `/studio/` · `/api/studio/*` 쓰기 요청은 루프백 소켓·`Host`·`Origin`/`Sec-Fetch-Site`·세션별 CSPRNG CSRF 토큰(`X-Dayline-Studio-Token`)을 모두 검증합니다. 정적 빌드(`export-static`)에는 Studio 파일이 0건입니다.
 - **위젯 유령 락 차단 & 네이버 카페 비접근 원칙**: Windows 위젯은 실제 인터랙티브 데스크톱(`WinSta0\Default`)에서만 단일 인스턴스 락을 점유하며, 네이버 카페 감시는 브라우저 쿠키와 스토리지에 절대 접근하지 않습니다.

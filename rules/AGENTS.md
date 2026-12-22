@@ -1,4 +1,4 @@
-# CVA-Dayline 1.0.2 Agent Instructions
+# CVA-Dayline 1.0.3 Agent Instructions
 
 DAYLINE 요청에는 패키지의 `skills/cva-dayline/SKILL.md`를 따르세요. 스킬 파일에서 위로 올라가 `verify_release.py`와 `runtime/bin/cva-dayline.mjs`가 함께 있는 루트를 찾으세요. 스킬만 복사됐다면 검증된 원본 패키지를 사용하세요.
 

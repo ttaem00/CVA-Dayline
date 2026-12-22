@@ -3,7 +3,7 @@ name: cva-dayline
 description: "치지직 및 유튜브 채널 주소로 방송 달력 만들기. 스트리머 1년 결산을 DAYLINE 방송 달력으로 만들기. 방송 기록 찾기, 기간 탐색, 타임라인, Studio 일정 편집, 합방 연결, 선택적 Windows 달력과 자동화. Use for streamer year-in-review calendars and broadcast archives."
 ---
 
-# CVA-Dayline 1.0.2
+# CVA-Dayline 1.0.3
 
 ## 사용자가 받는 결과
 

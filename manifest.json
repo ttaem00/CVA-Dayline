@@ -1,6 +1,6 @@
 {
   "schema": "cva-dayline.release.v1",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
   "files": [
     {
@@ -10,23 +10,23 @@
     },
     {
       "path": ".agents/skills/cva-dayline/SKILL.md",
-      "sha256": "5cdf69811d4cd2bd1686a46e94549700ec5124ed68e6609946889570b49c6ad4",
-      "bytes": 52009
+      "sha256": "58851897026cb0876ff85d576c7ab93c73589668ac1684258b59cd5c80bb3a37",
+      "bytes": 52140
     },
     {
       "path": ".claude-plugin/marketplace.json",
-      "sha256": "56b723d15d8639468aac954330c70b08acf183267ca32c4d08bd698d71e7b8f9",
-      "bytes": 698
+      "sha256": "25285495231425e701d365adde8d2f3c091fe668a7ec7a835bf1fd5150f436c4",
+      "bytes": 718
     },
     {
       "path": ".claude-plugin/plugin.json",
-      "sha256": "055abb547c8841119e8a27a4c7dd46fd6241eb3305515477ecda7375462aa4f9",
-      "bytes": 740
+      "sha256": "10ec20496538bbdfb4189d0b91503795c91914cb06e5d68f1f7345ea5f0ce3dc",
+      "bytes": 762
     },
     {
       "path": ".codex-plugin/plugin.json",
-      "sha256": "b32dcb0bfab30d880c474f92556ddec7fb6e8202ab5d5f2ec6ff3ef3a938075d",
-      "bytes": 1437
+      "sha256": "c905dfecad188032e8c8acd4550149b6b77fd0376ec53016cb65d2f41708d8db",
+      "bytes": 1471
     },
     {
       "path": ".gitattributes",
@@ -40,8 +40,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "5f19a3c489091e359a88aadfe187d865ca54435b6c277e189b51cf5aa2b0a7e1",
-      "bytes": 4364
+      "sha256": "690710dd63d91f7d5eb9943626b29a6286e3bab177d97c4320a0546bb224fe10",
+      "bytes": 5124
     },
     {
       "path": "dayline.ps1",
@@ -60,8 +60,8 @@
     },
     {
       "path": "docs/assets/readme-hero.svg",
-      "sha256": "cc5219ef40ea0e49486c4920847fbfa032b85f95ca63e14f336af7cb3679595b",
-      "bytes": 4663
+      "sha256": "fba1a8c2ad131bc67567d777db14968ceda635667c6f0b05d503945cd359ebb0",
+      "bytes": 4708
     },
     {
       "path": "docs/assets/showcase/01-calendar-live.png",
@@ -110,28 +110,28 @@
     },
     {
       "path": "docs/llm-guides/ANTIGRAVITY_SETUP.md",
-      "sha256": "120d0be4b2ffed4c9fc52e70ef2bbf5f9295c654846f81654f1fdd17d7a59a1b",
-      "bytes": 6663
+      "sha256": "73135cc31978f28b639d14fc4b917cce1b5085bbd1d20bbc232bc0141612940e",
+      "bytes": 6716
     },
     {
       "path": "docs/llm-guides/CLAUDE_CODE_SETUP.md",
-      "sha256": "888e3698972c781c85ec91fd694148c0d023a181050f04da9c6f7bab195d2978",
-      "bytes": 6764
+      "sha256": "fd051ddc5ba10fc0fb6b986ce1be140a3e0a4121957aa23651b71e14942f1a33",
+      "bytes": 6818
     },
     {
       "path": "docs/llm-guides/CODEX_SETUP.md",
-      "sha256": "06c8782b3533e6bc64bd1bfc37cdbe80c9e3a48164a24d0c1705a6dd3b8e33f9",
-      "bytes": 6461
+      "sha256": "c753405f0897fb1ee4562d3b80bef716d564e5033a4ca0a16abc8ddb52d3b075",
+      "bytes": 6515
     },
     {
       "path": "docs/llm-guides/GEMINI_CLI_SETUP.md",
-      "sha256": "e09754cf10020fd570be37a218e030d22e0d697ac7856895ecab5a05f292c5d9",
-      "bytes": 6419
+      "sha256": "b0a881eb0222ac48ec95cd67ba5eb57124039b40fab92dde20421e8bcdbc4443",
+      "bytes": 6472
     },
     {
       "path": "gemini-extension.json",
-      "sha256": "113536f78c83bd9555aecb89372951699e38d943c2956bbd4191a81d12d949af",
-      "bytes": 368
+      "sha256": "40012fffdda519e678cf63b697c31365b3c50cf7ccc057b11a1c7277ce24aee9",
+      "bytes": 374
     },
     {
       "path": "LICENSE",
@@ -140,8 +140,8 @@
     },
     {
       "path": "plugin.json",
-      "sha256": "c11ffdad947698bc49065d6645a62a1b7a61847471bfbbc012ff74ec73891095",
-      "bytes": 1043
+      "sha256": "91390fd12750330705f0c32f52fdcad36cbdf5deac275e027ee2debbe290be5e",
+      "bytes": 1061
     },
     {
       "path": "PRIVACY.md",
@@ -165,18 +165,18 @@
     },
     {
       "path": "README.md",
-      "sha256": "3ef763407a70be53d69b1a3f86a1c6b8d69d15c37210c51d0daf68960409b2fb",
-      "bytes": 41763
+      "sha256": "b2da272e9da71f476c5b09591b81ebc32444b9e3a9410aa6720607ad5feb3815",
+      "bytes": 42090
     },
     {
       "path": "rules/AGENTS.md",
-      "sha256": "876e1cc26fa119fe34adb61cea94c51545d020aae69e603938ec50c0d19a560a",
-      "bytes": 7772
+      "sha256": "aca7c414d73f5a594d03d981546a7d62d25d162e9aa04c310bf489dbca4f3931",
+      "bytes": 7789
     },
     {
       "path": "rules/GEMINI.md",
-      "sha256": "d34e56779b734aa5b4e6643f906a26d28e6eb0dd6ca9a69016a5e4a18558ccf6",
-      "bytes": 7770
+      "sha256": "f8bf329ece9d2a4eb5badff7f762d7939df0152884e0123d0175828417077642",
+      "bytes": 7787
     },
     {
       "path": "runtime/bin/cva-dayline.mjs",
@@ -195,8 +195,8 @@
     },
     {
       "path": "runtime/desktop-widget/DaylineWidget.csproj",
-      "sha256": "65f83290acd7b847e497293d7aa5eec87014e011cd389e259fc99632f24a566f",
-      "bytes": 874
+      "sha256": "3080e09d61f7ba5d793657ef54880807c52a83eb8063594e32f43945a64b4eff",
+      "bytes": 898
     },
     {
       "path": "runtime/desktop-widget/FallbackTrayWidget.cs",
@@ -230,8 +230,8 @@
     },
     {
       "path": "runtime/engine/archive.mjs",
-      "sha256": "9eb218537c8a9b8b8990194b87c047b84319b28a7c76586788e5940bf3306628",
-      "bytes": 179409
+      "sha256": "d608b53f3e1900d6b964e06ac7d1902ec210122d6e0b171565a1fe278320f1bc",
+      "bytes": 182876
     },
     {
       "path": "runtime/engine/dayline-collector-provider.mjs",
@@ -370,8 +370,8 @@
     },
     {
       "path": "runtime/package.json",
-      "sha256": "25c8c7ed622fc3547616243e85a99a74fadec3a163d9e6fe136d7c85bf998d76",
-      "bytes": 419
+      "sha256": "ae88c0731bf54c27beb43afac98a23572d59f6d2fa72871aa6210becb348d103",
+      "bytes": 435
     },
     {
       "path": "runtime/prompts/activity-curation-prompt.md",
@@ -1705,8 +1705,8 @@
     },
     {
       "path": "skills/cva-dayline/SKILL.md",
-      "sha256": "5cdf69811d4cd2bd1686a46e94549700ec5124ed68e6609946889570b49c6ad4",
-      "bytes": 52009
+      "sha256": "58851897026cb0876ff85d576c7ab93c73589668ac1684258b59cd5c80bb3a37",
+      "bytes": 52140
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
