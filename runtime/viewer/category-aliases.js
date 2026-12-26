@@ -88,8 +88,35 @@ export function buildShortAliasRegex(alias) {
 }
 
 export const SC2_STRIP_RE = /스타\s*캠페인\s*1\s*같이\s*보기\s*후\s*2|스타\s*1\s*같이\s*보기\s*후\s*2|스타크래프트\s*(?:2|II(?:\s*[:：]\s*자유의\s*날개)?)|starcraft\s*(?:2|II)|스타\s*2|자유의\s*날개/gi;
-export const FUTURE_WAIT_CLAUSE_RE = /(?:롤|스타\s*2?|스타크래프트(?:\s*2)?|마크|마인크래프트|옵치|오버워치|메이플(?:스토리)?|명조|데바데|구스\s*구스\s*덕|구구덕|디피컬트|배그|축구|월즈)\s*(?:전까지|기다리면서|대기하면서)/gi;
+export const FUTURE_WAIT_CLAUSE_RE = /(?:롤|스타\s*2?|스타크래프트(?:\s*2)?|마크|마인크래프트|옵치|오버워치|메이플(?:스토리)?|명조|데바데|구스\s*구스\s*덕|구구덕|디피컬트|배그|축구|월즈)\s*(?:전까지|기다리면서|기다리며|대기하면서)/gi;
 export const LOL_WAIT_STRIP_RE = FUTURE_WAIT_CLAUSE_RE;
+const DEFERRED_WAIT_TAIL_RE = /^\s*(?:(?:(?:경기|방송|시작)\s*)?(?:전까지|전에|기다리면서|기다리며|대기하면서|대기방)|(?:경기|방송|시작)\s*전(?=\s))(?=[^가-힣a-z0-9]|$)/i;
+
+export function isAliasOnlyInDeferredWaitContext(rawText, aliases = []) {
+  const raw = String(rawText || '').trim();
+  if (!raw || !Array.isArray(aliases) || !aliases.length) return false;
+  const cleaned = [...new Set(aliases.map(a => String(a || '').trim()).filter(a => a.length >= 1))]
+    .sort((a, b) => b.length - a.length);
+  if (!cleaned.length) return false;
+  let totalMatches = 0;
+  let waitMatches = 0;
+  for (const alias of cleaned) {
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const shortExcl = SHORT_ALIAS_SUFFIX_EXCLUDES[alias.toLocaleLowerCase('ko-KR')] || '';
+    const leftBound = alias.length <= 2 ? '(?:^|[^가-힣a-z0-9])' : '';
+    const re = new RegExp(`${leftBound}(${escaped})${shortExcl}`, 'gi');
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const start = m.index + (m[0].length - m[1].length);
+      const after = raw.slice(start + m[1].length);
+      // Skip matches embedded inside a longer Korean/Latin word unless followed by a known wait/josa tail
+      if (after && /^[가-힣a-z0-9]/i.test(after) && !DEFERRED_WAIT_TAIL_RE.test(after)) continue;
+      totalMatches += 1;
+      if (DEFERRED_WAIT_TAIL_RE.test(after)) waitMatches += 1;
+    }
+  }
+  return totalMatches > 0 && waitMatches === totalMatches;
+}
 
 const SCHEDULE_TIMED_SLOT_RE = /\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?\s+[가-힣a-z0-9]/gi;
 export function isScheduleAnnouncementOnlyText(text, durationSec = null) {
@@ -322,7 +349,9 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
         const key = normalizeCategoryKey(a);
         return key.length >= 2 && targetNorm.includes(key);
       });
-      if (hit) found.push(canonical);
+      if (hit && !isAliasOnlyInDeferredWaitContext(targetRaw, expandCategoryAliases(canonical))) {
+        found.push(canonical);
+      }
     }
     if (/인생\s*게임/.test(rawWithoutFutureWait) && !found.includes('더 게임 오브 라이프 포 닌텐도 스위치')) {
       found.push('더 게임 오브 라이프 포 닌텐도 스위치');
@@ -573,6 +602,7 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
     cleanSegmentClauseText,
     splitTopLevelClauses,
     detectTextCategories,
+    isAliasOnlyInDeferredWaitContext,
     extractTimestampChapterCategories,
     filterEffectiveBroadcastChanges,
     buildBroadcastContentSegments,

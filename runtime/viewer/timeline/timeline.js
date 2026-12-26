@@ -231,11 +231,13 @@
   const STORY_CATEGORIES = new Set(
     Object.values(STORY_ACTIVITY_RULES).map(r => r?.category).filter(Boolean)
   );
-  const storyRuleFor = (evIds = [], isLegacyStory = false) => {
+  const storyRuleFor = (evIds = [], isLegacyStory = false, b = null) => {
     for (const id of evIds) {
-      if (STORY_ACTIVITY_RULES[id]) return { id, ...STORY_ACTIVITY_RULES[id] };
+      if (!STORY_ACTIVITY_RULES[id]) continue;
+      if (b && V.storyRuleMatchesBroadcast && !V.storyRuleMatchesBroadcast(b, id, STORY_ACTIVITY_RULES[id], activePack)) continue;
+      return { id, ...STORY_ACTIVITY_RULES[id] };
     }
-    if (isLegacyStory && PRIMARY_STORY_ID && (!templateMode || evIds.includes(PRIMARY_STORY_ID))) {
+    if (isLegacyStory && PRIMARY_STORY_ID && (!templateMode || evIds.includes(PRIMARY_STORY_ID)) && (!b || !V.storyRuleMatchesBroadcast || V.storyRuleMatchesBroadcast(b, PRIMARY_STORY_ID, PRIMARY_STORY_RULE, activePack))) {
       return { id: PRIMARY_STORY_ID, ...(PRIMARY_STORY_RULE || {}) };
     }
     return null;
@@ -1976,7 +1978,9 @@
             const copy = viewerCopy(b), sc = V.representativeScene(b, "");
             const verifiedVod = b.links?.vod?.matchStatus === "verified" ? b.links.vod : null;
             const playableReplays = (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held" && r.playbackStatus !== "restricted");
-            const activeReplay = playableReplays.find(r => r.relationScope !== "same_day_shared") || playableReplays[0] || null;
+            const activeReplay = playableReplays.find(r => r.relationScope !== "same_day_shared" && r.relationScope !== "combined_day_broadcast")
+              || (!verifiedVod || verifiedVod.playbackStatus !== "playable" ? playableReplays[0] : null)
+              || null;
             const eventIds = (b.eventIds || []).filter(id => !model.eventMap.get(id)?.isDerivedCollab && !model.eventMap.get(id)?.isSuppressedMicroCollab);
             const requestedEvent = templateMode && kindFilter
               ? eventIds.find(id => isKindCompatibleWithEvent(kindFilter, id, model.eventMap.get(id))) : "";
@@ -1985,7 +1989,7 @@
             // Only an explicitly configured primary episode belongs to the legacy story lane.
             // Other campaigns retain their own event, label, color and selection target.
             const isWutheringStory = Boolean(copy.isWutheringStory && (!templateMode || (PRIMARY_STORY_ID && evId === PRIMARY_STORY_ID)));
-            const storyRule = storyRuleFor(templateMode ? [evId] : b.eventIds || [], isWutheringStory);
+            const storyRule = storyRuleFor(templateMode ? [evId] : b.eventIds || [], isWutheringStory, b);
             const storyShortLabel = storyRule?.shortLabel || "";
             const storyCategory = storyRule?.category || "";
             const storyLaneColor = storyRule?.accentColor || PRIMARY_STORY_RULE?.accentColor || "#5ec9d6";
@@ -2043,8 +2047,9 @@
               arcColor: preferWuwaLane ? storyLaneColor : (evId ? (eventColorMap.get(evId) || "#F1AC95") : (classification === "collab" ? "#e88ca5" : (classification === "tournament" ? "#FFB44B" : "#9CAAB8"))),
               thumbObj: displayThumbnail(b, sc) || b.vodThumbnail || b.thumbnail,
               fallbackThumb: b.vodThumbnail || b.thumbnail || null,
-              fallbackYtUrl: V.fallbackYoutubeReplayThumbUrl ? V.fallbackYoutubeReplayThumbUrl(b, mediaContext) : null,
-              thumbUrl: V.preferredBroadcastMedia ? V.preferredBroadcastMedia(b, { ...mediaContext, allowEditThumb: false })?.thumbUrl : null
+              fallbackYtUrl: (V.fallbackYoutubeReplayThumbUrl ? V.fallbackYoutubeReplayThumbUrl(b, { ...mediaContext, activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null, activeEventId: state.event || "" }) : null) || ((activeReplay && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(activeReplay, b, { activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null }))) ? (activeReplay.thumbnailUrl || null) : null),
+              thumbUrl: (V.preferredBroadcastMedia ? V.preferredBroadcastMedia(b, { ...mediaContext, allowEditThumb: false, activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null, activeEventId: state.event || "" })?.thumbUrl : null)
+                || ((!(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(b, mediaContext)) && (!verifiedVod || verifiedVod.playbackStatus === "restricted") && activeReplay && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(activeReplay, b, { activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null }))) ? (activeReplay.thumbnailUrl || null) : null)
             });
           }
         }
@@ -2234,6 +2239,12 @@
       }
       function choose(val) {
         state.category = val || "";
+        if (state.category) {
+          state = { ...V.presetViewport(dataForQuery, state, 12), event: "" };
+          if (["server", "tournament", "server_tournament", "collab"].includes(kindFilter) || (kindFilter === "story" && !STORY_CATEGORIES.has(state.category))) {
+            kindFilter = "";
+          }
+        }
         activeStationKey = "";
         setOpen(false);
         render({ refit: true });

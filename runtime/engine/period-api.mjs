@@ -271,6 +271,33 @@ function detectTopicActivityIds(text, activityRows) {
   return [...new Set(found)];
 }
 
+function broadcastMatchesGuardedActivity(eid, categoriesIter, textCorpus, { storyRulesObj = {}, specialCategoryGuards = {}, detectTopicActivityIds: detectTopic = null } = {}) {
+  const catSet = new Set([...categoriesIter].map(c => canonicalCategory(c)).filter(Boolean));
+  const storyRule = storyRulesObj[eid];
+  if (storyRule) {
+    const allowedCats = (Array.isArray(storyRule.allowAliasCategories) && storyRule.allowAliasCategories.length
+      ? storyRule.allowAliasCategories
+      : (storyRule.category ? [storyRule.category] : [])
+    ).map(c => canonicalCategory(c)).filter(Boolean);
+    if (allowedCats.length > 0 && !allowedCats.some(c => catSet.has(c))) {
+      let inclRe = null;
+      let exclRe = null;
+      try { inclRe = storyRule.titleIncludePattern ? new RegExp(storyRule.titleIncludePattern, 'i') : null; } catch { inclRe = null; }
+      try { exclRe = storyRule.titleExcludePattern ? new RegExp(storyRule.titleExcludePattern, 'i') : null; } catch { exclRe = null; }
+      const titleMatched = Boolean(inclRe && inclRe.test(textCorpus) && !(exclRe && exclRe.test(textCorpus)));
+      if (!titleMatched) return false;
+    }
+  }
+  const guardedCats = specialCategoryGuards[eid];
+  if (Array.isArray(guardedCats) && guardedCats.length > 0 && [...catSet].some(c => c && c !== 'talk')) {
+    const reqCats = guardedCats.map(c => canonicalCategory(c)).filter(Boolean);
+    const hasCatMatch = reqCats.some(c => catSet.has(c));
+    const hasTitleMatch = typeof detectTopic === 'function' && detectTopic(textCorpus).includes(eid);
+    if (!hasCatMatch && !hasTitleMatch) return false;
+  }
+  return true;
+}
+
 function observationAgeBucket(publishedOn, observedAt) {
   if (!publishedOn || !observedAt) return 'all';
   const pMs = Date.parse(publishedOn + 'T00:00:00Z');
@@ -706,7 +733,7 @@ export async function getPeriodMeta(db, params = new URLSearchParams(), now = Da
       : minFromWindow;
 
     const fpStr = [
-      'adaptive-v4',
+      'adaptive-v7',
       `${reCnt}:${reMaxe}:${reSd}`,
       row.cur || '',
       row.iv || '',
@@ -772,6 +799,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     filterEffectiveBroadcastChanges,
     buildBroadcastContentSegments,
     cleanSegmentClauseText,
+    splitTopLevelClauses,
     isScheduleAnnouncementOnlyText,
     REJECTED_FALSE_EDIT_RELATIONS,
     INFERRED_EPISODE_VOD_TARGETS,
@@ -1759,9 +1787,15 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
           : true)
       );
       const alignedReplayCats = alignedReplays.flatMap(v => v._titleCategories || []).filter(c => c && c !== 'talk');
+      const alignedReplayHasStructuredClauses = alignedReplays.some(v => {
+        const rawTitle = String(v.title || '');
+        if (!rawTitle || (splitTopLevelClauses(rawTitle).length < 2 && !/\+/.test(rawTitle))) return false;
+        const repAliasCats = detectTextCategories(rawTitle).filter(c => c && c !== 'talk');
+        return !repAliasCats.includes(effectiveRecordCategory) && !rawTitle.toLowerCase().includes(String(effectiveRecordCategory).toLowerCase());
+      });
       const editOrChapterCorrob = (curation?.gameChapters || []).some(ch => canonicalCategory(ch.category) === effectiveRecordCategory)
         || linkedVideos.some(v => v.videoKind === 'youtube_edit' && (v._topicCategories || []).some(c => canonicalCategory(c) === effectiveRecordCategory));
-      if (!directCats.includes(effectiveRecordCategory) && !editOrChapterCorrob && alignedReplayCats.some(c => c !== effectiveRecordCategory)) {
+      if (!directCats.includes(effectiveRecordCategory) && !editOrChapterCorrob && (alignedReplayCats.some(c => c !== effectiveRecordCategory) || alignedReplayHasStructuredClauses)) {
         effectiveRecordCategory = '';
       }
     }
@@ -1841,6 +1875,18 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     }
 
     for (const name of categorySet) if (isMissingCategory(name)) categorySet.delete(name);
+
+    const storyRulesForGuard = channelPack.taxonomy?.storyActivityRules || {};
+    for (const eid of [...eventIdsSet]) {
+      if (!broadcastMatchesGuardedActivity(eid, categorySet, safeTextCorpus, {
+        storyRulesObj: storyRulesForGuard,
+        specialCategoryGuards,
+        detectTopicActivityIds: (txt) => detectTopicActivityIds(txt, activitiesRes.results)
+      })) {
+        eventIdsSet.delete(eid);
+      }
+    }
+    const filteredActivityObservations = activityObservations.filter(o => eventIdsSet.has(o.eventId));
 
     // Linked CHZZK VOD (+ multi-part additionalVods such as 17h+ split part 2)
     const chzzkUrl = defaultVodId ? `https://chzzk.naver.com/video/${defaultVodId}` : null;
@@ -2364,7 +2410,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       whyWatch: curation?.whyWatch || '',
       ...(viewerContext ? { viewerContext } : {}),
       eventIds: [...eventIdsSet],
-      activityObservations,
+      activityObservations: filteredActivityObservations,
       metrics,
       ...(curation?.scoreSnapshot?.value != null ? {
         scoreSnapshot: {
@@ -2714,7 +2760,11 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   // Build activities/events array
   const events = [];
   for (const row of activitiesRes.results) {
-    const members = membershipsByActivityId.get(row.activity_id) || [];
+    const rawMembers = membershipsByActivityId.get(row.activity_id) || [];
+    const members = rawMembers.filter(m => {
+      const b = broadcastLookupByKey.get(m.broadcast_key);
+      return !b || (Array.isArray(b.eventIds) && b.eventIds.includes(row.activity_id));
+    });
     let confirmedRanges = safeJsonParse(row.official_ranges_json, []);
     if (!Array.isArray(confirmedRanges) || !confirmedRanges.length) {
       const dates = [...new Set(members.map(m => m.local_date).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(String(d))))].sort();
@@ -3156,6 +3206,66 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       if (ec.curationSource) ed.curationSource = ec.curationSource;
       if (ec.managerLocked) ed.managerLocked = true;
       if (ec.agentStandaloneLocked) ed.agentStandaloneLocked = true;
+    }
+  }
+
+  // Structural same-day shared edit ownership pruning:
+  // If an edit appears across >=2 sibling broadcasts on the same local date without distinct
+  // verifiedIntervals proving both, keep it only on category-matching siblings (when a proper
+  // subset matches ownCategories), or remove unverified same_day_shared copies across mutually
+  // disjoint siblings so neither falsely claims ownership.
+  {
+    const broadcastsByDay = new Map();
+    for (const b of broadcasts) {
+      if (!b.broadcastDate) continue;
+      if (!broadcastsByDay.has(b.broadcastDate)) broadcastsByDay.set(b.broadcastDate, []);
+      broadcastsByDay.get(b.broadcastDate).push(b);
+    }
+    for (const sibs of broadcastsByDay.values()) {
+      if (sibs.length < 2) continue;
+      const editOwners = new Map();
+      for (const b of sibs) {
+        for (const ed of (b.links?.edits || [])) {
+          if (!ed?.videoId) continue;
+          if (!editOwners.has(ed.videoId)) editOwners.set(ed.videoId, []);
+          editOwners.get(ed.videoId).push({ b, ed });
+        }
+      }
+      for (const [vidId, hits] of editOwners.entries()) {
+        if (hits.length < 2) continue;
+        if (hits.every(h => Array.isArray(h.ed.verifiedIntervals) && h.ed.verifiedIntervals.length > 0)) continue;
+        const ec = ecByVideoId.get(vidId);
+        const rawOwn = (ec?.ownCategories?.length ? ec.ownCategories : (hits[0].ed.ownCategories || []));
+        const ownNonTalk = [...new Set(rawOwn.map(c => canonicalCategory(c)).filter(c => c && c !== 'talk' && c !== '종합 게임'))];
+        if (ownNonTalk.length > 0) {
+          const matching = hits.filter(h => ownNonTalk.some(c => (h.b.categories || []).map(x => canonicalCategory(x)).includes(c)));
+          if (matching.length > 0 && matching.length < hits.length) {
+            const dropIds = new Set(hits.filter(h => !matching.includes(h)).map(h => h.b.id));
+            for (const b of sibs) {
+              if (dropIds.has(b.id) && Array.isArray(b.links?.edits)) {
+                b.links.edits = b.links.edits.filter(ed => ed.videoId !== vidId);
+              }
+            }
+            if (ec && Array.isArray(ec.relatedBroadcasts)) {
+              ec.relatedBroadcasts = ec.relatedBroadcasts.filter(rb => !dropIds.has(rb.broadcastId));
+            }
+          }
+        } else if (hits.every(h => h.ed.relationScope === 'same_day_shared')) {
+          const catSets = hits.map(h => new Set((h.b.categories || []).map(x => canonicalCategory(x)).filter(x => x && x !== 'talk')));
+          const hasDisjointPair = catSets.some((sA, i) => sA.size > 0 && catSets.some((sB, j) => j > i && sB.size > 0 && ![...sA].some(c => sB.has(c))));
+          if (hasDisjointPair) {
+            const dropIds = new Set(hits.map(h => h.b.id));
+            for (const b of sibs) {
+              if (dropIds.has(b.id) && Array.isArray(b.links?.edits)) {
+                b.links.edits = b.links.edits.filter(ed => ed.videoId !== vidId);
+              }
+            }
+            if (ec && Array.isArray(ec.relatedBroadcasts)) {
+              ec.relatedBroadcasts = ec.relatedBroadcasts.filter(rb => !dropIds.has(rb.broadcastId));
+            }
+          }
+        }
+      }
     }
   }
 
