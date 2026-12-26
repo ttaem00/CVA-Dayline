@@ -1579,8 +1579,8 @@
     },
     {
       "path": "runtime/viewer/period/app.js",
-      "sha256": "b693a09f5094fd33f12e04bca04ca5cdc8d5def937384757411a188284db0943",
-      "bytes": 405670
+      "sha256": "219344951c035545aef3edb0a8699bcb0258d284de995c2ed5b7a8f4229d0764",
+      "bytes": 405846
     },
     {
       "path": "runtime/viewer/period/assets/cva-color.svg",
@@ -1629,13 +1629,13 @@
     },
     {
       "path": "runtime/viewer/period/index.html",
-      "sha256": "9c7b10f11f194710258fdd4af61ac72727e7289b76d3390013b3225484493efa",
+      "sha256": "32bad653d9cbe39a1778e19d1e12c130688af58d4d3706f312c69eae9d1de96c",
       "bytes": 39228
     },
     {
       "path": "runtime/viewer/period/period.bundle.min.js",
-      "sha256": "8ff7149e82d1666b0f49e8e45b9d2ffd794281ce852a7ccd5e9370c1781903b9",
-      "bytes": 278759
+      "sha256": "336346adb81e2ebd2cf652b7e0951acc2495599f094f51fc07ea8accaf287dff",
+      "bytes": 278817
     },
     {
       "path": "runtime/viewer/period/response-score.js",

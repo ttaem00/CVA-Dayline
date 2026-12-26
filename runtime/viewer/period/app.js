@@ -3347,13 +3347,14 @@
       }
       const scopedIdSet = context.active ? scopedChartCache.get(scopeChartKey).idSet : null;
       const isShortsMode=state.videoKind==="youtube_short";
-      const allCollectedVideos=isShortsMode?collectedShorts():collectedEdits();
-      const {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys,weight}=isShortsMode
-        ? shortsForCurrentScope(allCollectedVideos)
-        : editsForCurrentScope(allCollectedVideos);
-      win.youtubeWeight = weight;
       const effRw=V.effectiveReplayCutoff?V.effectiveReplayCutoff(state,viewport.days):(V.replayScoreThreshold?V.replayScoreThreshold(state.replayWeight):state.replayWeight);
       const governWideMapByWeights=!context.active&&viewport.days>=75&&recCaps().overall!=="none";
+      const mapScopeState=governWideMapByWeights?{...state,allRecords:false}:state;
+      const allCollectedVideos=isShortsMode?collectedShorts():collectedEdits();
+      const {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys,weight}=isShortsMode
+        ? shortsForCurrentScope(allCollectedVideos,{stateOverride:mapScopeState})
+        : editsForCurrentScope(allCollectedVideos,{stateOverride:mapScopeState});
+      win.youtubeWeight = weight;
       const activeFocusedVid=focusedEditVideoId||state.focusedVideo||"";
       const mapEdits=(!governWideMapByWeights&&V.useAllEditsInScope(state))
         ? scopedEditsAll
@@ -3471,8 +3472,8 @@
       const mapMediaCtx=getActiveMediaContext({staggerRows:useStaggerRows,state});
       const broadcastPlan=V.broadcastLayout(visibleRows,state.selected,state.scene,viewport,mapWidth,{...mapMediaCtx,allBroadcasts:allPoolBroadcasts});
       const editPlan=V.editBubbleLayout(mapEdits,activeFocusedVid,viewport,mapWidth,model,{...mapMediaCtx,allEdits:scopedEditsAll,totalEditCount:allCollectedVideos.length,isShortCohort:isShortsMode});
-      const shortsPillState=isShortsMode?state:{...state,videoKind:"youtube_short"};
-      const ytPillState=(!isShortsMode&&!unifiedReplayOnly)?state:{...state,videoKind:"youtube_edit"};
+      const shortsPillState=isShortsMode?mapScopeState:{...mapScopeState,videoKind:"youtube_short"};
+      const ytPillState=(!isShortsMode&&!unifiedReplayOnly)?mapScopeState:{...mapScopeState,videoKind:"youtube_edit"};
       const shortsScopeRes=isShortsMode
         ? {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys}
         : shortsForCurrentScope(collectedShorts(),{stateOverride:shortsPillState,unifiedReplayOnly:false});
