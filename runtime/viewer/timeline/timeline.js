@@ -555,6 +555,192 @@
     let savedDetailCamera = null;
     let flipTargetCamera = null;
     let win = null, currentStations = [], stationByKey = new Map();
+  const recapSlug = String(model?.channelPack?.streamer?.slug || data?.channel?.id || activePack.streamer?.slug || window.DAYLINE_CHANNEL_PACK?.streamer?.slug || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const recapPicksStorageKey = `dayline:recapPicks:${recapSlug}`;
+  const recapWatchedStorageKey = `dayline:recapWatched:${recapSlug}`;
+  const recapPicks = new Map();
+  const recapWatched = new Set();
+  const visitedRandomKeys = new Set();
+  let picksOnlyFilter = false;
+  let unwatchedOnlyFilter = false;
+  const loadRecapState = () => {
+    recapPicks.clear();
+    recapWatched.clear();
+    try {
+      const rawPicks = localStorage.getItem(recapPicksStorageKey);
+      if (rawPicks) {
+        const arr = JSON.parse(rawPicks);
+        if (Array.isArray(arr)) {
+          for (const entry of arr) {
+            if (entry && typeof entry.id === "string" && entry.id.trim()) recapPicks.set(entry.id, entry);
+          }
+        }
+      }
+      const rawWatched = localStorage.getItem(recapWatchedStorageKey);
+      if (rawWatched) {
+        const arr = JSON.parse(rawWatched);
+        if (Array.isArray(arr)) {
+          for (const id of arr) if (typeof id === "string" && id.trim()) recapWatched.add(id);
+        }
+      }
+    } catch {}
+  };
+  const saveRecapPicks = () => {
+    try { localStorage.setItem(recapPicksStorageKey, JSON.stringify([...recapPicks.values()].slice(0, 60))); } catch {}
+  };
+  const saveRecapWatched = () => {
+    try { localStorage.setItem(recapWatchedStorageKey, JSON.stringify([...recapWatched].slice(-800))); } catch {}
+  };
+  const extractYoutubeVideoId = value => {
+    const s = String(value || "").trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+    const m = s.match(/(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
+    return m ? m[1] : null;
+  };
+  const recapPickIdForStation = st => (st?.isEditCard && st?.edit?.videoId) ? `yt:${st.edit.videoId}` : (st?.broadcast?.id || st?.stationKey || "");
+  const makePickEntryForStation = st => {
+    const id = recapPickIdForStation(st);
+    const vid = st?.edit?.videoId || extractYoutubeVideoId(st?.edits?.[0]?.url) || "";
+    const thumbUrl = st?.thumbUrl || (vid ? `https://i.ytimg.com/vi/${vid}/mqdefault.jpg` : "");
+    return {
+      id,
+      kind: st?.isEditCard ? "edit" : "broadcast",
+      label: String(st?.title || id).slice(0, 80),
+      broadcastId: st?.broadcast?.id || "",
+      videoId: vid,
+      date: st?.coordDate || st?.broadcast?.broadcastDate || "",
+      views: Number(st?.viewCount || 0) || 0,
+      thumbUrl,
+      at: Date.now()
+    };
+  };
+  const syncRecapUi = () => {
+    const picksPill = $("mt-picks-pill"), picksCount = $("mt-picks-count"), boardBtn = $("mt-picks-board-btn"), unwPill = $("mt-unwatched-pill");
+    if (picksCount) { picksCount.textContent = String(recapPicks.size); picksCount.hidden = recapPicks.size === 0; }
+    if (picksPill) picksPill.setAttribute("aria-pressed", String(picksOnlyFilter));
+    if (boardBtn) boardBtn.hidden = recapPicks.size === 0;
+    if (unwPill) unwPill.setAttribute("aria-pressed", String(unwatchedOnlyFilter));
+    for (const card of document.querySelectorAll(".mt-card[data-mt-station]")) {
+      const st = stationByKey.get(card.dataset.mtStation);
+      if (!st) continue;
+      const pid = recapPickIdForStation(st);
+      const picked = recapPicks.has(pid) || Boolean(st.broadcast?.id && recapPicks.has(st.broadcast.id));
+      const watched = recapWatched.has(pid) || Boolean(st.broadcast?.id && recapWatched.has(st.broadcast.id));
+      card.classList.toggle("is-recap-picked", picked);
+      card.classList.toggle("is-recap-watched", watched);
+      let badgeBox = card.querySelector(".mt-card-recap-badges");
+      if (picked || watched) {
+        if (!badgeBox) {
+          badgeBox = el("span", "mt-card-recap-badges");
+          card.querySelector(".mt-card-frame")?.append(badgeBox);
+        }
+        badgeBox.replaceChildren();
+        if (picked) badgeBox.append(el("span", "mt-card-recap-badge is-pick", "★"));
+        if (watched) badgeBox.append(el("span", "mt-card-recap-badge is-watched", "✓"));
+      } else if (badgeBox) {
+        badgeBox.remove();
+      }
+    }
+  };
+  const toggleRecapPickStation = st => {
+    const pid = recapPickIdForStation(st);
+    if (!pid) return false;
+    if (recapPicks.has(pid)) recapPicks.delete(pid);
+    else recapPicks.set(pid, makePickEntryForStation(st));
+    if (recapPicks.size === 0 && picksOnlyFilter) { picksOnlyFilter = false; saveRecapPicks(); syncRecapUi(); render({ refit: false }); return false; }
+    saveRecapPicks();
+    syncRecapUi();
+    if (picksOnlyFilter) render({ refit: false });
+    return recapPicks.has(pid);
+  };
+  const setRecapWatchedId = (id, watched) => {
+    if (!id) return;
+    if (watched) recapWatched.add(id);
+    else recapWatched.delete(id);
+    saveRecapWatched();
+    syncRecapUi();
+  };
+  const openPicksBoardDialog = () => {
+    const dlg = $("mt-picks-dialog");
+    if (!dlg) return;
+    dlg.replaceChildren();
+    const head = el("div", "dialog-heading");
+    const hCopy = el("div", "archive-day-heading-copy");
+    const h2 = el("h2", "", `🏆 올해의 결산 픽 보드 (${recapPicks.size}개)`);
+    h2.id = "mt-picks-dialog-title";
+    hCopy.append(h2, el("p", "archive-day-count", "1월 → 12월 순서로 담은 명장면·하이라이트를 모아 봅니다."));
+    const nav = el("div", "mt-modal-nav");
+    const note = el("span", "mt-picks-board-note");
+    const shareBtn = button("mt-recap-action-btn", "공유 링크 복사", async () => {
+      const u = new URL("../period/", location.href);
+      if (recapPicks.size) u.searchParams.set("picks", [...recapPicks.keys()].join(","));
+      if (isViewerPreviewQueryTl) u.searchParams.set("viewer", "1");
+      try { await navigator.clipboard.writeText(u.href); note.textContent = "복사됨!"; }
+      catch { note.textContent = "주소 복사 실패"; }
+      setTimeout(() => { note.textContent = ""; }, 2200);
+    });
+    const closeBtn = button("dialog-close", null, () => { try { dlg.close(); } catch { dlg.removeAttribute("open"); } });
+    closeBtn.setAttribute("aria-label", "결산 픽 보드 닫기");
+    closeBtn.append(icon("close", "tiny"));
+    nav.append(note, shareBtn, closeBtn);
+    head.append(hCopy, nav);
+    dlg.append(head);
+
+    const body = el("div", "mt-picks-board-body");
+    const sorted = [...recapPicks.values()].sort((a, b) => String(a.date || "9999").localeCompare(String(b.date || "9999")));
+    if (!sorted.length) {
+      body.append(el("p", "record-title", "아직 담은 결산 픽이 없습니다. 카드 상세 창에서 '☆ 결산 픽'을 눌러 담아 보세요."));
+    } else {
+      const grid = el("div", "mt-picks-board-grid");
+      for (const entry of sorted) {
+        const card = el("article", "mt-picks-board-card");
+        const thumbUrl = entry.thumbUrl || (entry.videoId ? `https://i.ytimg.com/vi/${entry.videoId}/mqdefault.jpg` : "");
+        if (thumbUrl) {
+          const img = el("img", "mt-picks-board-thumb");
+          img.src = thumbUrl; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+          card.append(img);
+        }
+        const meta = el("div", "mt-picks-board-meta");
+        const monthText = entry.date ? entry.date.replaceAll("-", ".") : (entry.kind === "edit" ? "YouTube 편집본" : "방송 기록");
+        meta.append(el("span", "", monthText), el("span", "", entry.views > 0 ? formatViews(entry.views) : (entry.kind === "edit" ? "편집본" : "방송")));
+        card.append(meta, el("h3", "mt-picks-board-title", entry.label || entry.id));
+        const acts = el("div", "mt-picks-board-actions");
+        const jumpBtn = button("mt-recap-action-btn is-pick", "바로 보기", () => {
+          try { dlg.close(); } catch { dlg.removeAttribute("open"); }
+          const targetSt = currentStations.find(s => recapPickIdForStation(s) === entry.id || (entry.broadcastId && s.broadcast?.id === entry.broadcastId));
+          if (targetSt) { focusStation(targetSt.stationKey, true); openPopover(targetSt, ensureStationCardMounted(targetSt.stationKey)); }
+          else {
+            const pUrl = new URL("../period/", location.href);
+            if (entry.broadcastId) pUrl.searchParams.set("broadcast", entry.broadcastId);
+            if (entry.videoId) pUrl.searchParams.set("video", entry.videoId);
+            if (isViewerPreviewQueryTl) pUrl.searchParams.set("viewer", "1");
+            location.href = pUrl.href;
+          }
+        });
+        const rmBtn = button("mt-recap-action-btn", "제거", () => {
+          recapPicks.delete(entry.id);
+          saveRecapPicks();
+          syncRecapUi();
+          openPicksBoardDialog();
+        });
+        acts.append(jumpBtn, rmBtn);
+        card.append(acts);
+        grid.append(card);
+      }
+      body.append(grid);
+    }
+    dlg.append(body);
+    if (typeof dlg.showModal === "function" && !dlg.open) { try { dlg.showModal(); } catch { dlg.setAttribute("open", ""); } }
+    else dlg.setAttribute("open", "");
+  };
+  loadRecapState();
+  window.addEventListener("storage", ev => {
+    if (ev.key === recapPicksStorageKey || ev.key === recapWatchedStorageKey) {
+      loadRecapState();
+      syncRecapUi();
+      if (picksOnlyFilter || unwatchedOnlyFilter) render({ refit: false });
+    }
+  });
     let rulerTicks = [];
     let minimapState = { canvasW: 1200, canvasH: 480, minFitScale: 0.28, defaultDetailScale: 0.28, laneMeta: [], dividerY: null };
     let camera = { x: 0, y: 0, scale: 1 };
@@ -1180,6 +1366,7 @@
     }
 
     function closePopover(restoreFocus = false) {
+      popover.querySelectorAll(".mt-inline-player-wrap").forEach(n => n.remove());
       if (popover.open) { try { popover.close(); } catch {} }
       popover.removeAttribute("open");
       for (const n of document.querySelectorAll(".mt-card.is-active, .mt-card.is-near")) n.classList.remove("is-active", "is-near");
@@ -1576,7 +1763,64 @@
       if (station.why && station.why !== station.title) {
         recCard.append(el("p", "mt-modal-why", station.why));
       }
-      content.append(recCard);
+
+      const inlinePlayerSlot = el("div", "mt-inline-player-slot");
+      const openInlinePreviewInPopover = (vidOrUrl, startSec = 0, labelText = "") => {
+        const vid = extractYoutubeVideoId(vidOrUrl);
+        if (!vid) return;
+        inlinePlayerSlot.replaceChildren();
+        const wrap = el("div", "mt-inline-player-wrap");
+        const bar = el("div", "mt-inline-player-bar");
+        const s = Number.isFinite(startSec) && startSec > 0 ? Math.floor(startSec) : 0;
+        bar.append(el("span", "", `${labelText ? `${labelText} · ` : ""}YouTube 미리보기${s ? ` (${compactSeconds(s)}부터)` : ""}`));
+        const closePl = button("mt-inline-player-close", "닫기 ×", () => inlinePlayerSlot.replaceChildren());
+        bar.append(closePl);
+        const iframe = document.createElement("iframe");
+        iframe.className = "mt-inline-player-frame";
+        iframe.src = `https://www.youtube-nocookie.com/embed/${vid}?autoplay=1&rel=0${s ? `&start=${s}` : ""}`;
+        iframe.title = "YouTube 인라인 미리보기 플레이어";
+        iframe.loading = "eager";
+        iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+        iframe.allowFullscreen = true;
+        iframe.referrerPolicy = "strict-origin-when-cross-origin";
+        wrap.append(bar, iframe);
+        inlinePlayerSlot.append(wrap);
+        inlinePlayerSlot.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        setRecapWatchedId(recapPickIdForStation(station), true);
+        if (watchedBtn) { watchedBtn.setAttribute("aria-pressed", "true"); watchedBtn.textContent = "✓ 감상 완료"; }
+      };
+
+      const recapActionRow = el("div", "mt-recap-actions");
+      const stPickId = recapPickIdForStation(station);
+      const isPickedNow = recapPicks.has(stPickId) || Boolean(b?.id && recapPicks.has(b.id));
+      const pickBtn = button("mt-recap-action-btn is-pick", isPickedNow ? "★ 픽 담김" : "☆ 결산 픽", () => {
+        const nextPicked = toggleRecapPickStation(station);
+        pickBtn.setAttribute("aria-pressed", String(nextPicked));
+        pickBtn.textContent = nextPicked ? "★ 픽 담김" : "☆ 결산 픽";
+      });
+      pickBtn.setAttribute("aria-pressed", String(isPickedNow));
+
+      const isWatchedNow = recapWatched.has(stPickId) || Boolean(b?.id && recapWatched.has(b.id));
+      const watchedBtn = button("mt-recap-action-btn is-watched", isWatchedNow ? "✓ 감상 완료" : "✓ 같이 봄", () => {
+        const nextW = !recapWatched.has(stPickId);
+        setRecapWatchedId(stPickId, nextW);
+        watchedBtn.setAttribute("aria-pressed", String(nextW));
+        watchedBtn.textContent = nextW ? "✓ 감상 완료" : "✓ 같이 봄";
+      });
+      watchedBtn.setAttribute("aria-pressed", String(isWatchedNow));
+      recapActionRow.append(pickBtn, watchedBtn);
+
+      const primaryYtPreviewId = station.isEditCard
+        ? extractYoutubeVideoId(station.edit?.videoId || station.edit?.url)
+        : extractYoutubeVideoId(editEntries[0]?.videoId || editEntries[0]?.url || station.upload?.videoId);
+      if (primaryYtPreviewId && !V.isUnplayableDeadVideo(station.edit)) {
+        const previewBtn = button("mt-recap-action-btn is-preview", "▶ 여기서 미리보기", () => {
+          openInlinePreviewInPopover(primaryYtPreviewId, 0, station.title);
+        });
+        recapActionRow.append(previewBtn);
+      }
+      recCard.append(recapActionRow);
+      content.append(recCard, inlinePlayerSlot);
 
       const elioStoryInfo = station.elioStory
         || (b ? viewerCopy(b)?.elioStory : null)
@@ -1650,9 +1894,66 @@
             durationSec: e.durationSeconds,
             ariaLabel: `YouTube ${inferredEdit(e) ? sourceLabel(e) + " · " : ""}${stripChannelPrefix(e.title)} (새 탭)`
           });
-          if (anchor) group.append(anchor);
+          if (anchor) {
+            anchor.addEventListener("click", () => setRecapWatchedId(stPickId, true));
+            const eVid = extractYoutubeVideoId(e.videoId || e.url);
+            if (eVid) {
+              const row = el("div", "mt-edit-row");
+              const pBtn = button("mt-edit-preview-btn", "▶ 미리보기", () => openInlinePreviewInPopover(eVid, 0, stripChannelPrefix(e.title)));
+              row.append(anchor, pBtn);
+              group.append(row);
+            } else {
+              group.append(anchor);
+            }
+          }
         }
         content.append(group);
+      }
+
+      // Scene Timestamp Deep-Links (verifiedIntervals + multi_broadcast bidirectional seek)
+      const sceneRows = [];
+      const rawIvs = station.isEditCard && station.edit?.verifiedIntervals?.length
+        ? station.edit.verifiedIntervals.map(iv => ({ ...iv, _edit: station.edit }))
+        : (b ? (station.edits || []).flatMap(ed => (ed.verifiedIntervals || []).filter(iv => !iv.broadcastId || iv.broadcastId === b.id).map(iv => ({ ...iv, _edit: ed }))) : []);
+      for (const iv of rawIvs.slice(0, 8)) {
+        const srcSec = Number(iv.sourceStartSec ?? iv.sourceStart ?? iv.sourceStartSeconds);
+        const editSec = Number(iv.editStartSec ?? iv.editStart ?? iv.editStartSeconds);
+        const edRef = iv._edit || station.edit;
+        const sb = (iv.broadcastId && model.broadcastMap.get(iv.broadcastId)) || b || sourceBroadcasts[0] || null;
+        const chzzkBase = sb?.links?.vod?.playbackStatus === "playable" || sb?.links?.vod?.playbackStatus === "restricted" ? sb.links.vod.url : "";
+        const ytRepBase = (sb?.links?.youtubeReplays || []).find(r => r?.url && r.playbackStatus !== "restricted")?.url || "";
+        if (!Number.isFinite(srcSec) && !Number.isFinite(editSec)) continue;
+        sceneRows.push({ srcSec, editSec, edRef, sb, chzzkBase, ytRepBase });
+      }
+      if (sceneRows.length) {
+        const sjBox = el("section", "mt-scene-jumps");
+        sjBox.append(el("strong", "related-links-label", `검증된 장면 시점 이동 (${sceneRows.length}개 구간)`));
+        for (const sr of sceneRows) {
+          const row = el("div", "mt-scene-jump-row");
+          const meta = el("div", "mt-scene-jump-meta");
+          const badgeTxt = [Number.isFinite(sr.editSec) ? `편집 ${compactSeconds(sr.editSec)}` : "", Number.isFinite(sr.srcSec) ? `원방송 ${compactSeconds(sr.srcSec)}` : ""].filter(Boolean).join(" ↔ ");
+          meta.append(el("span", "mt-scene-time-badge", badgeTxt || "구간"));
+          meta.append(el("span", "mt-scene-jump-title", stripChannelPrefix(sr.edRef?.title || sr.sb?.displayTitle || sr.sb?.title || "")));
+          row.append(meta);
+          const acts = el("div", "mt-scene-jump-actions");
+          const eVid = extractYoutubeVideoId(sr.edRef?.videoId || sr.edRef?.url);
+          if (eVid && Number.isFinite(sr.editSec)) {
+            acts.append(button("mt-scene-seek-btn is-yt", `▶ 편집본 ${compactSeconds(sr.editSec)}`, () => openInlinePreviewInPopover(eVid, sr.editSec, stripChannelPrefix(sr.edRef?.title || ""))));
+          }
+          if (sr.chzzkBase && Number.isFinite(sr.srcSec)) {
+            const sep = sr.chzzkBase.includes("?") ? "&" : "?";
+            const a = link(`${sr.chzzkBase}${sep}currentTime=${Math.floor(sr.srcSec)}`, `치지직 원본 ${compactSeconds(sr.srcSec)} ↗`, "mt-scene-seek-btn is-chzzk");
+            if (a) { a.addEventListener("click", () => setRecapWatchedId(stPickId, true)); acts.append(a); }
+          }
+          if (sr.ytRepBase && Number.isFinite(sr.srcSec)) {
+            const sep = sr.ytRepBase.includes("?") ? "&" : "?";
+            const a = link(`${sr.ytRepBase}${sep}t=${Math.floor(sr.srcSec)}s`, `YT 다시보기 ${compactSeconds(sr.srcSec)} ↗`, "mt-scene-seek-btn is-yt");
+            if (a) { a.addEventListener("click", () => setRecapWatchedId(stPickId, true)); acts.append(a); }
+          }
+          if (acts.children.length) row.append(acts);
+          sjBox.append(row);
+        }
+        content.append(sjBox);
       }
 
       if (!templateMode && editEntries.length && vodEntries.length) {
@@ -1685,12 +1986,14 @@
             durationSec: v.durationSec,
             ariaLabel: `${v.sourceText} ${v.label} (새 탭)`
           });
-          if (anchor) group.append(anchor);
+          if (anchor) {
+            anchor.addEventListener("click", () => setRecapWatchedId(stPickId, true));
+            group.append(anchor);
+          }
         }
         if (station.isEditCard && sourceBroadcasts[0]) {
           const primarySb = sourceBroadcasts[0];
           const jumpRow = el("div", "mt-origin-actions");
-          jumpRow.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;";
           if (stationByKey.has(primarySb.id)) {
             const jumpBtn = button("secondary-link mt-jump-origin-btn", `원방송 회차 카드로 이동 (${dateLabel(primarySb.time)})`, () => {
               const targetSt = stationByKey.get(primarySb.id);
@@ -1711,6 +2014,23 @@
           group.append(el("p", "mt-modal-extra-note", `외 ${extraSourceCount}개 원방송 회차가 연결되어 있습니다. 아래 기간 탐색 링크에서 전체 목록을 볼 수 있습니다.`));
         }
         content.append(group);
+      } else if (b && editEntries.length === 0) {
+        const recBox = el("section", "mt-memory-recovery-card");
+        recBox.append(el("strong", "mt-memory-recovery-head", "기억 복원 기록 · 다시보기 미보존 회차"));
+        recBox.append(el("p", "mt-memory-recovery-note", b.whatHappened || b.whyWatch || "저작권·같이보기 등으로 다시보기가 남아 있지 않은 방송입니다. 당시 방제와 전환 기록으로 회차 기억을 확인할 수 있습니다."));
+        const segItems = Array.isArray(b.contentChanges) && b.contentChanges.length ? b.contentChanges : (Array.isArray(b.contentSegments) ? b.contentSegments : []);
+        if (segItems.length) {
+          const ul = el("ul", "mt-memory-change-list");
+          for (const ch of segItems.slice(0, 8)) {
+            const li = el("li");
+            const timeRaw = Number.isFinite(ch.startSeconds) ? compactSeconds(ch.startSeconds) : (typeof ch.at === "string" && ch.at.includes("T") ? ch.at.slice(11, 16) : "");
+            if (timeRaw) li.append(el("span", "mt-memory-change-time", timeRaw));
+            li.append(el("span", "", [ch.category ? V.categoryLabel(ch.category) : "", ch.title || ch.gameTitle || ""].filter(Boolean).join(" · ") || "기록 변경"));
+            ul.append(li);
+          }
+          recBox.append(ul);
+        }
+        content.append(recBox);
       } else if (station.upload || station.edit?.playbackStatus === "restricted") {
         content.append(el("p", "record-title", "이 영상은 현재 재생이 제한되어 있습니다."));
       } else if (station.edit && V.isUnplayableDeadVideo(station.edit)) {
@@ -2161,7 +2481,7 @@
       $("mt-count-rec").textContent = String(recItems.length);
       $("mt-count-all").textContent = String(allItems.length);
 
-      const items = density === "key" ? keyItems : (density === "all" ? allItems : recItems);
+      let items = density === "key" ? keyItems : (density === "all" ? allItems : recItems);
 
       const byGroupTitle = new Map();
       for (const st of items) {
@@ -2199,6 +2519,12 @@
       }
 
       items.sort((a, b) => a.coordDate.localeCompare(b.coordDate) || a.sortTime - b.sortTime || a.stationKey.localeCompare(b.stationKey));
+      if (picksOnlyFilter) {
+        items = items.filter(st => recapPicks.has(recapPickIdForStation(st)) || Boolean(st.broadcast?.id && recapPicks.has(st.broadcast.id)));
+      }
+      if (unwatchedOnlyFilter) {
+        items = items.filter(st => !recapWatched.has(recapPickIdForStation(st)) && !(st.broadcast?.id && recapWatched.has(st.broadcast.id)));
+      }
       const verifiedEditsCount = items.filter(st => st.isEditCard).length;
       return { items, verifiedEditsCount };
     }
@@ -2483,6 +2809,7 @@
       syncWeightControls();
       mtCategoryCombo.sync();
       renderLanePills();
+      syncRecapUi();
 
       const { items } = buildStations();
       currentStations = items;
@@ -3090,6 +3417,17 @@
         cap.append(meta);
         surface.append(cap);
         card.append(surface);
+        const _pid = recapPickIdForStation(st);
+        const _picked = recapPicks.has(_pid) || Boolean(st.broadcast?.id && recapPicks.has(st.broadcast.id));
+        const _watched = recapWatched.has(_pid) || Boolean(st.broadcast?.id && recapWatched.has(st.broadcast.id));
+        if (_picked) card.classList.add("is-recap-picked");
+        if (_watched) card.classList.add("is-recap-watched");
+        if (_picked || _watched) {
+          const rBadges = el("span", "mt-card-recap-badges");
+          if (_picked) rBadges.append(el("span", "mt-card-recap-badge is-pick", "★"));
+          if (_watched) rBadges.append(el("span", "mt-card-recap-badge is-watched", "✓"));
+          frame.append(rBadges);
+        }
         return card;
       };
 
@@ -3858,6 +4196,33 @@
     });
     $("mt-fit-btn")?.addEventListener("click", () => fitBoard(true));
     $("mt-overview-toggle")?.addEventListener("click", () => fitBoard(true));
+    $("mt-random-memory-btn")?.addEventListener("click", () => {
+      if (!currentStations.length) return;
+      const pool = currentStations.filter(s => !visitedRandomKeys.has(s.stationKey) && !recapWatched.has(recapPickIdForStation(s)));
+      const priority = pool.filter(s => s.hitTier || s.broadcast?.isKey);
+      const choices = priority.length ? priority : (pool.length ? pool : currentStations);
+      const chosen = choices[Math.floor(Math.random() * choices.length)];
+      if (!chosen) return;
+      visitedRandomKeys.add(chosen.stationKey);
+      if (viewLodMode === "overview") {
+        savedDetailCamera = null;
+        enterDetailFromOverview({ stationKey: chosen.stationKey, mode: "focus", targetScale: 0.95 });
+      } else {
+        focusStation(chosen.stationKey, true, Math.max(0.92, camera.scale));
+      }
+      openPopover(chosen, ensureStationCardMounted(chosen.stationKey));
+    });
+    $("mt-picks-pill")?.addEventListener("click", () => {
+      picksOnlyFilter = !picksOnlyFilter;
+      syncRecapUi();
+      render({ refit: true });
+    });
+    $("mt-picks-board-btn")?.addEventListener("click", () => openPicksBoardDialog());
+    $("mt-unwatched-pill")?.addEventListener("click", () => {
+      unwatchedOnlyFilter = !unwatchedOnlyFilter;
+      syncRecapUi();
+      render({ refit: true });
+    });
     $("mt-center-selected")?.addEventListener("click", () => {
       const targetKey = (activeStationKey && currentStations.some(s => s.stationKey === activeStationKey))
         ? activeStationKey

@@ -6,14 +6,66 @@ import { loadSharedEngine } from './deps.mjs';
 import { hashWithdrawnKey, isKeyWithdrawnByHash, resolveWorkspacePaths } from './store.mjs';
 import { extractTitleDateCandidates, fitsContinuationDate, isCompilationEditTitle, isOffStreamReplayTitle, lastBroadcastDay, pairReplayToBroadcast, publishedBeforeStart, recordingEnd, recordingSession, replayDescriptionHeading, replayExceedsSource } from './vodmatch-vtt.mjs';
 
-export function isLowInformationBroadcastTitle(title = '') {
+export function isLowInformationBroadcastTitle(title = '', streamerName = '') {
   const s = String(title || '').normalize('NFKC').trim();
   if (!s) return true;
   if (/^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|ㅎㅇ|하이|안녕(?:하세요|하세기|하세욤)?|안뇽|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/iu.test(s)) {
     return true;
   }
+  const cleanName = String(streamerName || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+  if (cleanName && s.replace(/\s+/g, '').toLowerCase() === cleanName) {
+    return true;
+  }
   const coreChars = s.match(/[\uAC00-\uD7A3\u3131-\u318E\u3040-\u30FF\u4E00-\u9FFFA-Za-z0-9]/g) || [];
   return coreChars.length < 2;
+}
+
+export function deriveQuantitativeWhatHappened({
+  rawTitle = '',
+  displayTitle = '',
+  changes = [],
+  categories = [],
+  linkedEdits = [],
+  activityTitles = [],
+} = {}) {
+  const parts = [];
+  const normCmp = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+  const seenSeg = new Set();
+  const flowLabels = [];
+  for (const ch of Array.isArray(changes) ? changes : []) {
+    const lbl = readableCategoryLabel(ch?.category || '');
+    if (lbl && !seenSeg.has(lbl)) {
+      seenSeg.add(lbl);
+      flowLabels.push(lbl);
+    }
+  }
+  if (flowLabels.length < 2) {
+    for (const c of Array.isArray(categories) ? categories : []) {
+      const lbl = readableCategoryLabel(c);
+      if (lbl && !seenSeg.has(lbl)) {
+        seenSeg.add(lbl);
+        flowLabels.push(lbl);
+      }
+    }
+  }
+  if (flowLabels.length >= 2) {
+    parts.push(`진행 흐름: ${flowLabels.slice(0, 4).join(' → ')}`);
+  }
+  const validEdits = (Array.isArray(linkedEdits) ? linkedEdits : []).filter((e) => e?.title && !isLowInformationBroadcastTitle(e.title));
+  if (validEdits.length > 0) {
+    const topEdit = [...validEdits].sort((a, b) => Number(b.metrics?.views?.value || 0) - Number(a.metrics?.views?.value || 0))[0];
+    const cleanEdit = String(topEdit.title || '').replace(/^【[^】]+】\s*[-–—]?\s*/, '').trim().slice(0, 52);
+    if (cleanEdit && normCmp(cleanEdit) !== normCmp(displayTitle)) {
+      parts.push(`연결 하이라이트: 「${cleanEdit}」${validEdits.length > 1 ? ` 외 ${validEdits.length - 1}편` : ''}`);
+    }
+  }
+  const actClean = (Array.isArray(activityTitles) ? activityTitles : [])
+    .map((t) => String(t || '').trim())
+    .filter((t) => t && !normCmp(displayTitle).includes(normCmp(t)) && !normCmp(rawTitle).includes(normCmp(t)));
+  if (actClean.length > 0 && parts.length < 2) {
+    parts.push(`${actClean.slice(0, 2).join(' · ')} 참여 회차`);
+  }
+  return parts.join(' · ').slice(0, 140).trim();
 }
 
 function readableCategoryLabel(cat = '') {
@@ -30,16 +82,22 @@ export function deriveReadableBroadcastDisplayTitle({
   categories = [],
   rawCategory = '',
   linkedReplayTitles = [],
+  linkedEditTitles = [],
+  streamerName = '',
 } = {}) {
   const cleanTitle = String(rawTitle || '').trim();
-  if (cleanTitle && !isLowInformationBroadcastTitle(cleanTitle)) return cleanTitle;
+  if (cleanTitle && !isLowInformationBroadcastTitle(cleanTitle, streamerName)) return cleanTitle;
   for (const ch of (Array.isArray(changes) ? changes : [])) {
     const t = String(ch?.title || '').trim();
-    if (t && !isLowInformationBroadcastTitle(t)) return t.slice(0, 120);
+    if (t && !isLowInformationBroadcastTitle(t, streamerName)) return t.slice(0, 120);
+  }
+  for (const et of (Array.isArray(linkedEditTitles) ? linkedEditTitles : [])) {
+    const t = String(et || '').replace(/^【[^】]+】\s*[-–—]?\s*/, '').trim();
+    if (t && !isLowInformationBroadcastTitle(t, streamerName)) return t.slice(0, 120);
   }
   for (const rt of (Array.isArray(linkedReplayTitles) ? linkedReplayTitles : [])) {
     const t = String(rt || '').trim();
-    if (t && !isLowInformationBroadcastTitle(t)) return t.slice(0, 120);
+    if (t && !isLowInformationBroadcastTitle(t, streamerName)) return t.slice(0, 120);
   }
   const catLabels = [];
   for (const c of [...(Array.isArray(categories) ? categories : []), rawCategory]) {
@@ -2035,8 +2093,18 @@ export async function runVodMatchLite(store, options = {}) {
       resolvedReason = 'delayed_upload_180d';
     }
 
-    const verifiedDate = (!isShort && resolvedDates[0]) ? resolvedDates[0] : '';
-    const dbMatchStatus = (!isShort && ['verified','inferred'].includes(resolvedStatus)) ? resolvedStatus : 'unmatched';
+    const allowShortExplicit = Boolean(
+      isShort
+      && streamer?.includeShorts !== false
+      && v.playbackStatus === 'playable'
+      && !ambiguousOrigin
+      && (ev.officialSourceLinkVodId
+        || (ev.explicitDates?.length === 1
+          && broadcasts.filter((b) => b.broadcastDate === ev.explicitDates[0]).length === 1)),
+    );
+    const shortBlocked = isShort && !allowShortExplicit;
+    const verifiedDate = (!shortBlocked && resolvedDates[0]) ? resolvedDates[0] : '';
+    const dbMatchStatus = (!shortBlocked && ['verified','inferred'].includes(resolvedStatus)) ? resolvedStatus : 'unmatched';
     if (previousPart && chapter && (dbMatchStatus !== 'inferred' || verifiedDate !== chapter.date ||
         resolvedProof !== 'dated_guest_chapter')) continue;
     if (legacyReplay && !overnight && !detachCarryover && !options.reverify && !evidenceByVideoKey[videoKey] &&
@@ -2047,8 +2115,8 @@ export async function runVodMatchLite(store, options = {}) {
     const nextMeta = {
       ...meta,
       matchStatus: dbMatchStatus,
-      ...(!isShort && resolvedStatus === 'verified' && verifiedDate ? { verifiedBroadcastDate: verifiedDate } : {}),
-      ...(!isShort && resolvedStatus === 'verified' && resolvedDates.length > 1 ? { verifiedBroadcastDates: resolvedDates } : {}),
+      ...(!shortBlocked && resolvedStatus === 'verified' && verifiedDate ? { verifiedBroadcastDate: verifiedDate } : {}),
+      ...(!shortBlocked && resolvedStatus === 'verified' && resolvedDates.length > 1 ? { verifiedBroadcastDates: resolvedDates } : {}),
     };
 
     await runTx(async () => {
@@ -2116,7 +2184,7 @@ export async function runVodMatchLite(store, options = {}) {
       }
     });
 
-    if (!isShort && resolvedStatus === 'verified' && resolvedDates.length > 0) {
+    if (!shortBlocked && resolvedStatus === 'verified' && resolvedDates.length > 0) {
       verified.push({ videoKey, broadcastDate: verifiedDate, broadcastDates: resolvedDates, proof: resolvedProof });
     } else if (dbMatchStatus === 'inferred') {
       inferred.push({ videoKey, broadcastDate: verifiedDate, proof: resolvedProof });
@@ -2160,10 +2228,17 @@ export async function computeAndSaveQuantitativeCurations(store, {
   } = engine.adaptiveScoring;
   const { detectTextCategories, extractTimestampChapterCategories, canonicalCategory } = engine.categoryAliases || {};
   let loadedProfile = scoringProfile;
-  if (!loadedProfile && workspaceDir) {
-    const profilePath = join(resolveWorkspacePaths(workspaceDir).channelPackDir, 'scoring-profile.json');
-    if (existsSync(profilePath)) {
-      try { loadedProfile = JSON.parse(await readFile(profilePath, 'utf8')); } catch { loadedProfile = null; }
+  let streamerDisplayName = '';
+  if (workspaceDir) {
+    const wsPaths = resolveWorkspacePaths(workspaceDir);
+    if (!loadedProfile) {
+      const profilePath = join(wsPaths.channelPackDir, 'scoring-profile.json');
+      if (existsSync(profilePath)) {
+        try { loadedProfile = JSON.parse(await readFile(profilePath, 'utf8')); } catch { loadedProfile = null; }
+      }
+    }
+    if (existsSync(wsPaths.configPath)) {
+      try { streamerDisplayName = String(JSON.parse(await readFile(wsPaths.configPath, 'utf8'))?.streamer?.name || '').trim(); } catch { streamerDisplayName = ''; }
     }
   }
   const activeProfile = normalizeScoringProfile(loadedProfile);
@@ -2538,11 +2613,13 @@ export async function computeAndSaveQuantitativeCurations(store, {
 
   const spectatingKeys = new Set();
   const actByBroadcastKey = new Map();
+  const actTitleById = new Map();
   try {
     const { results: actRows } = await store.DB.prepare(
-      `SELECT activity_id, source_ids_json FROM dayline_activities WHERE withdrawn = 0`
+      `SELECT activity_id, title, source_ids_json FROM dayline_activities WHERE withdrawn = 0`
     ).all();
     for (const ar of actRows || []) {
+      if (ar?.activity_id && ar?.title) actTitleById.set(ar.activity_id, String(ar.title).trim());
       let sIds = [];
       try { sIds = JSON.parse(ar.source_ids_json || '[]'); } catch { sIds = []; }
       if (sIds.includes('watchparty')) wpActivityIds.add(ar.activity_id);
@@ -2718,14 +2795,24 @@ export async function computeAndSaveQuantitativeCurations(store, {
       categories: it.categories,
       rawCategory: it.rawCategory || '',
       linkedReplayTitles: it.linkedReplayTitles || [],
+      linkedEditTitles: (it.links?.edits || []).map((ed) => ed?.title).filter(Boolean),
+      streamerName: streamerDisplayName,
+    });
+    const derivedWhatHappened = deriveQuantitativeWhatHappened({
+      rawTitle: it.title || '',
+      displayTitle: derivedDisplayTitle,
+      changes: it.contentChanges,
+      categories: it.categories,
+      linkedEdits: it.links?.edits || [],
+      activityTitles: (actByBroadcastKey.get(it.key) || []).map((aid) => actTitleById.get(aid)).filter(Boolean),
     });
     const prevDisplayStaleLowInfo = Boolean(
-      ex?.curation_source === 'quantitative' && ex?.manager_locked !== 1 && isLowInformationBroadcastTitle(ex?.display_title || ''),
+      ex?.curation_source === 'quantitative' && ex?.manager_locked !== 1 && isLowInformationBroadcastTitle(ex?.display_title || '', streamerDisplayName),
     );
     await store.DB.prepare(`
       INSERT INTO dayline_curations
-        (broadcast_key, channel_id, is_key, curation_source, display_title, score_snapshot_json, manager_locked, withdrawn, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+        (broadcast_key, channel_id, is_key, curation_source, display_title, what_happened, score_snapshot_json, manager_locked, withdrawn, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
       ON CONFLICT(broadcast_key) DO UPDATE SET
         channel_id = excluded.channel_id,
         is_key = CASE WHEN dayline_curations.manager_locked = 1 THEN dayline_curations.is_key ELSE excluded.is_key END,
@@ -2738,6 +2825,13 @@ export async function computeAndSaveQuantitativeCurations(store, {
           WHEN ? = 1 AND excluded.display_title <> '' THEN excluded.display_title
           ELSE COALESCE(NULLIF(dayline_curations.display_title, ''), excluded.display_title)
         END,
+        what_happened = CASE
+          WHEN dayline_curations.manager_locked = 1 OR dayline_curations.curation_source IN ('manager', 'llm_blind', 'hybrid')
+            THEN dayline_curations.what_happened
+          WHEN COALESCE(dayline_curations.what_happened, '') = '' AND excluded.what_happened <> ''
+            THEN excluded.what_happened
+          ELSE dayline_curations.what_happened
+        END,
         score_snapshot_json = excluded.score_snapshot_json,
         updated_at = excluded.updated_at
       WHERE dayline_curations.withdrawn = 0
@@ -2747,6 +2841,7 @@ export async function computeAndSaveQuantitativeCurations(store, {
       isKey ? 1 : 0,
       nextSource,
       derivedDisplayTitle,
+      derivedWhatHappened,
       JSON.stringify(scoreSnapshot),
       nowIso,
       prevDisplayStaleLowInfo ? 1 : 0,

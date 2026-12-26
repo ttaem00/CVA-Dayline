@@ -568,8 +568,44 @@
     let picksOnlyFilter = false;
     const visitedRandomIds = new Set();
     const recapPicksStorageKey = `dayline:recapPicks:${String(model.channelPack?.streamer?.slug || data.channel?.id || "default").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+    const recapWatchedStorageKey = `dayline:recapWatched:${String(model.channelPack?.streamer?.slug || data.channel?.id || "default").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
     const recapPicks = new Map();
+    const recapWatched = new Set();
+    const loadRecapWatched = () => {
+      recapWatched.clear();
+      try {
+        const raw = localStorage.getItem(recapWatchedStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) for (const id of parsed) if (typeof id === "string" && id.trim()) recapWatched.add(id);
+        }
+      } catch {}
+    };
+    const saveRecapWatched = () => {
+      try { localStorage.setItem(recapWatchedStorageKey, JSON.stringify([...recapWatched].slice(-800))); } catch {}
+    };
+    const syncWatchedBtnUi = (btn, watched) => {
+      btn.setAttribute("aria-pressed", String(watched));
+      btn.textContent = watched ? "✓ 감상 완료" : "✓ 같이 봄";
+    };
+    const setRecapWatched = (id, watched) => {
+      if (!id) return;
+      if (watched) recapWatched.add(id); else recapWatched.delete(id);
+      saveRecapWatched();
+      document.querySelectorAll(`[data-watched-id="${CSS.escape ? CSS.escape(id) : id}"]`).forEach(btn => syncWatchedBtnUi(btn, watched));
+    };
+    const createWatchedToggleBtn = (id, cls = "spotlight-btn watched-toggle-btn") => {
+      const btn = button(cls, null, ev => {
+        ev?.stopPropagation?.();
+        ev?.preventDefault?.();
+        setRecapWatched(id, !recapWatched.has(id));
+      });
+      btn.dataset.watchedId = id;
+      syncWatchedBtnUi(btn, recapWatched.has(id));
+      return btn;
+    };
     const loadRecapPicks = () => {
+      recapPicks.clear();
       try {
         const raw = localStorage.getItem(recapPicksStorageKey);
         if (raw) {
@@ -587,6 +623,18 @@
       }
     };
     loadRecapPicks();
+    loadRecapWatched();
+    window.addEventListener("storage", ev => {
+      if (ev.key === recapPicksStorageKey) {
+        loadRecapPicks();
+        renderRecapPicksTray();
+        document.querySelectorAll("[data-pick-id]").forEach(btn => syncPickBtnUi(btn, recapPicks.has(btn.dataset.pickId)));
+        if (picksOnlyFilter) renderList();
+      } else if (ev.key === recapWatchedStorageKey) {
+        loadRecapWatched();
+        document.querySelectorAll("[data-watched-id]").forEach(btn => syncWatchedBtnUi(btn, recapWatched.has(btn.dataset.watchedId)));
+      }
+    });
     const saveRecapPicks = () => {
       try { localStorage.setItem(recapPicksStorageKey, JSON.stringify([...recapPicks.values()].slice(0, 60))); } catch {}
     };
@@ -638,14 +686,59 @@
         activeWrap = wrap;
         setBtnIconLabel(btn, "close", "미리보기 닫기", "tiny");
         btn.setAttribute("aria-pressed", "true");
+        if (state.selected && model.broadcastMap.has(state.selected)) setRecapWatched(state.selected, true);
+        else setRecapWatched(`yt:${vid}`, true);
       });
       setBtnIconLabel(btn, "play", "미리보기", "tiny");
       btn.setAttribute("aria-pressed", "false");
       return btn;
     };
-    const makePickMeta = (id, kind, label, broadcastId = "", videoId = "") => ({
-      id, kind, label: String(label || id).slice(0, 80), broadcastId, videoId, at: Date.now()
-    });
+    const makePickMeta = (id, kind, label, broadcastId = "", videoId = "") => {
+      const bObj = broadcastId && model.broadcastMap.has(broadcastId) ? model.broadcastMap.get(broadcastId) : null;
+      const date = bObj?.broadcastDate || (videoId ? (collectedEdits().find(x => x.videoId === videoId)?.publishedDate || "") : "");
+      const thumbUrl = videoId ? `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg` : "";
+      return { id, kind, label: String(label || id).slice(0, 80), broadcastId, videoId, date, thumbUrl, at: Date.now() };
+    };
+    const openRecapAwardsDialog = () => {
+      let dlg = $("recap-awards-dialog");
+      if (!dlg) {
+        dlg = document.createElement("dialog");
+        dlg.id = "recap-awards-dialog";
+        dlg.className = "recap-awards-dialog";
+        dlg.setAttribute("aria-labelledby", "recap-awards-title");
+        document.body.append(dlg);
+      }
+      dlg.replaceChildren();
+      const head = el("div", "recap-awards-head");
+      const h2 = el("h2", "", `🏆 올해의 결산 픽 보드 (${recapPicks.size}개)`);
+      h2.id = "recap-awards-title";
+      const closeBtn = button("spotlight-btn", "닫기 ×", () => { try { dlg.close(); } catch { dlg.removeAttribute("open"); } });
+      head.append(h2, closeBtn);
+      dlg.append(head);
+      const body = el("div", "recap-awards-body");
+      const sorted = [...recapPicks.values()].sort((a, b) => String(a.date || "9999").localeCompare(String(b.date || "9999")));
+      const grid = el("div", "recap-awards-grid");
+      for (const entry of sorted) {
+        const card = el("article", "recap-awards-card");
+        const tUrl = entry.thumbUrl || (entry.videoId ? `https://i.ytimg.com/vi/${entry.videoId}/mqdefault.jpg` : "");
+        if (tUrl) {
+          const img = el("img", "recap-awards-thumb");
+          img.src = tUrl; img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+          card.append(img);
+        }
+        const meta = el("div", "recap-awards-meta", entry.date ? entry.date.replaceAll("-", ".") : (entry.kind === "edit" ? "YouTube 편집본" : "방송 기록"));
+        card.append(meta, el("h3", "recap-awards-title", entry.label || entry.id));
+        const acts = el("div", "recap-awards-actions");
+        acts.append(button("spotlight-btn", "바로 보기", () => { try { dlg.close(); } catch { dlg.removeAttribute("open"); } jumpToPick(entry); }));
+        acts.append(button("spotlight-btn", "제거", () => { toggleRecapPick(entry); if (recapPicks.size) openRecapAwardsDialog(); else try { dlg.close(); } catch {} }));
+        card.append(acts);
+        grid.append(card);
+      }
+      body.append(grid);
+      dlg.append(body);
+      if (typeof dlg.showModal === "function" && !dlg.open) { try { dlg.showModal(); } catch { dlg.setAttribute("open", ""); } }
+      else dlg.setAttribute("open", "");
+    };
     const syncPickBtnUi = (btn, picked) => {
       btn.setAttribute("aria-pressed", String(picked));
       if (btn.classList.contains("qd-pick-btn")) {
@@ -763,6 +856,8 @@
         list.append(chip);
       }
       const actions = el("div", "recap-picks-actions");
+      const boardBtn = button("spotlight-btn is-award-btn", "🏆 결산 픽 보드", () => openRecapAwardsDialog());
+      actions.append(boardBtn);
       const filterBtn = button("spotlight-btn", picksOnlyFilter ? "전체 영상 보기" : "픽만 모아보기", () => {
         picksOnlyFilter = !picksOnlyFilter;
         renderRecapPicksTray();
@@ -4639,6 +4734,7 @@
           const stPreviewBtn = createInlineYoutubePreviewControl(e.videoId || e.url, 0, actions, "secondary-link inline-yt-trigger");
           if (stPreviewBtn) actions.append(stPreviewBtn);
           actions.append(createPickToggleBtn(makePickMeta(`yt:${e.videoId || e.url}`, "edit", stripChannelPrefix(e.title), "", e.videoId || "")));
+          actions.append(createWatchedToggleBtn(`yt:${e.videoId || e.url}`, "secondary-link watched-toggle-btn"));
           const seenOriginUrls=new Set();
           const originBtns=[];
           const playableSourceReplays=(e.sourceReplays||[]).filter(sr=>sr?.url&&sr.playbackStatus!=="restricted");
@@ -4896,6 +4992,7 @@
         if (prevBtnEl) actions.append(prevBtnEl);
       }
       actions.append(createPickToggleBtn(makePickMeta(b.id, "broadcast", stripChannelPrefix(copy.title), b.id, selYtId || "")));
+      actions.append(createWatchedToggleBtn(b.id, "secondary-link watched-toggle-btn"));
       if (isLoopbackStudio && b?.id) {
         const editBtn = el("a", "secondary-link", "✏️ 이 방송 편집 ↗");
         editBtn.href = `../studio/?tab=curation&broadcast=${encodeURIComponent(b.id)}`;
@@ -4950,6 +5047,26 @@
           chWrap.append(row);
         }
         $("scene-list").prepend(chWrap);
+      }
+      if($("scene-picker").hidden && !verifiedVod && !(b.links?.youtubeReplays||[]).some(r=>r?.url&&r.playbackStatus!=="restricted") && !(b.links?.edits||[]).some(ed=>ed&&ed.matchStatus!=="held")){
+        $("scene-picker").hidden=false;
+        $("scenes-title").textContent="기억 복원 기록";
+        $("scene-count").textContent="다시보기 미보존";
+        const recBox=el("div","recap-memory-recovery");
+        recBox.append(el("p","recap-memory-recovery-note",b.whatHappened||b.whyWatch||"저작권·같이보기 등으로 다시보기가 남아 있지 않은 회차입니다. 당시 방제·전환 기록으로 추억을 확인하세요."));
+        const segItems=Array.isArray(b.contentChanges)&&b.contentChanges.length?b.contentChanges:(Array.isArray(b.contentSegments)?b.contentSegments:[]);
+        if(segItems.length){
+          const ul=el("ul","recap-memory-list");
+          for(const ch of segItems.slice(0,8)){
+            const li=el("li");
+            const tRaw=Number.isFinite(ch.startSeconds)?compactSeconds(ch.startSeconds):(typeof ch.at==="string"&&ch.at.includes("T")?ch.at.slice(11,16):"");
+            if(tRaw)li.append(el("span","recap-memory-time",tRaw));
+            li.append(el("span","",[ch.category?V.categoryLabel(ch.category):"",ch.title||ch.gameTitle||""].filter(Boolean).join(" · ")||"기록 변경"));
+            ul.append(li);
+          }
+          recBox.append(ul);
+        }
+        $("scene-list").replaceChildren(recBox);
       }
       panel.classList.toggle("is-compact-sheet",!pairedVisible&&$("scene-picker").hidden);
       const outside=b.time+D.DAY/2<state.viewStart||b.time+D.DAY/2>=state.viewEnd;$("selection-outside").hidden=!outside;if($("return-to-map-point")){$("return-to-map-point").disabled=!outside;$("return-to-map-point").hidden=!outside;}const index=rows.findIndex(x=>x.id===b.id);$("selection-position").textContent=`${index+1} / ${rows.length}`;$("previous-broadcast").disabled=!V.adjacent(rows,b.id,-1);$("next-broadcast").disabled=!V.adjacent(rows,b.id,1);
@@ -5028,6 +5145,7 @@
         const acts = el("div", "atlas-spotlight-actions");
         const navRow = el("div", "spotlight-nav-row");
         navRow.append(createPickToggleBtn(makePickMeta(`yt:${standalone.videoId || standalone.url}`, "edit", stripChannelPrefix(standalone.title), "", standalone.videoId || "")));
+        navRow.append(createWatchedToggleBtn(`yt:${standalone.videoId || standalone.url}`, "spotlight-btn watched-toggle-btn"));
         const closeBtn = button("spotlight-btn is-close", null, () => { spotlightDismissed = true; box.hidden = true; });
         closeBtn.setAttribute("aria-label", "미리보기 닫기"); closeBtn.append(icon("close", "tiny"));
         navRow.append(closeBtn);
@@ -5124,6 +5242,7 @@
       navRow.append(steps);
       const spYt = topEdit?.videoId || extractYoutubeVideoId(topEdit?.url) || rep?.videoId || extractYoutubeVideoId(rep?.url) || null;
       navRow.append(createPickToggleBtn(makePickMeta(b.id, "broadcast", stripChannelPrefix(copy.title), b.id, spYt || "")));
+      navRow.append(createWatchedToggleBtn(b.id, "spotlight-btn watched-toggle-btn"));
       const closeBtn = button("spotlight-btn is-close", null, () => { spotlightDismissed = true; box.hidden = true; });
       closeBtn.setAttribute("aria-label", "미리보기 닫기"); closeBtn.append(icon("close", "tiny"));
       navRow.append(closeBtn);

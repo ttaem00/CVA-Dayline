@@ -35,6 +35,13 @@ export const MIN_VERIFIED_ALIGNED_SPAN_SEC = 35;
 export const MIN_COMPILATION_DISTINCT_GRAMS = 40;
 export const MIN_COMPILATION_ALIGNED_CUES = 4;
 export const MIN_COMPILATION_ALIGNED_SPAN_SEC = 12;
+export const MIN_TARGETED_LOCAL_DISTINCT_GRAMS = 32;
+export const MIN_TARGETED_LOCAL_ALIGNED_CUES = 4;
+export const MIN_TARGETED_LOCAL_ALIGNED_SPAN_SEC = 12;
+export const MIN_SHORT_DISTINCT_GRAMS = 24;
+export const MIN_SHORT_ALIGNED_CUES = 3;
+export const MIN_SHORT_ALIGNED_SPAN_SEC = 7;
+const SHORT_STAGE_LOOKBACK_DAYS = 45;
 
 const SAFE_YTDLP_SUB_ARGS = [
   '--ignore-config',
@@ -310,13 +317,17 @@ function* indexedEdits(edits, sources, sourceInfo, recapWindow) {
         if ((item.previousComparedSet?.has?.(key) && !item.promotedSourceSet?.has?.(key)) || item.excludedSourceKeySet?.has?.(key)) continue;
         if (meta.broadcast?.broadcastKey && item.excludedBroadcastKeySet?.has?.(meta.broadcast.broadcastKey)) continue;
         if (meta.broadcast && (isScheduleOrFragmentBroadcast(meta.broadcast) ||
-            (!isNominatedSource && item.hasBroadcastCategoryConflict(meta.broadcast)) || startsAfterUpload(item.edit, meta.broadcast))) continue;
+            (!isNominatedSource && !item.knownDatesOnly && item.hasBroadcastCategoryConflict(meta.broadcast)) || startsAfterUpload(item.edit, meta.broadcast))) continue;
+        if (item.knownDatesOnly && !item.knownDatesOnly.has(meta.date)) continue;
         const { startDate, endDate } = item.calWin;
-        if (startDate && endDate && (meta.date < startDate || meta.date > endDate)) continue;
+        if (!item.knownDatesOnly && startDate && endDate && (meta.date < startDate || meta.date > endDate)) continue;
         const diff = dateDiffDays(item.edit.publishedOn, meta.date);
-        if (diff == null || diff < 0 || diff > EXTENDED_STAGE_LOOKBACK_DAYS) continue;
+        const maxLookback = item.edit.isShort && !isNominatedSource && !item.knownDatesOnly
+          ? SHORT_STAGE_LOOKBACK_DAYS
+          : EXTENDED_STAGE_LOOKBACK_DAYS;
+        if (diff == null || diff < 0 || diff > maxLookback) continue;
         // In a recap all eligible dates must compete, even across the ordinary 120-day cutoff.
-        const scope = recapWindow || diff <= PRIMARY_STAGE_LOOKBACK_DAYS ? primary : older;
+        const scope = recapWindow || item.knownDatesOnly || diff <= PRIMARY_STAGE_LOOKBACK_DAYS ? primary : older;
         scope.set(key, meta.date);
         batchSources.set(key, sources.get(key));
       }
@@ -596,13 +607,22 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
   rejectTies = false,
   broadcastKeys = null,
   maxIntervalsPerSource = 16,
+  minDistinctGramsOverride = null,
+  minAlignedCuesOverride = null,
+  minAlignedSpanSecOverride = null,
 } = {}) {
   if (!Array.isArray(editCues) || !editCues.length || !invertedGrams?.size) return [];
   const calWin = parseCompilationCalendarWindow(title, publishedOn);
   const useCompilationGate = Boolean(calWin.isCompilation && calWin.startDate && calWin.endDate);
-  const minFinalDistinctGrams = useCompilationGate ? MIN_COMPILATION_DISTINCT_GRAMS : MIN_VERIFIED_DISTINCT_GRAMS;
-  const minFinalAlignedCues = useCompilationGate ? MIN_COMPILATION_ALIGNED_CUES : MIN_VERIFIED_ALIGNED_CUES;
-  const minFinalAlignedSpanSec = useCompilationGate ? MIN_COMPILATION_ALIGNED_SPAN_SEC : MIN_VERIFIED_ALIGNED_SPAN_SEC;
+  const minFinalDistinctGrams = Number.isFinite(Number(minDistinctGramsOverride))
+    ? Number(minDistinctGramsOverride)
+    : (useCompilationGate ? MIN_COMPILATION_DISTINCT_GRAMS : MIN_VERIFIED_DISTINCT_GRAMS);
+  const minFinalAlignedCues = Number.isFinite(Number(minAlignedCuesOverride))
+    ? Number(minAlignedCuesOverride)
+    : (useCompilationGate ? MIN_COMPILATION_ALIGNED_CUES : MIN_VERIFIED_ALIGNED_CUES);
+  const minFinalAlignedSpanSec = Number.isFinite(Number(minAlignedSpanSecOverride))
+    ? Number(minAlignedSpanSecOverride)
+    : (useCompilationGate ? MIN_COMPILATION_ALIGNED_SPAN_SEC : MIN_VERIFIED_ALIGNED_SPAN_SEC);
   const commonOpts = {
     sourceDates,
     publishedOn,
@@ -1628,6 +1648,7 @@ export async function runRecapCaptions(workspaceDir, {
 export async function runVodMatchVtt(workspaceDir, {
   maxEdits = Infinity,
   maxReplays = Infinity,
+  maxFetches = null,
   months = 12,
   rootDir = undefined,
   nowMs = Date.now(),
@@ -1724,7 +1745,15 @@ export async function runVodMatchVtt(workspaceDir, {
   const store = await openDaylineStore(workspaceDir, { rootDir });
   try {
     const startVersion = recapWindow && store.sqlite.prepare('PRAGMA data_version').get().data_version;
-    const [{ results: recordRows }, { results: videoRows }, { results: existingRelRows }] = await Promise.all([
+    let includeShorts = true;
+    try {
+      const cfgRaw = await readFile(paths.configPath, 'utf8');
+      const cfg = JSON.parse(cfgRaw || '{}');
+      if (cfg?.streamer?.includeShorts === false) includeShorts = false;
+    } catch {
+      includeShorts = true;
+    }
+    const [{ results: recordRows }, { results: videoRows }, { results: existingRelRows }, { results: existingIvVideoRows }] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
          FROM broadcast_records WHERE local_date >= ? AND ended_ms <= ? ORDER BY local_date DESC`
@@ -1742,7 +1771,11 @@ export async function runVodMatchVtt(workspaceDir, {
       store.DB.prepare(
         `SELECT video_id, local_date, relation, evidence FROM dayline_archive_relations WHERE platform = 'youtube'`
       ).all(),
+      store.DB.prepare(
+        `SELECT DISTINCT edit_video_id FROM dayline_vodmatch_intervals WHERE edit_platform = 'youtube' AND status = 'verified'`
+      ).all(),
     ]);
+    const hasVerifiedIntervalSet = new Set((existingIvVideoRows || []).map((r) => r.edit_video_id).filter(Boolean));
 
     const broadcasts = (recordRows || []).map((r) => {
       let details = {};
@@ -1802,6 +1835,10 @@ export async function runVodMatchVtt(workspaceDir, {
       if (item.videoKind === 'youtube_full_replay' || item.videoKind === 'full_replay') {
         replays.push(item);
       } else if (item.videoKind === 'youtube_edit' && !meta.isShort) {
+        item.isShort = false;
+        edits.push(item);
+      } else if (includeShorts && (item.videoKind === 'youtube_short' || meta.isShort)) {
+        item.isShort = true;
         edits.push(item);
       }
     }
@@ -2065,7 +2102,8 @@ export async function runVodMatchVtt(workspaceDir, {
       return true;
     }
     const chapterLinks = new Map();
-    const unmatchedEdits = edits
+    const targetedEditDatesMap = new Map();
+    const unmatchedEditsPool = edits
       .filter(e => !recapWindow?.reviewedEditIds || recapWindow.reviewedEditIds.has(e.videoId))
       .filter(e => !e.meta.managerLocked && !e.meta.withdrawn && (reverify || !isLockedNonStreamEdit(e.meta, e.title)))
       .filter(edit => {
@@ -2074,6 +2112,23 @@ export async function runVodMatchVtt(workspaceDir, {
         if (canExtend(edit,links)) return true;
         if (meta.vodmatchIntervalOnly && attemptLedger?._comparisons?.[videoId] && !reverify) {
           return false;
+        }
+        // Allow already-linked non-short edits that lack verified intervals to acquire exact timestamps
+        // via targeted local alignment without altering their broadcast attribution.
+        if (
+          !edit.isShort
+          && !hasVerifiedIntervalSet.has(videoId)
+          && ['verified_broadcast', 'date_only', 'multi_broadcast', 'inferred'].includes(matchStatus)
+          && playbackStatus === 'playable'
+        ) {
+          const linkedDates = [...new Set([
+            ...links.filter((r) => r.relation === 'broadcast_edit').map((r) => r.local_date),
+            ...(Array.isArray(meta.broadcastDates) ? meta.broadcastDates : []),
+          ].filter(Boolean))];
+          if (linkedDates.length > 0 && linkedDates.length <= 4) {
+            targetedEditDatesMap.set(videoId, new Set(linkedDates));
+            return true;
+          }
         }
         if (matchStatus !== 'inferred') {
           if (matchStatus === 'held' && recapWindow?.reviewedEditIds?.has(videoId)) return true;
@@ -2095,8 +2150,24 @@ export async function runVodMatchVtt(workspaceDir, {
             protectedCuration(sources[0].broadcastKey)) return false;
         chapterLinks.set(videoId, link);
         return true;
-      })
-      .slice(0, Number.isFinite(Number(maxEdits)) ? Math.max(0, Number(maxEdits)) : edits.length);
+      });
+    const sortByTargetedAndDate = (a, b) => {
+      const aTargeted = targetedEditDatesMap.has(a.videoId) ? 1 : 0;
+      const bTargeted = targetedEditDatesMap.has(b.videoId) ? 1 : 0;
+      if (aTargeted !== bTargeted) return bTargeted - aTargeted;
+      return String(b.publishedOn || '').localeCompare(String(a.publishedOn || ''));
+    };
+    const rawUnmatchedLong = unmatchedEditsPool.filter((e) => !e.isShort).sort(sortByTargetedAndDate);
+    const rawUnmatchedShort = unmatchedEditsPool.filter((e) => e.isShort).sort(sortByTargetedAndDate);
+    const interleavedEdits = [];
+    let li = 0;
+    let si = 0;
+    while (li < rawUnmatchedLong.length || si < rawUnmatchedShort.length) {
+      for (let k = 0; k < 4 && li < rawUnmatchedLong.length; k += 1) interleavedEdits.push(rawUnmatchedLong[li++]);
+      if (si < rawUnmatchedShort.length) interleavedEdits.push(rawUnmatchedShort[si++]);
+    }
+    const unmatchedEdits = interleavedEdits
+      .slice(0, Number.isFinite(Number(maxEdits)) ? Math.max(0, Number(maxEdits)) : interleavedEdits.length);
 
     const captionTargetIds = unmatchedEdits.map((e) => e.videoId);
     const captionTargetSet = new Set(captionTargetIds);
@@ -2577,21 +2648,83 @@ export async function runVodMatchVtt(workspaceDir, {
     }
 
     if (!vttByVideoId && unmatchedEdits.length > 0 && (editYtDlp || replayYtDlp)) {
-      const fetchBudget = { remaining: incremental ? 12 : 250 };
-      if (editYtDlp) {
-        for (const edit of unmatchedEdits) {
-          if (fetchBudget.remaining <= 0 || runnerBlocked) break;
-          if (vttIndex?.has(edit.videoId)) continue;
-          captionRequestedSet.add(edit.videoId);
-          await fetchWithCooldown(edit.videoId, edit.publishedOn, editYtDlp, { vttIndex, fetchBudget, metadataOnly: true });
+      const effectiveBudget = Number.isFinite(Number(maxFetches)) && Number(maxFetches) > 0
+        ? Math.floor(Number(maxFetches))
+        : (incremental
+            ? (unmatchedEdits.length > 15 ? Math.min(200, Math.max(60, unmatchedEdits.length * 2)) : 24)
+            : 300);
+      const fetchBudget = { remaining: effectiveBudget };
+      const fetchQueue = [];
+      const queuedIds = new Set();
+      const pushFetch = (kind, item) => {
+        if (!item?.videoId || queuedIds.has(item.videoId) || vttIndex?.has(item.videoId)) return false;
+        queuedIds.add(item.videoId);
+        fetchQueue.push({ kind, item });
+        return true;
+      };
+      const candidateReplaysForEdit = (edit, limit = 3) => {
+        if (!replayYtDlp || limit <= 0) return;
+        const job = editJobsMap.get(edit.videoId);
+        const targetedDates = targetedEditDatesMap.get(edit.videoId) || null;
+        const maxLag = edit.isShort ? SHORT_STAGE_LOOKBACK_DAYS : PRIMARY_STAGE_LOOKBACK_DAYS;
+        let added = 0;
+        const tryPush = (rep) => {
+          if (added >= limit || !rep?.videoId) return;
+          if (pushFetch('replay', rep)) added += 1;
+        };
+        if (targetedDates) {
+          for (const rep of priorityReplays) {
+            if (added >= limit) break;
+            const bDate = replayBroadcastMap.get(rep.videoId)?.date || '';
+            if (bDate && targetedDates.has(bDate)) tryPush(rep);
+          }
+        }
+        if (job?.sources?.length) {
+          for (const s of job.sources) {
+            if (added >= limit) break;
+            tryPush(s.replay);
+          }
+        }
+        if (added >= limit || !edit.publishedOn) return;
+        const causal = [];
+        for (const rep of priorityReplays) {
+          if (vttIndex?.has(rep.videoId) || queuedIds.has(rep.videoId)) continue;
+          const bDate = replayBroadcastMap.get(rep.videoId)?.date || rep.publishedOn || '';
+          const diff = dateDiffDays(edit.publishedOn, bDate);
+          if (diff != null && diff >= 0 && diff <= maxLag) causal.push({ rep, diff });
+        }
+        causal.sort((a, b) => a.diff - b.diff);
+        for (const { rep } of causal) {
+          if (added >= limit) break;
+          tryPush(rep);
+        }
+      };
+      // 1) Give already-cached edits their missing candidate replay VTTs first.
+      for (const edit of unmatchedEdits) {
+        if (vttIndex?.has(edit.videoId)) candidateReplaysForEdit(edit, 3);
+      }
+      // 2) Interleave each uncached edit (long-form before Shorts) with its causal candidate replays.
+      for (const edit of unmatchedEdits) {
+        if (!vttIndex?.has(edit.videoId)) {
+          if (editYtDlp) pushFetch('edit', edit);
+          candidateReplaysForEdit(edit, edit.isShort ? 2 : 3);
         }
       }
+      // 3) Append remaining uncached priority replays.
       if (replayYtDlp) {
-        for (const rep of priorityReplays) {
-          if (fetchBudget.remaining <= 0 || runnerBlocked) break;
-          if (vttIndex?.has(rep.videoId)) continue;
-          sourceReplayRequestedSet.add(rep.videoId);
-          await fetchWithCooldown(rep.videoId, rep.publishedOn, replayYtDlp, { vttIndex, fetchBudget, metadataOnly: true });
+        for (const rep of priorityReplays) pushFetch('replay', rep);
+      }
+      for (const { kind, item } of fetchQueue) {
+        if (fetchBudget.remaining <= 0 || runnerBlocked) break;
+        if (vttIndex?.has(item.videoId)) continue;
+        if (kind === 'edit') {
+          if (!editYtDlp) continue;
+          captionRequestedSet.add(item.videoId);
+          await fetchWithCooldown(item.videoId, item.publishedOn, editYtDlp, { vttIndex, fetchBudget, metadataOnly: true });
+        } else {
+          if (!replayYtDlp) continue;
+          sourceReplayRequestedSet.add(item.videoId);
+          await fetchWithCooldown(item.videoId, item.publishedOn, replayYtDlp, { vttIndex, fetchBudget, metadataOnly: true });
         }
       }
     }
@@ -2608,7 +2741,7 @@ export async function runVodMatchVtt(workspaceDir, {
       if (!edit.publishedOn || !hasCachedVtt(edit.videoId)) continue;
       const vtt = await fetchVideoVttText(edit.videoId, { workspaceDir, vttCacheDir, vttByVideoId, vttIndex });
       const editCues = parseVttCues(vtt);
-      if (editCues.length < 4) continue;
+      if (editCues.length < (edit.isShort ? 3 : 4)) continue;
       const calWin = parseCompilationCalendarWindow(edit.title, edit.publishedOn);
       const compilationEdit = calWin.isCompilation;
       const hasBroadcastCategoryConflict = categoryConflictFor(edit, compilationEdit);
@@ -2646,6 +2779,7 @@ export async function runVodMatchVtt(workspaceDir, {
         calWin,
         compilationEdit,
         hasBroadcastCategoryConflict,
+        knownDatesOnly: targetedEditDatesMap.get(edit.videoId) || null,
         nominatedBroadcastKeySet,
         nominatedReplayIdSet,
         controlBroadcastKeySet,
@@ -2804,7 +2938,9 @@ export async function runVodMatchVtt(workspaceDir, {
     let pendingNominatedEditsCount = 0;
 
     for (const item of indexedEdits(activeEditItems, sourceCuesByKey, sourceMetaByKey, recapWindow)) {
-      const { edit, editCues, calWin, compilationEdit, grams, index, primary, older } = item;
+      const { edit, editCues, calWin, compilationEdit, knownDatesOnly, grams, index, primary, older } = item;
+      const isShortEdit = Boolean(edit.isShort);
+      const isTargetedLocal = Boolean(knownDatesOnly && knownDatesOnly.size > 0);
       editsWithSources++;
       comparedEditSet.add(edit.videoId);
       const comparableSourceSet = new Set([...primary.keys(), ...older.keys()]);
@@ -2826,9 +2962,18 @@ export async function runVodMatchVtt(workspaceDir, {
           sourceDates,
           publishedOn: edit.publishedOn,
           title: edit.title,
-          maxMatches: compilationEdit ? 8 : 6,
-          rejectTies: Boolean(recapWindow),
+          maxMatches: isShortEdit ? 2 : (compilationEdit ? 8 : 6),
+          rejectTies: Boolean(recapWindow || isShortEdit),
           broadcastKeys,
+          ...(isShortEdit ? {
+            minDistinctGramsOverride: MIN_SHORT_DISTINCT_GRAMS,
+            minAlignedCuesOverride: MIN_SHORT_ALIGNED_CUES,
+            minAlignedSpanSecOverride: MIN_SHORT_ALIGNED_SPAN_SEC,
+          } : isTargetedLocal ? {
+            minDistinctGramsOverride: MIN_TARGETED_LOCAL_DISTINCT_GRAMS,
+            minAlignedCuesOverride: MIN_TARGETED_LOCAL_ALIGNED_CUES,
+            minAlignedSpanSecOverride: MIN_TARGETED_LOCAL_ALIGNED_SPAN_SEC,
+          } : {}),
         }).map((m) => ({
           ...m,
           meta: sourceMetaByKey.get(m.sourceId),
@@ -2837,9 +2982,24 @@ export async function runVodMatchVtt(workspaceDir, {
 
       let accepted = runStage(primary);
       if (!accepted.length && older.size) accepted = runStage(older);
-      const minFinalAlignedCues = (calWin.isCompilation && calWin.startDate && calWin.endDate)
-        ? MIN_COMPILATION_ALIGNED_CUES
-        : MIN_VERIFIED_ALIGNED_CUES;
+      if (isShortEdit && accepted.length > 1) {
+        const top1 = accepted[0];
+        const top2 = accepted[1];
+        const k1 = top1.meta?.broadcast?.broadcastKey || top1.broadcastDate;
+        const k2 = top2.meta?.broadcast?.broadcastKey || top2.broadcastDate;
+        if (k1 !== k2 && top1.clusterDistinctGrams < top2.clusterDistinctGrams * 1.35) {
+          accepted = [];
+        } else {
+          accepted = [top1];
+        }
+      }
+      const minFinalAlignedCues = isShortEdit
+        ? MIN_SHORT_ALIGNED_CUES
+        : isTargetedLocal
+          ? MIN_TARGETED_LOCAL_ALIGNED_CUES
+          : (calWin.isCompilation && calWin.startDate && calWin.endDate)
+            ? MIN_COMPILATION_ALIGNED_CUES
+            : MIN_VERIFIED_ALIGNED_CUES;
       accepted = accepted.filter((m) => Number(m.nonOverlappingCues || 0) >= minFinalAlignedCues);
       if (!accepted.length) {
         unalignedComparableEdits += 1;
@@ -3078,9 +3238,10 @@ export async function runVodMatchVtt(workspaceDir, {
           // whole-edit match_status = 'inferred' while each relation/interval row retains its exact provenance.
           const previousDates = !prior && Array.isArray(edit.meta.broadcastDates) ? edit.meta.broadcastDates : [];
           const mergedDates = [...new Set([...previousDates, ...touchedDates.keys()])].sort();
-          const mergedKeys = [...new Set([...(partial?.keys || []), ...episodeBroadcastKeys])];
+          const previousKeys = !prior && isTargetedLocal && Array.isArray(edit.meta.broadcastKeys) ? edit.meta.broadcastKeys : [];
+          const mergedKeys = [...new Set([...(partial?.keys || []), ...previousKeys, ...episodeBroadcastKeys])];
           const statusVal = effSessionVerified
-            ? ((mergedKeys.length > 1 || compilationEdit) ? 'multi_broadcast' : 'verified_broadcast')
+            ? ((mergedKeys.length > 1 || mergedDates.length > 1 || compilationEdit) ? 'multi_broadcast' : 'verified_broadcast')
             : 'inferred';
           const verifiedReplayVideoIds = [...new Set([
             ...(Array.isArray(edit.meta.verifiedReplayVideoIds) ? edit.meta.verifiedReplayVideoIds : []),

@@ -3069,3 +3069,322 @@ dialog.mt-day-modal::backdrop {
 .mt-header { max-width: 100%; box-sizing: border-box; }
 .mt-header-actions:has(#timeline-viewer-toggle, #timeline-studio-link) .mt-channel-pill { width: 32px; padding: 0; }
 .mt-header-actions:has(#timeline-viewer-toggle, #timeline-studio-link) .mt-channel-pill-label { display: none; }
+
+/* Year-end recap showrunner tools, inline preview, scene jumps, watched/picked badges & awards board */
+.mt-recap-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.mt-recap-tool-btn:hover { border-color: var(--accent); color: var(--accent); }
+.mt-recap-tool-btn[aria-pressed="true"],
+.mt-recap-tool-btn.is-award {
+  border-color: var(--amber);
+  background: rgba(var(--amber-rgb), 0.16);
+  color: var(--text);
+}
+.mt-recap-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--amber);
+  color: #1f1608;
+  font-size: 11px;
+  font-weight: 800;
+}
+.mt-card.is-recap-picked .mt-card-surface {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 2px rgba(var(--amber-rgb), 0.35), var(--shadow-card);
+}
+.mt-card.is-recap-watched:not(.is-active):not(:hover) .mt-card-frame img {
+  opacity: 0.62;
+  filter: saturate(0.75);
+}
+.mt-card-recap-badges {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 4;
+  display: inline-flex;
+  gap: 3px;
+  pointer-events: none;
+}
+.mt-card-recap-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+}
+.mt-card-recap-badge.is-pick { background: #ffb44b; color: #241805; }
+.mt-card-recap-badge.is-watched { background: #10b981; color: #052e20; }
+.mt-recap-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.mt-recap-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-elev);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mt-recap-action-btn:hover { border-color: var(--accent); }
+.mt-recap-action-btn.is-pick[aria-pressed="true"] {
+  border-color: var(--amber);
+  background: rgba(var(--amber-rgb), 0.22);
+}
+.mt-recap-action-btn.is-watched[aria-pressed="true"] {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.2);
+}
+.mt-recap-action-btn.is-preview {
+  border-color: rgba(255, 51, 51, 0.55);
+  background: var(--yt-soft);
+}
+.mt-inline-player-slot:empty { display: none; }
+.mt-inline-player-wrap {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0b0f17;
+}
+.mt-inline-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface-soft);
+  font-size: 12px;
+  color: var(--muted);
+}
+.mt-inline-player-close {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mt-inline-player-frame {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  background: #000;
+}
+.mt-edit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: stretch;
+}
+.mt-edit-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 51, 51, 0.45);
+  border-radius: 10px;
+  background: var(--yt-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mt-edit-preview-btn:hover { border-color: var(--yt); }
+.mt-origin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mt-scene-jumps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.mt-scene-jump-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+}
+.mt-scene-jump-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 200px;
+  font-size: 12px;
+}
+.mt-scene-time-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mt-scene-jump-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 600;
+}
+.mt-scene-jump-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.mt-scene-seek-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-elev);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mt-scene-seek-btn.is-chzzk { border-color: rgba(0, 229, 153, 0.45); }
+.mt-scene-seek-btn.is-yt { border-color: rgba(255, 51, 51, 0.45); }
+.mt-memory-recovery-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--amber);
+  border-radius: 12px;
+  background: rgba(var(--amber-rgb), 0.08);
+}
+.mt-memory-recovery-head {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+}
+.mt-memory-recovery-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.mt-memory-change-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mt-memory-change-list li {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+}
+.mt-memory-change-time {
+  color: var(--accent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mt-picks-board-modal {
+  width: min(820px, calc(100vw - 24px));
+  max-height: min(86vh, 820px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+}
+.mt-picks-board-modal::backdrop { background: rgba(6, 10, 18, 0.68); backdrop-filter: blur(4px); }
+.mt-picks-board-body { padding: 14px 18px 18px; overflow-y: auto; max-height: 68vh; }
+.mt-picks-board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.mt-picks-board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+.mt-picks-board-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 8px;
+  background: var(--stage-bg);
+}
+.mt-picks-board-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.mt-picks-board-title { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.35; }
+.mt-picks-board-actions { display: flex; gap: 6px; margin-top: auto; }
+.mt-picks-board-note { font-size: 12px; color: var(--accent); font-weight: 700; }
+@media (max-width: 720px) {
+  .mt-edit-row { grid-template-columns: 1fr; }
+  .mt-edit-preview-btn { min-height: 32px; }
+}

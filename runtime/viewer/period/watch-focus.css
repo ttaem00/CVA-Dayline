@@ -4160,3 +4160,23 @@ body.is-presenter-mode .recap-stage-banner::after { content:'단축키 · ←/�
   body.is-presenter-mode .atlas-spotlight { grid-template-columns:120px minmax(0,1fr); }
   body.is-presenter-mode .atlas-spotlight-thumb { width:120px; }
 }
+
+/* Recap watched toggle, memory recovery block & awards board dialog */
+.watched-toggle-btn[aria-pressed="true"] { border-color:#10b981 !important; background:rgba(16,185,129,0.18) !important; }
+.is-award-btn { border-color:#f59e0b !important; background:rgba(245,158,11,0.18) !important; }
+.recap-memory-recovery { display:flex; flex-direction:column; gap:8px; padding:12px; border:1px dashed #d97706; border-radius:12px; background:rgba(245,158,11,0.08); }
+.recap-memory-recovery-note { margin:0; font-size:12px; line-height:1.5; color:var(--muted); }
+.recap-memory-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:4px; }
+.recap-memory-list li { display:flex; gap:8px; padding:5px 8px; border-radius:8px; background:var(--surface); font-size:12px; }
+.recap-memory-time { color:var(--accent); font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.recap-awards-dialog { width:min(840px, calc(100vw - 24px)); max-height:86vh; padding:0; border:1px solid var(--line); border-radius:16px; background:var(--surface); color:var(--text); box-shadow:0 24px 80px rgba(0,0,0,0.45); }
+.recap-awards-dialog::backdrop { background:rgba(6,10,18,0.68); backdrop-filter:blur(4px); }
+.recap-awards-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px; border-bottom:1px solid var(--line); }
+.recap-awards-head h2 { margin:0; font-size:17px; }
+.recap-awards-body { padding:14px 18px 18px; overflow-y:auto; max-height:68vh; }
+.recap-awards-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:10px; }
+.recap-awards-card { display:flex; flex-direction:column; gap:6px; padding:10px; border:1px solid var(--line); border-radius:12px; background:var(--surface-soft); }
+.recap-awards-thumb { width:100%; aspect-ratio:16/9; object-fit:cover; border-radius:8px; }
+.recap-awards-meta { font-size:11px; color:var(--muted); }
+.recap-awards-title { margin:0; font-size:13px; font-weight:700; line-height:1.35; }
+.recap-awards-actions { display:flex; gap:6px; margin-top:auto; }
