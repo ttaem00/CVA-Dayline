@@ -15,6 +15,13 @@ import {
   normalizeHoldCandidateRoles,
 } from './vodmatch-candidates.mjs';
 import { ensureYtDlpBinary } from './ytdlp-bootstrap.mjs';
+import {
+  buildAudioShingleIndex,
+  ensureAudioDescriptors,
+  probeFfmpegAvailable,
+  readCachedAudioDescriptors,
+  searchAudioSources,
+} from './vodmatch-audio.mjs';
 
 const defaultExecFile = promisify(nodeExecFile);
 const DAY_MS = 86_400_000;
@@ -24,7 +31,32 @@ const REPLAY_PAIR_EXPLICIT_LOOKBACK_DAYS = 730;
 const REPLAY_PAIR_WINDOW_LOOKBACK_DAYS = 90;
 
 export const DEFAULT_GRAM_SIZE = 8;
+export const DEFAULT_PHONETIC_GRAM_SIZE = 14;
 const MIN_SEEK_DISTINCT_GRAMS = 8;
+const BRIDGE_MAX_GAP_SEC = 2.0;
+
+const CHOSEONG_MAP = ['g', 'K', 'n', 'd', 'T', 'r', 'm', 'b', 'P', 's', 'S', '', 'j', 'C', 'c', 'k', 't', 'p', 'h'];
+const JUNGSEONG_MAP = ['a', 'e', 'A', 'E', 'o', 'e', 'O', 'E', 'o', 'a', 'W', 'W', 'y', 'u', 'e', 'W', 'i', 'u', 'U', 'i', 'i'];
+const JONGSEONG_MAP = ['', 'k', 'k', 'k', 'n', 'n', 'n', 't', 'l', 'k', 'm', 'l', 'l', 'l', 'p', 'l', 'm', 'p', 'p', 't', 't', 'G', 't', 't', 'k', 't', 'p', 't'];
+
+/** Decompose Hangul syllables into ASR-tolerant phonetic Jamo tokens. */
+export function foldKoreanPhonetic(norm) {
+  const s = String(norm || '');
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      const idx = code - 0xac00;
+      const cho = Math.floor(idx / 588);
+      const jung = Math.floor((idx % 588) / 28);
+      const jong = idx % 28;
+      out += CHOSEONG_MAP[cho] + JUNGSEONG_MAP[jung] + JONGSEONG_MAP[jong];
+    } else if ((code >= 48 && code <= 57) || (code >= 97 && code <= 122)) {
+      out += s[i];
+    }
+  }
+  return out;
+}
 export const DEFAULT_STEP = 1;
 export const DEFAULT_MAX_POSTINGS = 15;
 export const DEFAULT_BUCKET_SECONDS = 6;
@@ -91,10 +123,10 @@ export function normalizeCaptionText(text) {
     .replace(/[^0-9a-z\uac00-\ud7a3]+/g, '');
 }
 
-const EXPLICIT_STANDALONE_TITLE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|커버\s*곡|노래\s*커버|공지\s*영상|\bQ\s*&\s*A\b/i;
+const EXPLICIT_STANDALONE_TITLE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|\boriginal\s*song\b|\bofficial\s*mv\b|커버\s*곡|노래\s*커버|공지\s*영상|\bQ\s*&\s*A\b/i;
 
 function isLockedNonStreamEdit(meta, title) {
-  return Boolean(meta?.agentStandaloneLocked && EXPLICIT_STANDALONE_TITLE_RE.test(String(title || '')));
+  return EXPLICIT_STANDALONE_TITLE_RE.test(String(title || ''));
 }
 
 export function isScheduleOrFragmentBroadcast(b) {
@@ -215,7 +247,24 @@ function iterCharGrams(norm, gramSize = DEFAULT_GRAM_SIZE, step = 1) {
   return out;
 }
 
-function iterBridgedPairGrams(cues, index, gramSize = DEFAULT_GRAM_SIZE, step = 1, maxGapSec = 1.5) {
+function iterPhoneticGrams(norm, gramSize = DEFAULT_PHONETIC_GRAM_SIZE, step = 2) {
+  const folded = foldKoreanPhonetic(norm);
+  if (!folded || folded.length < gramSize) return [];
+  const out = [];
+  const s = Math.max(1, Number(step) || 1);
+  for (let pos = 0; pos <= folded.length - gramSize; pos += s) {
+    out.push(`p:${folded.slice(pos, pos + gramSize)}`);
+  }
+  return out;
+}
+
+function iterDualCueGrams(norm, gramSize = DEFAULT_GRAM_SIZE, step = 1) {
+  const exact = iterCharGrams(norm, gramSize, step);
+  const phonetic = iterPhoneticGrams(norm, DEFAULT_PHONETIC_GRAM_SIZE, Math.max(1, step * 2));
+  return phonetic.length ? [...exact, ...phonetic] : exact;
+}
+
+function iterBridgedPairGrams(cues, index, gramSize = DEFAULT_GRAM_SIZE, step = 1, maxGapSec = BRIDGE_MAX_GAP_SEC) {
   const c1 = cues[index];
   const c2 = cues[index + 1];
   if (!c1?.norm || !c2?.norm) return null;
@@ -223,31 +272,49 @@ function iterBridgedPairGrams(cues, index, gramSize = DEFAULT_GRAM_SIZE, step = 
   if (!Number.isFinite(gap) || gap > maxGapSec || gap < -2) return null;
   const n1 = String(c1.norm);
   const n2 = String(c2.norm);
-  if (n1.length + n2.length < gramSize) return null;
-  const startPos = Math.max(0, n1.length - gramSize + 1);
-  const endPosExclusive = Math.min(n1.length, n1.length + n2.length - gramSize + 1);
-  if (endPosExclusive <= startPos) return null;
-  const combined = n1 + n2;
-  const s = Math.max(1, Number(step) || 1);
   const grams = [];
-  for (let pos = startPos; pos < endPosExclusive; pos += s) {
-    grams.push(combined.slice(pos, pos + gramSize));
+  if (n1.length + n2.length >= gramSize) {
+    const startPos = Math.max(0, n1.length - gramSize + 1);
+    const endPosExclusive = Math.min(n1.length, n1.length + n2.length - gramSize + 1);
+    if (endPosExclusive > startPos) {
+      const combined = n1 + n2;
+      const s = Math.max(1, Number(step) || 1);
+      for (let pos = startPos; pos < endPosExclusive; pos += s) {
+        grams.push(combined.slice(pos, pos + gramSize));
+      }
+    }
   }
+  let endSec = Math.max(Number(c1.startSec) + 0.5, Number(c2.endSec));
+  if (n1.length < 8 && n2.length < 8 && cues[index + 2]?.norm) {
+    const c3 = cues[index + 2];
+    const gap2 = Number(c3.startSec) - Number(c2.endSec);
+    if (Number.isFinite(gap2) && gap2 <= maxGapSec && gap2 >= -2) {
+      const tri = n1 + n2 + String(c3.norm);
+      if (tri.length >= gramSize) {
+        const s = Math.max(1, Number(step) || 1);
+        for (let pos = 0; pos <= tri.length - gramSize; pos += s) {
+          grams.push(tri.slice(pos, pos + gramSize));
+        }
+        endSec = Math.max(endSec, Number(c3.endSec));
+      }
+    }
+  }
+  if (!grams.length) return null;
   return {
     grams,
     startSec: Number(c1.startSec),
-    endSec: Math.max(Number(c1.startSec) + 0.5, Number(c2.endSec)),
+    endSec,
   };
 }
 
-/** Collect the unique character n-grams present across a list of target (edit) cues (including <=1.5s adjacent bridges) for filtered indexing. */
+/** Collect the unique character 8-grams + phonetic Jamo grams across target cues (including <=2.0s 2/3-cue bridges). */
 export function collectTargetCueGrams(targetCues, gramSize = DEFAULT_GRAM_SIZE, { step = 1 } = {}) {
   const out = new Set();
   if (!Array.isArray(targetCues)) return out;
   for (let i = 0; i < targetCues.length; i += 1) {
     const c = targetCues[i];
-    if (c?.norm && c.norm.length >= gramSize) {
-      for (const g of iterCharGrams(c.norm, gramSize, step)) out.add(g);
+    if (c?.norm) {
+      for (const g of iterDualCueGrams(c.norm, gramSize, step)) out.add(g);
     }
     const bridged = iterBridgedPairGrams(targetCues, i, gramSize, step);
     if (bridged) {
@@ -257,7 +324,7 @@ export function collectTargetCueGrams(targetCues, gramSize = DEFAULT_GRAM_SIZE, 
   return out;
 }
 
-/** Build an inverted character 8-gram index over source caption cues (single cues + <=1.5s adjacent cue bridges). */
+/** Build an inverted dual (char 8-gram + phonetic Jamo) index over source caption cues (single + <=2.0s 2/3-cue bridges). */
 export function indexSourceCaptionGrams(sourceCuesById, { gramSize = DEFAULT_GRAM_SIZE, allowedGrams = null } = {}) {
   const inverted = new Map();
   const filterSet = allowedGrams instanceof Set ? allowedGrams : null;
@@ -277,10 +344,10 @@ export function indexSourceCaptionGrams(sourceCuesById, { gramSize = DEFAULT_GRA
     if (!Array.isArray(cues)) continue;
     for (let cueIdx = 0; cueIdx < cues.length; cueIdx += 1) {
       const c = cues[cueIdx];
-      if (c?.norm && c.norm.length >= gramSize) {
+      if (c?.norm) {
         const seen = new Set();
         const posting = { sourceId, startSec: Number(c.startSec), endSec: Math.max(Number(c.startSec) + 0.5, Number(c.endSec)) };
-        for (const g of iterCharGrams(c.norm, gramSize, 1)) pushGram(g, posting, seen);
+        for (const g of iterDualCueGrams(c.norm, gramSize, 1)) pushGram(g, posting, seen);
       }
       const bridged = iterBridgedPairGrams(cues, cueIdx, gramSize, 1);
       if (bridged && bridged.grams.length) {
@@ -444,10 +511,9 @@ export function shortlistByOffsetBuckets(targetCues, invertedGrams, {
 
   for (let cidx = 0; cidx < targetCues.length; cidx += 1) {
     const ec = targetCues[cidx];
-    const singleOk = Boolean(ec?.norm && ec.norm.length >= gramSize);
     const estF = Number(ec?.startSec);
     const eendF = Math.max(estF + 0.5, Number(ec?.endSec));
-    const singleGrams = (singleOk && !isExcludedTime(estF, eendF)) ? iterCharGrams(ec.norm, gramSize, step) : [];
+    const singleGrams = (ec?.norm && !isExcludedTime(estF, eendF)) ? iterDualCueGrams(ec.norm, gramSize, step) : [];
     const bridged = iterBridgedPairGrams(targetCues, cidx, gramSize, step);
     const bridgedGrams = (bridged && !isExcludedTime(bridged.startSec, bridged.endSec)) ? bridged.grams : [];
     const gramPairs = [
@@ -614,19 +680,24 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
   if (!Array.isArray(editCues) || !editCues.length || !invertedGrams?.size) return [];
   const calWin = parseCompilationCalendarWindow(title, publishedOn);
   const useCompilationGate = Boolean(calWin.isCompilation && calWin.startDate && calWin.endDate);
-  const minFinalDistinctGrams = Number.isFinite(Number(minDistinctGramsOverride))
+  const hasExplicitOverride = minDistinctGramsOverride != null && Number.isFinite(Number(minDistinctGramsOverride));
+  const useWindowlessCompilation = Boolean(calWin.isCompilation && !useCompilationGate && !hasExplicitOverride);
+  const effectiveMinDate = minDate || (useWindowlessCompilation && publishedOn && /^\d{4}-\d{2}-\d{2}$/.test(String(publishedOn).slice(0, 10))
+    ? new Date(Date.parse(`${String(publishedOn).slice(0, 10)}T00:00:00Z`) - 90 * DAY_MS).toISOString().slice(0, 10)
+    : null);
+  const minFinalDistinctGrams = hasExplicitOverride
     ? Number(minDistinctGramsOverride)
-    : (useCompilationGate ? MIN_COMPILATION_DISTINCT_GRAMS : MIN_VERIFIED_DISTINCT_GRAMS);
-  const minFinalAlignedCues = Number.isFinite(Number(minAlignedCuesOverride))
+    : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_DISTINCT_GRAMS : MIN_VERIFIED_DISTINCT_GRAMS);
+  const minFinalAlignedCues = (minAlignedCuesOverride != null && Number.isFinite(Number(minAlignedCuesOverride)))
     ? Number(minAlignedCuesOverride)
-    : (useCompilationGate ? MIN_COMPILATION_ALIGNED_CUES : MIN_VERIFIED_ALIGNED_CUES);
-  const minFinalAlignedSpanSec = Number.isFinite(Number(minAlignedSpanSecOverride))
+    : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_ALIGNED_CUES : MIN_VERIFIED_ALIGNED_CUES);
+  const minFinalAlignedSpanSec = (minAlignedSpanSecOverride != null && Number.isFinite(Number(minAlignedSpanSecOverride)))
     ? Number(minAlignedSpanSecOverride)
-    : (useCompilationGate ? MIN_COMPILATION_ALIGNED_SPAN_SEC : MIN_VERIFIED_ALIGNED_SPAN_SEC);
+    : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_ALIGNED_SPAN_SEC : MIN_VERIFIED_ALIGNED_SPAN_SEC);
   const commonOpts = {
     sourceDates,
     publishedOn,
-    minDate,
+    minDate: effectiveMinDate,
     isCompilation: calWin.isCompilation,
     windowStart: calWin.startDate,
     windowEnd: calWin.endDate,
@@ -681,12 +752,23 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     }
   }
 
-  return [...bySource.values()]
+  const filteredMatches = [...bySource.values()]
     .filter((agg) =>
       agg.clusterDistinctGrams >= minFinalDistinctGrams &&
       agg.nonOverlappingCues >= minFinalAlignedCues &&
       agg.alignedSpanSec >= minFinalAlignedSpanSec,
-    )
+    );
+  if (useWindowlessCompilation && filteredMatches.length === 1) {
+    const solo = filteredMatches[0];
+    if (
+      solo.clusterDistinctGrams < MIN_VERIFIED_DISTINCT_GRAMS
+      || solo.nonOverlappingCues < MIN_VERIFIED_ALIGNED_CUES
+      || solo.alignedSpanSec < MIN_VERIFIED_ALIGNED_SPAN_SEC
+    ) {
+      return [];
+    }
+  }
+  return filteredMatches
     .map((agg) => {
       const { _strongestSceneGrams, ...rest } = agg;
       // A strong video-level match can still contain an unrelated one-line seek target.
@@ -717,6 +799,34 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
       a.sourceId.localeCompare(b.sourceId),
     )
     .slice(0, maxMatches);
+}
+
+/**
+ * Collect top sub-threshold caption alignment hints (>= 6 distinct grams) to guide Stage 2 audio probing.
+ */
+export function collectCaptionAudioHints(editCues, invertedGrams, {
+  sourceDates = null,
+  publishedOn = null,
+  minDate = null,
+  minDistinctGrams = 6,
+  maxHints = 3,
+} = {}) {
+  if (!Array.isArray(editCues) || !editCues.length || !invertedGrams?.size) return [];
+  const ranked = shortlistByOffsetBuckets(editCues, invertedGrams, {
+    sourceDates,
+    publishedOn,
+    minDate,
+    minDistinctGrams,
+    minAlignedCues: 1,
+    minAlignedSpanSec: 1,
+  });
+  return ranked.slice(0, Math.max(1, maxHints)).map((h) => ({
+    sourceId: h.sourceId,
+    broadcastDate: h.broadcastDate || '',
+    offsetSeconds: h.offsetSeconds,
+    clusterDistinctGrams: h.clusterDistinctGrams,
+    nonOverlappingCues: h.nonOverlappingCues,
+  }));
 }
 
 function dateDiffDays(laterIso, earlierIso) {
@@ -1649,6 +1759,9 @@ export async function runVodMatchVtt(workspaceDir, {
   maxEdits = Infinity,
   maxReplays = Infinity,
   maxFetches = null,
+  enableAudio = true,
+  maxAudioSources = 12,
+  audioCacheDir = '',
   months = 12,
   rootDir = undefined,
   nowMs = Date.now(),
@@ -2936,6 +3049,8 @@ export async function runVodMatchVtt(workspaceDir, {
     let nominatedComparisonsExecutedCount = 0;
     let cacheOnlyComparisonsCount = 0;
     let pendingNominatedEditsCount = 0;
+    const captionHintsByEdit = new Map();
+    const vttAlignedEditIdSet = new Set();
 
     for (const item of indexedEdits(activeEditItems, sourceCuesByKey, sourceMetaByKey, recapWindow)) {
       const { edit, editCues, calWin, compilationEdit, knownDatesOnly, grams, index, primary, older } = item;
@@ -2967,8 +3082,8 @@ export async function runVodMatchVtt(workspaceDir, {
           broadcastKeys,
           ...(isShortEdit ? {
             minDistinctGramsOverride: MIN_SHORT_DISTINCT_GRAMS,
-            minAlignedCuesOverride: MIN_SHORT_ALIGNED_CUES,
-            minAlignedSpanSecOverride: MIN_SHORT_ALIGNED_SPAN_SEC,
+            minAlignedCuesOverride: 2,
+            minAlignedSpanSecOverride: 5,
           } : isTargetedLocal ? {
             minDistinctGramsOverride: MIN_TARGETED_LOCAL_DISTINCT_GRAMS,
             minAlignedCuesOverride: MIN_TARGETED_LOCAL_ALIGNED_CUES,
@@ -2982,26 +3097,53 @@ export async function runVodMatchVtt(workspaceDir, {
 
       let accepted = runStage(primary);
       if (!accepted.length && older.size) accepted = runStage(older);
-      if (isShortEdit && accepted.length > 1) {
-        const top1 = accepted[0];
-        const top2 = accepted[1];
-        const k1 = top1.meta?.broadcast?.broadcastKey || top1.broadcastDate;
-        const k2 = top2.meta?.broadcast?.broadcastKey || top2.broadcastDate;
-        if (k1 !== k2 && top1.clusterDistinctGrams < top2.clusterDistinctGrams * 1.35) {
-          accepted = [];
-        } else {
-          accepted = [top1];
+      if (isShortEdit) {
+        if (accepted.length > 1) {
+          const top1 = accepted[0];
+          const top2 = accepted[1];
+          const k1 = top1.meta?.broadcast?.broadcastKey || top1.broadcastDate;
+          const k2 = top2.meta?.broadcast?.broadcastKey || top2.broadcastDate;
+          if (k1 !== k2 && top1.clusterDistinctGrams < top2.clusterDistinctGrams * 1.35) {
+            accepted = [];
+          } else {
+            accepted = [top1];
+          }
         }
-      }
-      const minFinalAlignedCues = isShortEdit
-        ? MIN_SHORT_ALIGNED_CUES
-        : isTargetedLocal
+        // Standard Short gate: 3+ cues / 24g / 7s. Allow 2-cue burst only with >=26g / 5s & 2x runner-up dominance (already tie-filtered).
+        accepted = accepted.filter((m) => {
+          const cuesCnt = Number(m.nonOverlappingCues || 0);
+          if (cuesCnt >= MIN_SHORT_ALIGNED_CUES && m.alignedSpanSec >= MIN_SHORT_ALIGNED_SPAN_SEC) return true;
+          if (cuesCnt === 2 && m.clusterDistinctGrams >= 26 && m.alignedSpanSec >= 5.0) return true;
+          return false;
+        });
+      } else {
+        const minFinalAlignedCues = isTargetedLocal
           ? MIN_TARGETED_LOCAL_ALIGNED_CUES
           : (calWin.isCompilation && calWin.startDate && calWin.endDate)
             ? MIN_COMPILATION_ALIGNED_CUES
             : MIN_VERIFIED_ALIGNED_CUES;
-      accepted = accepted.filter((m) => Number(m.nonOverlappingCues || 0) >= minFinalAlignedCues);
+        accepted = accepted.filter((m) => Number(m.nonOverlappingCues || 0) >= minFinalAlignedCues);
+      }
       if (!accepted.length) {
+        // Save sub-threshold caption hints (>=10 grams) for Stage 2 hybrid audio confirmation.
+        const allDates = new Map([...older, ...primary]);
+        if (allDates.size) {
+          const hInv = new Map();
+          for (const gram of grams) {
+            const posts = index.get(gram);
+            if (!posts) continue;
+            const eligible = [];
+            for (const post of posts) {
+              if (allDates.has(post.sourceId)) eligible.push(post);
+              if (eligible.length > DEFAULT_MAX_POSTINGS) break;
+            }
+            if (eligible.length && eligible.length <= DEFAULT_MAX_POSTINGS) hInv.set(gram, eligible);
+          }
+          const hints = collectCaptionAudioHints(editCues, hInv, { sourceDates: allDates, publishedOn: edit.publishedOn, minDistinctGrams: 10, maxHints: 3 });
+          if (hints.length) {
+            captionHintsByEdit.set(edit.videoId, hints.map((h) => ({ ...h, meta: sourceMetaByKey.get(h.sourceId) })));
+          }
+        }
         unalignedComparableEdits += 1;
         const incPartial = partials.get(edit.videoId);
         const compRec = buildComparisonRecord({
@@ -3283,6 +3425,7 @@ export async function runVodMatchVtt(workspaceDir, {
         sum + (partial?.keys.has(b.broadcastKey) || episodeBroadcastKeys.has(b.broadcastKey) ? b.durationSeconds : 0),0);
       if (episodeMatches.length > 0 && !replayExceedsSource(edit.durationSeconds,knownSeconds)) awaiting.delete(edit.videoId);
       if (episodeMatches.length > 0) {
+        vttAlignedEditIdSet.add(edit.videoId);
         alignedEdits += 1;
         if (effSessionVerified) alignedSessionVerifiedEdits += 1;
         else alignedSessionInferredEdits += 1;
@@ -3327,6 +3470,199 @@ export async function runVodMatchVtt(workspaceDir, {
     if (ledgerDirty && (recapWindow || !vttByVideoId)) {
       attemptLedger._comparisons = comparisonsMap;
       await writeVttAttemptLedger(vttCacheDir, attemptLedger).catch(() => {});
+    }
+
+    // Stage 2: Pure-JS 8 kHz spectral+PCM audio matcher for remaining unmatched edits & Shorts.
+    let audioAlignedEdits = 0;
+    let audioIntervalsAdded = 0;
+    if (!vttByVideoId && !recapWindow && enableAudio !== false && maxAudioSources > 0 && await probeFfmpegAvailable()) {
+      const effAudioCacheDir = audioCacheDir || join(paths.stateDir, 'audio-desc-cache');
+      const audioYtDlp = ytDlpBin || await installedYtDlp().catch(() => '');
+      let audioSourceDownloads = 0;
+      let audioQueryDownloads = 0;
+      const maxAudioQueries = maxAudioSources * 2;
+      const srcDescCache = new Map();
+      const getAudioSource = async (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session') => {
+        const sk = `${srcPlatform}:${srcVideoId}`;
+        if (srcDescCache.has(sk)) return srcDescCache.get(sk);
+        let desc = await readCachedAudioDescriptors(effAudioCacheDir, srcPlatform, srcVideoId);
+        if (!desc) {
+          if (audioSourceDownloads >= maxAudioSources) return null;
+          if (srcPlatform === 'youtube' && !audioYtDlp) return null;
+          audioSourceDownloads += 1;
+          const res = await ensureAudioDescriptors({ platform: srcPlatform, videoId: srcVideoId, cacheDir: effAudioCacheDir, ytDlpBin: audioYtDlp });
+          if (!res?.ok || !res.desc) { srcDescCache.set(sk, null); return null; }
+          desc = res.desc;
+        }
+        const entry = {
+          sourceId: sk,
+          broadcastKey: broadcast?.broadcastKey || sk,
+          broadcastDate: broadcast?.date || '',
+          sourcePlatform: srcPlatform,
+          sourceVideoId: srcVideoId,
+          broadcast,
+          replayTier,
+          desc,
+          index: buildAudioShingleIndex(desc),
+        };
+        srcDescCache.set(sk, entry);
+        return entry;
+      };
+
+      const remainingCandidates = unmatchedEdits.filter((e) =>
+        !vttAlignedEditIdSet.has(e.videoId)
+        && !partials.has(e.videoId)
+        && e.playbackStatus === 'playable'
+        && !EXPLICIT_STANDALONE_TITLE_RE.test(String(e.title || '')),
+      );
+      const hintLongEdits = remainingCandidates.filter((e) => !e.isShort && captionHintsByEdit.has(e.videoId));
+      const hintShortEdits = remainingCandidates.filter((e) => e.isShort && captionHintsByEdit.has(e.videoId)).slice(0, 6);
+      const noVttLongEdits = remainingCandidates.filter((e) => !e.isShort && !captionHintsByEdit.has(e.videoId)).slice(0, 12);
+      const recentShortEdits = remainingCandidates.filter((e) => e.isShort && !captionHintsByEdit.has(e.videoId)).slice(0, 4);
+      const audioQueue = [...hintLongEdits, ...hintShortEdits, ...noVttLongEdits, ...recentShortEdits];
+
+      for (const edit of audioQueue) {
+        const hints = captionHintsByEdit.get(edit.videoId) || [];
+        const candRefs = [];
+        const seenRef = new Set();
+        const pushRef = (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session') => {
+          if (!srcVideoId || !broadcast?.date) return;
+          const k = `${srcPlatform}:${srcVideoId}`;
+          if (seenRef.has(k)) return;
+          seenRef.add(k);
+          candRefs.push({ srcPlatform, srcVideoId, broadcast, replayTier });
+        };
+        for (const h of hints) {
+          if (h.meta?.sourcePlatform && h.meta?.sourceVideoId && h.meta?.broadcast) {
+            pushRef(h.meta.sourcePlatform, h.meta.sourceVideoId, h.meta.broadcast, h.meta.replayAttributionTier || 'verified_session');
+          }
+        }
+        if (!hints.length && edit.publishedOn) {
+          const maxLag = edit.isShort ? 14 : 45;
+          const job = editJobsMap.get(edit.videoId);
+          for (const s of (job?.sources || []).slice(0, 3)) {
+            const b = replayBroadcastMap.get(s.replay.videoId);
+            if (b) pushRef('youtube', s.replay.videoId, b, replayAttributionTierMap.get(s.replay.videoId) || 'verified_session');
+          }
+          if (!candRefs.length) {
+            for (const b of eligibleBroadcasts) {
+              if (!b.vodId || !b.date || startsAfterUpload(edit, b)) continue;
+              const diff = dateDiffDays(edit.publishedOn, b.date);
+              if (diff != null && diff >= 0 && diff <= maxLag) pushRef('chzzk', b.vodId, b, 'verified_session');
+              if (candRefs.length >= 3) break;
+            }
+          }
+        }
+        if (!candRefs.length) continue;
+
+        let qDesc = await readCachedAudioDescriptors(effAudioCacheDir, 'youtube', edit.videoId);
+        if (!qDesc) {
+          if (audioQueryDownloads >= maxAudioQueries || !audioYtDlp) continue;
+          audioQueryDownloads += 1;
+          const qRes = await ensureAudioDescriptors({ platform: 'youtube', videoId: edit.videoId, cacheDir: effAudioCacheDir, ytDlpBin: audioYtDlp });
+          if (!qRes?.ok || !qRes.desc) continue;
+          qDesc = qRes.desc;
+        }
+        const srcEntries = [];
+        for (const ref of candRefs.slice(0, 3)) {
+          const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier);
+          if (entry) srcEntries.push(entry);
+        }
+        if (!srcEntries.length) continue;
+
+        const audioMode = hints.length > 0 ? 'hybrid' : (edit.isShort ? 'blind_short' : 'blind_edit');
+        const normHints = hints
+          .filter((h) => h.meta?.sourcePlatform && h.meta?.sourceVideoId)
+          .map((h) => ({ sourceId: `${h.meta.sourcePlatform}:${h.meta.sourceVideoId}`, offsetSeconds: h.offsetSeconds }));
+        const matched = searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort) });
+        if (!matched.length) continue;
+
+        const touchedDates = new Map();
+        const bKeys = new Set();
+        const tier = matched.length > 1 ? 'multi_broadcast_segments' : 'single_broadcast_primary';
+        const allVerifiedSession = matched.every((m) => {
+          const s = srcEntries.find((e) => e.sourceId === m.sourceId);
+          return s?.sourcePlatform === 'chzzk' || s?.replayTier === 'verified_session';
+        });
+        await store.withTransaction(async () => {
+          for (const m of matched) {
+            const s = srcEntries.find((e) => e.sourceId === m.sourceId);
+            if (!s?.broadcast?.date) continue;
+            const bId = s.broadcastKey;
+            bKeys.add(bId);
+            touchedDates.set(
+              s.broadcast.date,
+              `target:${bId} audio_spec_aligned (${m.windowCount} windows, mean ${m.meanScore})`,
+            );
+            let pickedIvs = m.intervals.slice();
+            if (pickedIvs.length > 16) {
+              pickedIvs.sort((a, z) => (z.hits - a.hits) || (z.spanSec - a.spanSec) || (z.meanScore - a.meanScore));
+              pickedIvs = pickedIvs.slice(0, 16);
+            }
+            pickedIvs.sort((a, z) => a.editStartSec - z.editStartSec || a.sourceStartSec - z.sourceStartSec);
+            for (let k = 0; k < pickedIvs.length; k += 1) {
+              const iv = pickedIvs[k];
+              const ivId = `aud_${createHash('sha1').update(`${edit.videoId}:${m.sourcePlatform}:${m.sourceVideoId}:${k}:${iv.editStartSec}`).digest('hex').slice(0, 14)}`;
+              await store.DB.prepare(`
+                INSERT INTO dayline_vodmatch_intervals
+                  (interval_id, edit_platform, edit_video_id, source_platform, source_video_id, broadcast_id,
+                   source_id, reference_asset_id, edit_start_sec, edit_end_sec, source_start_sec, source_end_sec,
+                   attribution_tier, assembly_job_id, assembly_revision, media_signature, status, updated_at)
+                VALUES (?, 'youtube', ?, ?, ?, ?, 'audio-align', ?, ?, ?, ?, ?, ?, 'cva-dayline-audio', 'audio-spec-v2', ?, 'verified', ?)
+                ON CONFLICT(interval_id) DO UPDATE SET
+                  broadcast_id = excluded.broadcast_id,
+                  edit_end_sec = excluded.edit_end_sec,
+                  source_end_sec = excluded.source_end_sec,
+                  attribution_tier = excluded.attribution_tier,
+                  status = 'verified',
+                  updated_at = excluded.updated_at
+              `).bind(
+                ivId,
+                edit.videoId,
+                m.sourcePlatform,
+                m.sourceVideoId,
+                bId,
+                m.sourceId,
+                iv.editStartSec,
+                iv.editEndSec,
+                iv.sourceStartSec,
+                iv.sourceEndSec,
+                tier,
+                `audio:wins:${m.windowCount}:score:${m.meanScore}`,
+                nowIso,
+              ).run();
+              audioIntervalsAdded += 1;
+              totalIntervals += 1;
+            }
+          }
+          for (const [dt, evText] of touchedDates.entries()) {
+            await store.DB.prepare(`
+              INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+              VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
+              ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence
+            `).bind(edit.videoId, dt, `https://www.youtube.com/watch?v=${edit.videoId}`, evText).run();
+          }
+          const mergedDates = [...new Set([...(Array.isArray(edit.meta?.broadcastDates) ? edit.meta.broadcastDates : []), ...touchedDates.keys()])].sort();
+          const statusVal = allVerifiedSession
+            ? ((bKeys.size > 1 || mergedDates.length > 1) ? 'multi_broadcast' : 'verified_broadcast')
+            : 'inferred';
+          const nextMeta = {
+            ...edit.meta,
+            matchStatus: statusVal,
+            matchProof: 'audio_spectral_sequence_v2',
+            broadcastDates: mergedDates,
+            broadcastKeys: [...bKeys],
+          };
+          delete nextMeta.vodmatchIntervalOnly;
+          delete nextMeta.agentStandaloneLocked;
+          await store.DB.prepare(
+            `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`,
+          ).bind(statusVal, JSON.stringify(nextMeta), edit.videoId).run();
+        });
+        audioAlignedEdits += 1;
+        alignedEdits += 1;
+        captionNewlyLinkedSet.add(edit.videoId);
+      }
     }
 
     const captionSecuredIds = captionTargetIds.filter((id) => hasCachedVtt(id));
@@ -3378,6 +3714,8 @@ export async function runVodMatchVtt(workspaceDir, {
       editsWithCaptions: activeEditItems.length,
       editsWithSources,
       alignedEdits,
+      audioAlignedEdits,
+      audioIntervalsAdded,
       alignedSessionVerifiedEdits,
       alignedSessionInferredEdits,
       unalignedComparableEdits,
