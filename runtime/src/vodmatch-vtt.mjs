@@ -592,10 +592,10 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
   minDate = null,
   title = '',
   maxMatches = 8,
-  maxScenes = 16,
+  maxScenes = 32,
   rejectTies = false,
   broadcastKeys = null,
-  maxIntervalsPerSource = 12,
+  maxIntervalsPerSource = 16,
 } = {}) {
   if (!Array.isArray(editCues) || !editCues.length || !invertedGrams?.size) return [];
   const calWin = parseCompilationCalendarWindow(title, publishedOn);
@@ -610,9 +610,9 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     isCompilation: calWin.isCompilation,
     windowStart: calWin.startDate,
     windowEnd: calWin.endDate,
-    minDistinctGrams: 18,
-    minAlignedCues: 3,
-    minAlignedSpanSec: 8,
+    minDistinctGrams: 8,
+    minAlignedCues: 2,
+    minAlignedSpanSec: 3,
   };
 
   const excludedRanges = [];

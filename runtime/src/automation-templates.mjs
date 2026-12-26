@@ -160,11 +160,12 @@ function buildCodexAutomationToml({ slug, streamerName, wsRoot, cliBin, hour, mi
   const autoId = `cva-dayline-${slug}-${key}`;
   const exportLine = exportOut ? ` and refresh static output at ${exportOut}` : '';
   const promptBody = [
-    `Run daily CVA-Dayline incremental curation & Cafe notice check for ${streamerName} in ${wsRoot}.`,
+    `Run daily CVA-Dayline incremental reconciliation, curation & Cafe notice check for ${streamerName} in ${wsRoot}.`,
+    `Follow skills/cva-dayline-reconcile/SKILL.md:`,
     `1. Execute: ${agentCli(cliBin)} cafe-watch --workspace ${quote(wsRoot)}`,
-    `2. Execute: ${agentCli(cliBin)} auto-curate --workspace ${quote(wsRoot)} --llm codex${exportOut ? ` --export-out ${quote(exportOut)}` : ''}`,
-    `3. Or if curating interactively, run curate-export --incremental -> inspect new broadcasts/edits -> curate-apply${exportLine}.`,
-    '4. Keep all manager-locked rows and existing curations untouched; exit immediately if hasWork is false.',
+    `2. Execute: ${agentCli(cliBin)} reconcile --workspace ${quote(wsRoot)} --months 12 --llm codex${exportOut ? ` --export-out ${quote(exportOut)}` : ''}`,
+    `3. Or if curating interactively, run reconcile --llm none -> inspect state/reconcile-corpus.json (hasRemainingLlmWork) -> curate-apply --keep-auto${exportLine}.`,
+    '4. Never lock uncertain edits as standalone (matchConfidence: "none"); preserve all manager-locked and withdrawn rows.',
   ].join('\n');
   return [
     'version = 1',
@@ -188,14 +189,13 @@ function buildAntigravitySidecarJson({ slug, streamerName, wsRoot, cliBin, hour,
     ? `, then export static output to ${exportOut}`
     : '';
   const promptText = [
-    `Daily ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} CVA-Dayline auto-curation for ${streamerName} in ${wsRoot}.`,
+    `Daily ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} CVA-Dayline periodic reconciliation & auto-curation for ${streamerName} in ${wsRoot}.`,
+    `Follow skills/cva-dayline-reconcile/SKILL.md:`,
     `1. Run: ${agentCli(cliBin)} cafe-watch --workspace ${quote(wsRoot)}`,
-    `2. Run: ${agentCli(cliBin)} sync --workspace ${quote(wsRoot)}`,
-    `3. Run: ${agentCli(cliBin)} vodmatch-vtt --workspace ${quote(wsRoot)} --incremental --months 12 --soft-fail`,
-    `4. Run: ${agentCli(cliBin)} curate-export --workspace ${quote(wsRoot)} --incremental --out ${quote(join(wsRoot, 'state', 'incremental-corpus.json'))}`,
-    '5. Read incremental-corpus.json. If hasWork is false (no uncurated broadcasts and no uncurated/needsBroadcastMatch edits), exit cleanly without creating empty edits.',
-    `6. Apply the shared instructions in "${resolve(dirname(cliBin), '..', 'prompts', 'activity-curation-prompt.md')}" to that input, including needsBroadcastMatch. Save the resulting JSON as ${quote(join(wsRoot, 'state', 'incremental-curated.json'))}.`,
-    `7. Apply via: ${agentCli(cliBin)} curate-apply --workspace ${quote(wsRoot)} --input ${quote(join(wsRoot, 'state', 'incremental-curated.json'))} --keep-auto${exportStep ? ` && ${agentCli(cliBin)} export-static --workspace ${quote(wsRoot)} --out ${quote(exportOut)}` : ''}.`,
+    `2. Run: ${agentCli(cliBin)} reconcile --workspace ${quote(wsRoot)} --months 12 --llm none${exportStep ? ` --export-out ${quote(exportOut)}` : ''}`,
+    `3. Read ${quote(join(wsRoot, 'state', 'reconcile-corpus.json'))}. If hasRemainingLlmWork is false, report healed counts and exit cleanly.`,
+    `4. Apply the shared instructions in "${resolve(dirname(cliBin), '..', 'prompts', 'activity-curation-prompt.md')}" to remaining uncurated/needsBroadcastMatch items (do NOT lock uncertain items as standalone "none"). Save JSON as ${quote(join(wsRoot, 'state', 'reconcile-curated.json'))}.`,
+    `5. Apply via: ${agentCli(cliBin)} curate-apply --workspace ${quote(wsRoot)} --input ${quote(join(wsRoot, 'state', 'reconcile-curated.json'))} --keep-auto${exportStep ? ` && ${agentCli(cliBin)} export-static --workspace ${quote(wsRoot)} --out ${quote(exportOut)}` : ''}.`,
   ].join(' ');
   return JSON.stringify({
     builtin: 'schedule',

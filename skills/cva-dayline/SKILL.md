@@ -97,6 +97,7 @@ node "CLI" recap --workspace "W" --chzzk "<치지직주소>" --youtube "<본채�
 - ② 선택 시: 단순 수집(`service-config`)과 AI 정리(`automation-config --llm codex|claude|gemini --time 12:00 --timezone Asia/Seoul`)를 구분해 비용·주기를 확인한 뒤에만 `--install`한다.
 
 ## 자주 쓰는 후속 명령
+- 주기적 보정(미연결 편집본·지연 다시보기·오잠금 복원): `cva-dayline-reconcile` 스킬 또는 `node "CLI" reconcile --workspace "W" --months 12 --llm none`
 - 저장된 달력 다시 열기: `node "CLI" recap --workspace "W" --existing --serve`
 - 정적 사이트 내보내기: `node "CLI" export-static --workspace "W" --out "<dist>"`
 - 한 줄 일정 등록: `node "CLI" plan-smart-add --workspace "W" --text "수 7시 저챗, 목 휴방, 토 8시 합방(미정)"`
