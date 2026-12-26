@@ -3112,10 +3112,6 @@ dialog.mt-day-modal::backdrop {
   border-color: var(--amber);
   box-shadow: 0 0 0 2px rgba(var(--amber-rgb), 0.35), var(--shadow-card);
 }
-.mt-card.is-recap-watched:not(.is-active):not(:hover) .mt-card-frame img {
-  opacity: 0.62;
-  filter: saturate(0.75);
-}
 .mt-card-recap-badges {
   position: absolute;
   top: 6px;
@@ -3139,7 +3135,6 @@ dialog.mt-day-modal::backdrop {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
 }
 .mt-card-recap-badge.is-pick { background: #ffb44b; color: #241805; }
-.mt-card-recap-badge.is-watched { background: #10b981; color: #052e20; }
 .mt-recap-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3166,10 +3161,6 @@ dialog.mt-day-modal::backdrop {
 .mt-recap-action-btn.is-pick[aria-pressed="true"] {
   border-color: var(--amber);
   background: rgba(var(--amber-rgb), 0.22);
-}
-.mt-recap-action-btn.is-watched[aria-pressed="true"] {
-  border-color: #10b981;
-  background: rgba(16, 185, 129, 0.2);
 }
 .mt-recap-action-btn.is-preview {
   border-color: rgba(255, 51, 51, 0.55);
@@ -3351,24 +3342,28 @@ dialog.mt-day-modal::backdrop {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.mt-picks-board-modal {
-  width: min(820px, calc(100vw - 24px));
-  max-height: min(86vh, 820px);
+dialog.mt-day-modal.mt-picks-board-modal[open],
+.mt-picks-board-modal[open] {
+  width: min(860px, calc(100vw - 28px));
+  max-height: min(86dvh, 840px);
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .mt-picks-board-modal::backdrop { background: rgba(6, 10, 18, 0.68); backdrop-filter: blur(4px); }
-.mt-picks-board-body { padding: 14px 18px 18px; overflow-y: auto; max-height: 68vh; }
-.mt-picks-board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.mt-picks-board-body { flex: 1 1 auto; min-height: 0; padding: 16px 22px 22px; overflow-y: auto; overscroll-behavior: contain; }
+.mt-picks-board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 12px; }
 .mt-picks-board-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px;
+  gap: 8px;
+  padding: 11px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface-soft);
@@ -3380,11 +3375,22 @@ dialog.mt-day-modal::backdrop {
   border-radius: 8px;
   background: var(--stage-bg);
 }
-.mt-picks-board-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
-.mt-picks-board-title { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.35; }
+.mt-picks-board-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mt-picks-board-title { margin: 0; font-size: 13.5px; font-weight: 720; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mt-award-tag-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.mt-award-tag-chip { min-height: 24px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font: inherit; font-size: 11px; font-weight: 660; cursor: pointer; white-space: nowrap; }
+.mt-award-tag-chip:hover { border-color: var(--accent); color: var(--text); }
+.mt-award-tag-chip[aria-pressed="true"] { border-color: var(--amber); background: rgba(var(--amber-rgb), 0.22); color: var(--text); font-weight: 760; }
+.mt-award-tag-input { width: 100%; min-height: 30px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; }
+.mt-award-tag-input::placeholder { color: var(--muted); opacity: 0.78; }
 .mt-picks-board-actions { display: flex; gap: 6px; margin-top: auto; }
-.mt-picks-board-note { font-size: 12px; color: var(--accent); font-weight: 700; }
+.mt-picks-board-note { font-size: 12px; color: var(--accent); font-weight: 700; white-space: nowrap; }
+.mt-recap-action-btn.is-award-copy { border-color: var(--amber); background: rgba(var(--amber-rgb), 0.18); }
 @media (max-width: 720px) {
+  dialog.mt-day-modal.mt-picks-board-modal[open],
+  .mt-picks-board-modal[open] { width: calc(100vw - 16px); max-height: 90dvh; }
+  .mt-picks-board-body { padding: 12px 14px 16px; }
+  .mt-picks-board-grid { grid-template-columns: 1fr; }
   .mt-edit-row { grid-template-columns: 1fr; }
   .mt-edit-preview-btn { min-height: 32px; }
 }

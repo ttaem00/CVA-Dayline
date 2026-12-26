@@ -27,6 +27,7 @@ export function deriveQuantitativeWhatHappened({
   categories = [],
   linkedEdits = [],
   activityTitles = [],
+  durationSeconds = 0,
 } = {}) {
   const parts = [];
   const normCmp = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
@@ -50,6 +51,15 @@ export function deriveQuantitativeWhatHappened({
   }
   if (flowLabels.length >= 2) {
     parts.push(`진행 흐름: ${flowLabels.slice(0, 4).join(' → ')}`);
+  } else if (flowLabels.length === 1 && !normCmp(displayTitle || rawTitle).includes(normCmp(flowLabels[0]))) {
+    parts.push(`${flowLabels[0]} 방송`);
+  }
+  const durSec = Number(durationSeconds || 0);
+  if (parts.length === 0 && Number.isFinite(durSec) && durSec >= 1800) {
+    const h = Math.floor(durSec / 3600);
+    const m = Math.floor((durSec % 3600) / 60);
+    const durLabel = h > 0 ? (m > 0 ? `${h}시간 ${m}분` : `${h}시간`) : `${m}분`;
+    parts.push(`${durLabel} 방송`);
   }
   const validEdits = (Array.isArray(linkedEdits) ? linkedEdits : []).filter((e) => e?.title && !isLowInformationBroadcastTitle(e.title));
   if (validEdits.length > 0) {
@@ -2805,6 +2815,7 @@ export async function computeAndSaveQuantitativeCurations(store, {
       categories: it.categories,
       linkedEdits: it.links?.edits || [],
       activityTitles: (actByBroadcastKey.get(it.key) || []).map((aid) => actTitleById.get(aid)).filter(Boolean),
+      durationSeconds: it.durationSeconds || 0,
     });
     const prevDisplayStaleLowInfo = Boolean(
       ex?.curation_source === 'quantitative' && ex?.manager_locked !== 1 && isLowInformationBroadcastTitle(ex?.display_title || '', streamerDisplayName),
