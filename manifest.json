@@ -1579,8 +1579,8 @@
     },
     {
       "path": "runtime/viewer/period/app.js",
-      "sha256": "137174c37c8a1607d0c9b89dfb99b09307f43a0432c437704be96d045844df00",
-      "bytes": 369230
+      "sha256": "79195de104f409320270a896fe25de7174ab342fabf4afd8cc37dd68f49dcecf",
+      "bytes": 385881
     },
     {
       "path": "runtime/viewer/period/assets/cva-color.svg",
@@ -1629,13 +1629,13 @@
     },
     {
       "path": "runtime/viewer/period/index.html",
-      "sha256": "9261792c6e8b097e21b1b8daa0c6d7f87d8b4b30b0b20cd17783d29d688f4b99",
-      "bytes": 38772
+      "sha256": "6fb5eb51aa8f69349596f1c626372dadb4c0ef33a315c9ca07d5afe6e3f61a15",
+      "bytes": 39105
     },
     {
       "path": "runtime/viewer/period/period.bundle.min.js",
-      "sha256": "1d19c5fbd93dd2830d151cd44b08f743541b98dca464088c62f64931750902c5",
-      "bytes": 256511
+      "sha256": "ab32552f11e21e43d887ad48da78b4dc667dad03ee0c724109005b82108342e5",
+      "bytes": 267374
     },
     {
       "path": "runtime/viewer/period/response-score.js",
@@ -1659,8 +1659,8 @@
     },
     {
       "path": "runtime/viewer/period/watch-focus.css",
-      "sha256": "bfbc020c6ddf15bf1d54035ed824a7ef5416cca0efcb970672653fc052edad7e",
-      "bytes": 126768
+      "sha256": "4f4b37bde00fe0737b7d09df7724368da3e18c5b1e42f13c4d594db8e90b6af6",
+      "bytes": 132563
     },
     {
       "path": "runtime/viewer/plan-view.js",
@@ -1749,8 +1749,8 @@
     },
     {
       "path": "runtime/viewer/timeline/index.html",
-      "sha256": "37f8afb8f1f560d0c8fbb046d8f4139a8c4e8630f8285a949a80edb85c83dd7f",
-      "bytes": 22631
+      "sha256": "78919aedbba0e14bb4fe84fd6caa5f036f306379326757ac29654b246644a218",
+      "bytes": 22964
     },
     {
       "path": "runtime/viewer/timeline/timeline.bundle.min.js",
@@ -1759,8 +1759,8 @@
     },
     {
       "path": "runtime/viewer/timeline/timeline.css",
-      "sha256": "c92b838963d80e9bfeb4489c5019aac549fb0a11a1d3592b5776af7b8a6cbc6b",
-      "bytes": 78733
+      "sha256": "b4153aba244d56f5d278a9af5e72afac3f4ddda2b38e4c4fdc66024c1ac983b0",
+      "bytes": 78729
     },
     {
       "path": "runtime/viewer/timeline/timeline.js",

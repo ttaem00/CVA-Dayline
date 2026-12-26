@@ -772,6 +772,58 @@
       actions.append(filterBtn, copyBtn, clearBtn, note);
       tray.append(head, list, actions);
     }
+    function broadcastReplayAssets(b) {
+      const chzzkVods = [b?.links?.vod, ...(b?.links?.additionalVods || [])].filter(v => v && isAccessibleChzzkVod(v));
+      const ytReplays = (b?.links?.youtubeReplays || []).filter(r => r && r.playbackStatus !== "restricted" && D.externalUrl(r.url));
+      return { chzzkVods, ytReplays, hasReplay: chzzkVods.length > 0 || ytReplays.length > 0 };
+    }
+    function recapEventKindInfo(ev) {
+      const id = String(ev?.id || "");
+      const tax = model.channelPack?.taxonomy || {};
+      const inList = arr => Array.isArray(arr) && arr.includes(id);
+      if (inList(tax.watchpartyActivityIds)) return { label: "같이보기", cls: "is-watchparty" };
+      if (inList(tax.timelineTournamentEventIds) || ev?.kind === "대회" || ev?.type === "tournament") return { label: "대회", cls: "is-tournament" };
+      if (inList(tax.timelineServerEventIds) || ev?.kind === "서버" || ev?.type === "server") return { label: "서버", cls: "is-server" };
+      if (inList(tax.timelineCollabEventIds) || inList(tax.canonicalCollabIds) || ev?.kind === "합방" || ev?.type === "collab") return { label: "합방", cls: "is-collab" };
+      if (inList(tax.timelineStoryEventIds) || /^story-/.test(id) || ev?.type === "story") return { label: "스토리", cls: "is-story" };
+      if (/^arc-/.test(id)) return { label: "시즌", cls: "is-series" };
+      const rawKind = String(ev?.kind || "").trim();
+      return { label: rawKind && rawKind !== "이벤트" ? rawKind : "활동", cls: "is-event" };
+    }
+    function makeSvgMeterBar(segments, maxTotal, clsName, heightPx = 6) {
+      const NS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(NS, "svg");
+      svg.setAttribute("class", clsName);
+      svg.setAttribute("viewBox", `0 0 100 ${heightPx}`);
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("aria-hidden", "true");
+      const bg = document.createElementNS(NS, "rect");
+      bg.setAttribute("class", "recap-meter-track");
+      bg.setAttribute("x", "0");
+      bg.setAttribute("y", "0");
+      bg.setAttribute("width", "100");
+      bg.setAttribute("height", String(heightPx));
+      bg.setAttribute("rx", String(heightPx / 2));
+      svg.append(bg);
+      const denom = Math.max(1, maxTotal);
+      let cursor = 0;
+      for (const seg of segments) {
+        const val = Math.max(0, Number(seg.value) || 0);
+        if (!val) continue;
+        const w = Math.max(val > 0 ? 2 : 0, Math.min(100 - cursor, (val / denom) * 100));
+        if (w <= 0) continue;
+        const rect = document.createElementNS(NS, "rect");
+        rect.setAttribute("class", seg.cls);
+        rect.setAttribute("x", cursor.toFixed(2));
+        rect.setAttribute("y", "0");
+        rect.setAttribute("width", w.toFixed(2));
+        rect.setAttribute("height", String(heightPx));
+        rect.setAttribute("rx", String(heightPx / 2));
+        svg.append(rect);
+        cursor += w;
+      }
+      return svg;
+    }
     function renderRecapStageBanner(curWin) {
       const box = $("recap-stage-banner");
       const toggleBtn = $("recap-summary-toggle");
@@ -779,100 +831,334 @@
       if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(recapSummaryOpen));
       if (!recapSummaryOpen) { box.hidden = true; return; }
       const bcasts = curWin.candidates || [];
-      const allEdits = collectedEdits().filter(e => !V.isUnplayableDeadVideo(e) && (!e.publishedDate || (e.publishedDate >= curWin.period.startDate && e.publishedDate <= curWin.period.endDate)));
+      const startD = curWin.period.startDate;
+      const endD = curWin.period.endDate;
+      const allEdits = collectedEdits().filter(e => !V.isUnplayableDeadVideo(e) && (!e.publishedDate || (e.publishedDate >= startD && e.publishedDate <= endD)));
+      const allShorts = collectedShorts().filter(s => !V.isUnplayableDeadVideo(s) && (!s.publishedDate || (s.publishedDate >= startD && s.publishedDate <= endD)));
       if (!bcasts.length && !allEdits.length) { box.hidden = true; return; }
       box.hidden = false;
       box.replaceChildren();
-      const daySet = new Set(bcasts.map(b => b.broadcastDate).filter(Boolean));
-      const totalSec = bcasts.reduce((acc, b) => acc + (Number(b.durationSeconds) > 0 ? Number(b.durationSeconds) : 0), 0);
-      const totalHours = Math.round(totalSec / 3600);
+
+      const replayBcasts = [];
+      const uniqueChzzkVods = new Set();
+      const uniqueYtReplays = new Set();
+      let totalReplayViews = 0;
+      const countedReplayViewKeys = new Set();
+      const daySet = new Set();
       const catCounts = new Map();
+      const eventHits = new Map();
+
       for (const b of bcasts) {
-        const seen = new Set();
+        if (b.broadcastDate) daySet.add(b.broadcastDate);
+        const assets = broadcastReplayAssets(b);
+        if (assets.hasReplay) replayBcasts.push(b);
+        for (const v of assets.chzzkVods) uniqueChzzkVods.add(v.videoId || v.url);
+        for (const r of assets.ytReplays) {
+          const rk = r.videoId || r.url;
+          uniqueYtReplays.add(rk);
+          if (!countedReplayViewKeys.has(rk)) {
+            countedReplayViewKeys.add(rk);
+            totalReplayViews += Number(r.metrics?.views?.value) || 0;
+          }
+        }
+        const vodV = Number(b.metrics?.vodViews?.value ?? b.metrics?.chzzkVodViews?.value) || 0;
+        if (vodV > 0) totalReplayViews += vodV;
+
+        const seenCat = new Set();
         for (const rawC of (b.categories || [])) {
           const lbl = V.categoryLabel(rawC);
-          if (!lbl || ["소통", "저챗", "Just Chatting", "talk", "미분류"].includes(lbl) || seen.has(lbl)) continue;
-          seen.add(lbl);
+          if (!lbl || ["소통", "저챗", "Just Chatting", "talk", "미분류"].includes(lbl) || seenCat.has(lbl)) continue;
+          seenCat.add(lbl);
           catCounts.set(lbl, { count: (catCounts.get(lbl)?.count || 0) + 1, raw: rawC });
         }
+        for (const evId of (b.eventIds || [])) {
+          const ev = model.eventMap.get(evId);
+          if (!ev) continue;
+          const prev = eventHits.get(evId);
+          const d = b.broadcastDate || "";
+          if (!prev) {
+            const info = recapEventKindInfo(ev);
+            eventHits.set(evId, {
+              ev, id: evId, title: cleanServerText(String(ev.title || ev.name || evId).split(" · ")[0]),
+              kindLabel: info.label, kindCls: info.cls, count: 1, firstDate: d, lastDate: d
+            });
+          } else {
+            prev.count += 1;
+            if (d && (!prev.firstDate || d < prev.firstDate)) prev.firstDate = d;
+            if (d && (!prev.lastDate || d > prev.lastDate)) prev.lastDate = d;
+          }
+        }
       }
-      const topGames = [...catCounts.entries()].sort((a, c) => c[1].count - a[1].count).slice(0, 5);
-      const longest = bcasts.reduce((best, b) => (!best || (Number(b.durationSeconds) || 0) > (Number(best.durationSeconds) || 0)) ? b : best, null);
+      for (const r of (data.replayCandidates || [])) {
+        const rd = r?.broadcastDate || r?.publishedDate || "";
+        if (rd && (rd < startD || rd > endD)) continue;
+        if (r?.playbackStatus === "restricted") continue;
+        const rk = r?.videoId || r?.url;
+        if (!rk || uniqueYtReplays.has(rk)) continue;
+        uniqueYtReplays.add(rk);
+        if (!countedReplayViewKeys.has(rk)) {
+          countedReplayViewKeys.add(rk);
+          totalReplayViews += Number(r.metrics?.views?.value) || 0;
+        }
+      }
+
+      const noReplayCount = Math.max(0, bcasts.length - replayBcasts.length);
+      const linkedEditsCount = allEdits.filter(e => Boolean(e.broadcastId) || (Array.isArray(e.relatedBroadcasts) && e.relatedBroadcasts.length > 0)).length;
+      const totalEditViews = allEdits.reduce((acc, e) => acc + (Number(e.metrics?.views?.value) || 0), 0);
+      const combinedViews = totalEditViews + totalReplayViews;
+      const topGames = [...catCounts.entries()].sort((a, c) => c[1].count - a[1].count).slice(0, 6);
+      const activeEvents = [...eventHits.values()].sort((a, c) => c.count - a.count || a.title.localeCompare(c.title, "ko"));
+      const longestReplay = replayBcasts.reduce((best, b) => {
+        if (b.durationKnown === false || !(Number(b.durationSeconds) > 0)) return best;
+        return (!best || Number(b.durationSeconds) > Number(best.durationSeconds)) ? b : best;
+      }, null);
+      const peakBcast = bcasts.reduce((best, b) => {
+        const pk = Number(b.metrics?.peakViewers?.value) || 0;
+        if (pk <= 0) return best;
+        return (!best || pk > (Number(best.metrics?.peakViewers?.value) || 0)) ? b : best;
+      }, null);
+
       const head = el("div", "recap-stage-head");
-      const titleWrap = el("div");
-      const periodLbl = `${curWin.period.startDate.replaceAll("-", ".")} – ${curWin.period.endDate.replaceAll("-", ".")}`;
+      const titleWrap = el("div", "recap-stage-title-group");
+      const periodLbl = `${startD.replaceAll("-", ".")} – ${endD.replaceAll("-", ".")}`;
       titleWrap.append(
         el("h2", "recap-stage-title", `🎬 ${data.channel?.name || model.channelPack?.streamer?.name || "DAYLINE"} 연말결산 한눈에 보기`),
-        el("span", "recap-stage-sub", ` · ${periodLbl}`)
+        el("span", "recap-stage-sub", `${periodLbl} · 보관된 영상·기록 기준`)
       );
-      const collapseBtn = button("spotlight-btn", "접기 ▴", () => { recapSummaryOpen = false; renderRecapStageBanner(win); });
-      head.append(titleWrap, collapseBtn);
+      const headActs = el("div", "recap-stage-head-actions");
+      headActs.append(
+        button("spotlight-btn", "🎲 랜덤 추억", () => triggerRandomMemory()),
+        button("spotlight-btn", "접기 ▴", () => { recapSummaryOpen = false; renderRecapStageBanner(win); })
+      );
+      head.append(titleWrap, headActs);
+
       const kpiGrid = el("div", "recap-kpi-grid");
-      const mkKpi = (tag, label, val, detail, onClick) => {
+      const mkKpi = (tag, label, val, detail, onClick, iconName = "") => {
         const card = el(tag, "recap-kpi-card");
         if (tag === "button") { card.type = "button"; card.addEventListener("click", onClick); }
-        card.append(el("span", "recap-kpi-label", label), el("strong", "recap-kpi-value", val), el("span", "recap-kpi-detail", detail));
+        const lblRow = el("span", "recap-kpi-label");
+        if (iconName) lblRow.append(icon(iconName, "tiny platform-icon"));
+        lblRow.append(document.createTextNode(label));
+        card.append(lblRow, el("strong", "recap-kpi-value", val), el("span", "recap-kpi-detail", detail));
         return card;
       };
+      const replayDetail = [
+        uniqueChzzkVods.size > 0 ? `치지직 VOD ${nf.format(uniqueChzzkVods.size)}개` : "",
+        uniqueYtReplays.size > 0 ? `풀영상 ${nf.format(uniqueYtReplays.size)}편` : "",
+        noReplayCount > 0 ? `미보관 기록 ${nf.format(noReplayCount)}건 별도` : ""
+      ].filter(Boolean).join(" · ") || "보관된 다시보기 기준";
+      const eventKindSummary = [...activeEvents.reduce((m, it) => m.set(it.kindLabel, (m.get(it.kindLabel) || 0) + 1), new Map()).entries()]
+        .slice(0, 4).map(([k, n]) => `${k} ${n}`).join(" · ");
+
       kpiGrid.append(
-        mkKpi("div", "총 방송 횟수", `${nf.format(bcasts.length)}회`, `${nf.format(daySet.size)}일 방송 · 편집본 ${nf.format(allEdits.length)}편`),
-        mkKpi("div", "총 방송 시간", totalHours > 0 ? `${nf.format(totalHours)}시간` : "집계 중", totalSec > 0 ? `평균 ${Math.round((totalSec / Math.max(1, bcasts.length)) / 3600 * 10) / 10}시간/회` : "시간 기록 확인"),
-        mkKpi("div", "플레이 게임", `${nf.format(catCounts.size)}개`, topGames[0] ? `1위 ${topGames[0][0]} (${topGames[0][1].count}회)` : "카테고리 확인 중"),
-        longest && Number(longest.durationSeconds) > 0
-          ? mkKpi("button", "최장 마라톤 방송", compactSeconds(longest.durationSeconds), `${dateLabel(longest.time)} · ${stripChannelPrefix(viewerCopy(longest).title)}`, () => {
-              spotlightDismissed = false;
-              selectBroadcast(longest.id, box, "", "", true, "", { sourceZone: "map" });
-              $("atlas-spotlight")?.scrollIntoView({ behavior: "smooth", block: "center" });
-            })
-          : mkKpi("div", "최장 마라톤 방송", "집계 중", "방송 시간 데이터 확인 중")
+        replayBcasts.length > 0
+          ? mkKpi("button", "보관된 다시보기", `${nf.format(replayBcasts.length)}편`, replayDetail, () => { cancelGestures(); applyVideoVersionMode("replay"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "chzzk")
+          : mkKpi("div", "확인된 방송 기록", `${nf.format(bcasts.length)}건`, "보관된 다시보기 없음", null, "chzzk"),
+        mkKpi("button", "유튜브 하이라이트", `${nf.format(allEdits.length)}편`,
+          allShorts.length > 0 ? `쇼츠 ${nf.format(allShorts.length)}편 · 원방송 연결 ${nf.format(linkedEditsCount)}편` : `원방송 연결 ${nf.format(linkedEditsCount)}편 · 활동일 ${nf.format(daySet.size)}일`,
+          () => { cancelGestures(); applyVideoVersionMode("youtube"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "youtube"),
+        mkKpi("button", "누적 영상 조회수", combinedViews > 0 ? `${compactNf.format(combinedViews)}회` : `${nf.format(daySet.size)}일 기록`,
+          combinedViews > 0 ? `유튜브 ${compactNf.format(totalEditViews)} · 다시보기 ${compactNf.format(totalReplayViews)}` : "조회수 수집 기록 없음",
+          () => { cancelGestures(); state.sort = "recommended"; update(true); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }),
+        mkKpi("button", "대형 활동 · 시리즈", `${nf.format(activeEvents.length)}개`,
+          eventKindSummary || "등록된 활동 시리즈 없음",
+          () => { $("topic-collections")?.scrollIntoView({ behavior: "smooth", block: "center" }); }),
+        mkKpi("button", "플레이 게임", `${nf.format(catCounts.size)}개`,
+          topGames[0] ? `1위 ${topGames[0][0]} (${topGames[0][1].count}편)` : "카테고리 확인 중",
+          () => { if (topGames[0]) { cancelGestures(); state = { ...state, category: state.category === topGames[0][1].raw ? "" : topGames[0][1].raw }; update(true); } }),
+        peakBcast
+          ? mkKpi("button", "최고 화제 동접", `${compactNf.format(Number(peakBcast.metrics.peakViewers.value))}명`,
+              `${dateLabel(peakBcast.time)} · ${stripChannelPrefix(viewerCopy(peakBcast).title)}`,
+              () => { spotlightDismissed = false; selectBroadcast(peakBcast.id, box, "", "", true, "", { sourceZone: "map" }); $("atlas-spotlight")?.scrollIntoView({ behavior: "smooth", block: "center" }); })
+          : (longestReplay
+              ? mkKpi("button", "최장 다시보기 VOD", compactSeconds(longestReplay.durationSeconds),
+                  `${dateLabel(longestReplay.time)} · ${stripChannelPrefix(viewerCopy(longestReplay).title)}`,
+                  () => { spotlightDismissed = false; selectBroadcast(longestReplay.id, box, "", "", true, "", { sourceZone: "map" }); $("atlas-spotlight")?.scrollIntoView({ behavior: "smooth", block: "center" }); })
+              : mkKpi("div", "최장 다시보기 VOD", "확인 중", "보관된 VOD 길이 정보 없음"))
       );
-      const lower = el("div", "recap-stage-lower");
+
+      const monthBlock = el("div", "recap-stage-block recap-monthly-section");
+      const monthHead = el("div", "recap-block-head");
+      monthHead.append(
+        el("span", "recap-stage-block-label", "월별 활동 리듬 & 대표 키워드"),
+        el("span", "recap-block-legend", "민트=다시보기 · 레드=유튜브 · 클릭 시 해당 월 이동")
+      );
+      monthBlock.append(monthHead);
+      const monthBuckets = new Map();
+      if (curWin.domain && Number.isFinite(curWin.domain.start) && Number.isFinite(curWin.domain.endExclusive)) {
+        let cursor = D.monthStart(curWin.domain.start);
+        while (cursor < curWin.domain.endExclusive && monthBuckets.size < 14) {
+          const dt = new Date(cursor);
+          const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+          monthBuckets.set(ym, { ym, replayCount: 0, editCount: 0, eventCounts: new Map(), gameCounts: new Map() });
+          dt.setUTCMonth(dt.getUTCMonth() + 1);
+          cursor = dt.getTime();
+        }
+      }
+      for (const b of replayBcasts) {
+        const ym = (b.broadcastDate || "").slice(0, 7);
+        const mb = monthBuckets.get(ym);
+        if (!mb) continue;
+        mb.replayCount += 1;
+        for (const evId of (b.eventIds || [])) {
+          const info = eventHits.get(evId);
+          if (info) mb.eventCounts.set(info.title, (mb.eventCounts.get(info.title) || 0) + 1);
+        }
+        for (const rawC of (b.categories || [])) {
+          const lbl = V.categoryLabel(rawC);
+          if (!lbl || ["소통", "저챗", "Just Chatting", "talk", "미분류"].includes(lbl)) continue;
+          mb.gameCounts.set(lbl, (mb.gameCounts.get(lbl) || 0) + 1);
+        }
+      }
+      for (const e of allEdits) {
+        const ym = (e.publishedDate || "").slice(0, 7);
+        const mb = monthBuckets.get(ym);
+        if (mb) mb.editCount += 1;
+      }
+      const monthArr = [...monthBuckets.values()];
+      const maxMonthTotal = Math.max(1, ...monthArr.map(m => m.replayCount + m.editCount));
+      const monthBoard = el("div", "recap-monthly-board");
+      for (const mb of monthArr) {
+        const total = mb.replayCount + mb.editCount;
+        const mm = Number(mb.ym.slice(5, 7));
+        const topEv = [...mb.eventCounts.entries()].sort((a, c) => c[1] - a[1])[0]?.[0] || "";
+        const topGame = [...mb.gameCounts.entries()].sort((a, c) => c[1] - a[1])[0]?.[0] || "";
+        const sig = topEv || topGame || (total > 0 ? "방송 기록" : "기록 없음");
+        const tile = button("recap-month-tile" + (total === maxMonthTotal && total > 0 ? " is-peak" : ""), null, () => {
+          setMonth(state.monthScope === mb.ym ? "" : mb.ym);
+        });
+        tile.setAttribute("aria-pressed", String(state.monthScope === mb.ym));
+        tile.title = `${mb.ym} · 다시보기 ${mb.replayCount}편 · 유튜브 편집본 ${mb.editCount}편 · 대표: ${sig}`;
+        const tTop = el("span", "recap-month-tile-top");
+        tTop.append(el("strong", "", `${mm}월`), el("span", "recap-month-tile-total", total > 0 ? `${total}` : "-"));
+        const meter = makeSvgMeterBar([
+          { value: mb.replayCount, cls: "recap-meter-replay" },
+          { value: mb.editCount, cls: "recap-meter-edit" }
+        ], maxMonthTotal, "recap-month-meter", 6);
+        tile.append(
+          tTop,
+          meter,
+          el("span", "recap-month-tile-counts", `VOD ${mb.replayCount} · YT ${mb.editCount}`),
+          el("span", "recap-month-tile-sig", sig)
+        );
+        monthBoard.append(tile);
+      }
+      monthBlock.append(monthBoard);
+
+      const memoryGrid = el("div", "recap-memory-grid" + (activeEvents.length ? "" : " is-single"));
       const gameBlock = el("div", "recap-stage-block");
-      gameBlock.append(el("span", "recap-stage-block-label", "최다 플레이 게임 Top 5"));
-      const gameRow = el("div", "recap-top-games");
-      for (const [lbl, info] of topGames) {
-        const chip = button("recap-game-chip", null, () => {
+      gameBlock.append(el("span", "recap-stage-block-label", "최다 플레이 게임 Top 6"));
+      const gameList = el("div", "recap-game-bars");
+      const maxGameCount = Math.max(1, topGames[0]?.[1]?.count || 1);
+      topGames.forEach(([lbl, info], idx) => {
+        const rowBtn = button("recap-game-row", null, () => {
           cancelGestures();
           state = { ...state, category: state.category === info.raw ? "" : info.raw };
           update(true);
         });
-        chip.setAttribute("aria-pressed", String(state.category === info.raw));
-        chip.append(el("span", "", lbl), el("span", "recap-game-chip-count", `${info.count}회`));
-        gameRow.append(chip);
-      }
-      if (!topGames.length) gameRow.append(el("span", "recap-stage-sub", "분류된 게임 기록이 없습니다."));
-      gameBlock.append(gameRow);
-      const hlBlock = el("div", "recap-stage-block");
-      hlBlock.append(el("span", "recap-stage-block-label", "올해 최고 화제 하이라이트 Top 3"));
-      const hlGrid = el("div", "recap-top-highlights");
-      const topEdits = [...allEdits].filter(e => Number(e.metrics?.views?.value) > 0).sort((a, c) => (Number(c.metrics?.views?.value) || 0) - (Number(a.metrics?.views?.value) || 0)).slice(0, 3);
-      const hlPool = topEdits.length
-        ? topEdits.map(e => ({ kind: "edit", item: e, title: stripChannelPrefix(e.title), thumb: V.youtubeThumbUrl(e), views: Number(e.metrics?.views?.value) || 0, date: (e.publishedDate || "").slice(5).replace("-", ".") }))
-        : [...bcasts].sort((a, c) => (pureReplayViews(c) || V.replayKeyWeight(c)) - (pureReplayViews(a) || V.replayKeyWeight(a))).slice(0, 3).map(b => ({ kind: "broadcast", item: b, title: stripChannelPrefix(viewerCopy(b).title), thumb: resolveSelectionThumb(b, null, V.resolveTargetVideo(b, state))?.path || "", views: pureReplayViews(b), date: dateLabel(b.time) }));
-      hlPool.forEach((hl, idx) => {
-        const card = button("recap-hl-card", null, () => {
-          spotlightDismissed = false;
-          if (hl.kind === "edit") {
-            const pb = hl.item.broadcastId ? model.broadcastMap.get(hl.item.broadcastId) : null;
-            if (pb) selectBroadcast(pb.id, card, "", hl.item.videoId || "", true, hl.item.videoId || "", { sourceZone: "map" });
-            else selectStandaloneEdit(hl.item, card, true, { sourceZone: "map" });
-          } else {
-            selectBroadcast(hl.item.id, card, "", "", true, "", { sourceZone: "map" });
-          }
-          $("atlas-spotlight")?.scrollIntoView({ behavior: "smooth", block: "center" });
-        });
-        const tw = el("div", "recap-hl-thumb");
-        if (hl.thumb) {
-          const img = el("img"); img.src = V.compactThumbUrl ? V.compactThumbUrl(hl.thumb, "card") : hl.thumb; img.alt = ""; img.referrerPolicy = "no-referrer"; img.loading = "lazy";
-          tw.append(img);
-        }
-        tw.append(el("span", "recap-hl-rank", `#${idx + 1}`));
-        card.append(tw, el("span", "recap-hl-title", hl.title), el("span", "recap-hl-meta", [hl.date, hl.views > 0 ? formatViews(hl.views) : ""].filter(Boolean).join(" · ")));
-        hlGrid.append(card);
+        rowBtn.setAttribute("aria-pressed", String(state.category === info.raw));
+        rowBtn.append(
+          el("span", "recap-game-rank", `#${idx + 1}`),
+          el("span", "recap-game-name", lbl),
+          makeSvgMeterBar([{ value: info.count, cls: "recap-meter-game" }], maxGameCount, "recap-game-bar", 6),
+          el("span", "recap-game-chip-count", `${info.count}편`)
+        );
+        gameList.append(rowBtn);
       });
-      hlBlock.append(hlGrid);
-      lower.append(gameBlock, hlBlock);
-      box.append(head, kpiGrid, lower);
+      if (!topGames.length) gameList.append(el("span", "recap-stage-sub", "분류된 게임 기록이 없습니다."));
+      gameBlock.append(gameList);
+      memoryGrid.append(gameBlock);
+
+      if (activeEvents.length) {
+        const evBlock = el("div", "recap-stage-block");
+        evBlock.append(el("span", "recap-stage-block-label", `올해의 주요 활동 · 시리즈 (${activeEvents.length}개 중 상위 ${Math.min(10, activeEvents.length)}개)`));
+        const evList = el("div", "recap-event-pills");
+        for (const item of activeEvents.slice(0, 10)) {
+          const pill = button("recap-event-pill " + item.kindCls, null, () => setEvent(item.id));
+          pill.setAttribute("aria-pressed", String(state.event === item.id));
+          pill.append(
+            el("span", "recap-event-kind", item.kindLabel),
+            el("span", "recap-event-name", item.title),
+            el("span", "recap-game-chip-count", `${item.count}편`)
+          );
+          evList.append(pill);
+        }
+        evBlock.append(evList);
+        memoryGrid.append(evBlock);
+      }
+
+      const topEdits = [...allEdits].filter(e => Number(e.metrics?.views?.value) > 0).sort((a, c) => (Number(c.metrics?.views?.value) || 0) - (Number(a.metrics?.views?.value) || 0)).slice(0, 3);
+      const topReplays = [...replayBcasts].sort((a, c) => {
+        const sa = (Number(a.metrics?.peakViewers?.value) || 0) * 1.2 + pureReplayViews(a) + (V.replayKeyWeight ? V.replayKeyWeight(a) : 0);
+        const sc = (Number(c.metrics?.peakViewers?.value) || 0) * 1.2 + pureReplayViews(c) + (V.replayKeyWeight ? V.replayKeyWeight(c) : 0);
+        return sc - sa;
+      }).slice(0, 3);
+      const podiumGrid = el("div", "recap-podium-grid" + ((topEdits.length && topReplays.length) ? "" : " is-single"));
+
+      if (topEdits.length) {
+        const ytBlock = el("div", "recap-podium-block is-yt");
+        const ytLbl = el("span", "recap-stage-block-label recap-podium-label");
+        ytLbl.append(icon("youtube", "tiny platform-icon"), document.createTextNode("YouTube 최고 조회 하이라이트 Top 3"));
+        const ytGrid = el("div", "recap-top-highlights");
+        topEdits.forEach((e, idx) => {
+          const card = button("recap-hl-card", null, () => {
+            spotlightDismissed = false;
+            const pb = e.broadcastId ? model.broadcastMap.get(e.broadcastId) : null;
+            if (pb) selectBroadcast(pb.id, card, "", e.videoId || "", true, e.videoId || "", { sourceZone: "map" });
+            else selectStandaloneEdit(e, card, true, { sourceZone: "map" });
+            $("atlas-spotlight")?.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+          const tw = el("div", "recap-hl-thumb");
+          const thumbUrl = V.youtubeThumbUrl(e);
+          if (thumbUrl) {
+            const img = el("img"); img.src = V.compactThumbUrl ? V.compactThumbUrl(thumbUrl, "card") : thumbUrl; img.alt = ""; img.referrerPolicy = "no-referrer"; img.loading = "lazy";
+            tw.append(img);
+          }
+          tw.append(el("span", "recap-hl-rank is-rank-" + (idx + 1), `#${idx + 1}`));
+          if (Number(e.durationSeconds) > 0) tw.append(el("span", "recap-hl-dur", compactSeconds(e.durationSeconds)));
+          const likesTxt = Number(e.metrics?.likes?.value) > 0 ? `좋아요 ${compactNf.format(Number(e.metrics.likes.value))}` : "";
+          const metaStr = [(e.publishedDate || "").slice(5).replace("-", "."), formatViews(Number(e.metrics?.views?.value) || 0), likesTxt].filter(Boolean).join(" · ");
+          card.append(tw, el("span", "recap-hl-title", stripChannelPrefix(e.title)), el("span", "recap-hl-meta", metaStr));
+          ytGrid.append(card);
+        });
+        ytBlock.append(ytLbl, ytGrid);
+        podiumGrid.append(ytBlock);
+      }
+
+      if (topReplays.length) {
+        const rpBlock = el("div", "recap-podium-block is-replay");
+        const rpLbl = el("span", "recap-stage-block-label recap-podium-label");
+        rpLbl.append(icon("chzzk", "tiny platform-icon"), document.createTextNode("다시보기 최고 화제 · 레전드 VOD Top 3"));
+        const rpGrid = el("div", "recap-top-highlights");
+        topReplays.forEach((b, idx) => {
+          const card = button("recap-hl-card", null, () => {
+            spotlightDismissed = false;
+            selectBroadcast(b.id, card, "", "", true, "", { sourceZone: "map" });
+            $("atlas-spotlight")?.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+          const tw = el("div", "recap-hl-thumb");
+          const thumbObj = resolveSelectionThumb(b, null, V.resolveTargetVideo(b, state));
+          if (thumbObj?.path) {
+            const img = el("img"); img.src = V.compactThumbUrl ? V.compactThumbUrl(thumbObj.path, "card") : thumbObj.path; img.alt = ""; img.referrerPolicy = "no-referrer"; img.loading = "lazy";
+            tw.append(img);
+          }
+          tw.append(el("span", "recap-hl-rank is-rank-" + (idx + 1), `#${idx + 1}`));
+          if (b.durationKnown !== false && Number(b.durationSeconds) > 0) tw.append(el("span", "recap-hl-dur", compactSeconds(b.durationSeconds)));
+          const pkVal = Number(b.metrics?.peakViewers?.value) || 0;
+          const vVal = pureReplayViews(b);
+          const metaStr = [
+            dateLabel(b.time),
+            pkVal > 0 ? `최고 동접 ${compactNf.format(pkVal)}명` : "",
+            vVal > 0 ? `VOD 조회 ${compactNf.format(vVal)}회` : ""
+          ].filter(Boolean).join(" · ");
+          card.append(tw, el("span", "recap-hl-title", stripChannelPrefix(viewerCopy(b).title)), el("span", "recap-hl-meta", metaStr));
+          rpGrid.append(card);
+        });
+        rpBlock.append(rpLbl, rpGrid);
+        podiumGrid.append(rpBlock);
+      }
+
+      box.append(head, kpiGrid, monthBlock, memoryGrid, podiumGrid);
     }
     function renderRecapMonthChapter(curWin) {
       const box = $("recap-month-chapter");
@@ -880,8 +1166,9 @@
       if (!state.monthScope || !curWin) { box.hidden = true; return; }
       const [yy, mm] = state.monthScope.split("-");
       const mBcasts = (curWin.candidates || []).filter(b => b.broadcastDate?.startsWith(state.monthScope));
-      const mSec = mBcasts.reduce((acc, b) => acc + (Number(b.durationSeconds) > 0 ? Number(b.durationSeconds) : 0), 0);
-      const mHours = Math.round(mSec / 3600);
+      const mReplays = mBcasts.filter(b => broadcastReplayAssets(b).hasReplay);
+      const mNoReplay = Math.max(0, mBcasts.length - mReplays.length);
+      const mEdits = collectedEdits().filter(e => !V.isUnplayableDeadVideo(e) && e.publishedDate?.startsWith(state.monthScope));
       const catCounts = new Map();
       for (const b of mBcasts) {
         for (const rc of (b.categories || [])) {
@@ -896,7 +1183,11 @@
       const copy = el("div", "recap-month-chapter-copy");
       copy.append(
         el("h3", "recap-month-chapter-title", `${yy}년 ${Number(mm)}월 결산`),
-        el("p", "recap-month-chapter-sub", [`방송 ${mBcasts.length}회${mHours > 0 ? ` (${mHours}시간)` : ""}`, topCats ? `주요 게임: ${topCats}` : ""].filter(Boolean).join(" · "))
+        el("p", "recap-month-chapter-sub", [
+          `다시보기 ${mReplays.length}편${mNoReplay > 0 ? ` (미보관 기록 ${mNoReplay}건 별도)` : ""}`,
+          mEdits.length > 0 ? `유튜브 편집본 ${mEdits.length}편` : "",
+          topCats ? `주요 게임: ${topCats}` : ""
+        ].filter(Boolean).join(" · "))
       );
       const acts = el("div", "recap-month-chapter-actions");
       acts.append(
@@ -5261,6 +5552,11 @@
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = e.target;
       if (t instanceof Element && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
+      if (e.key === "Escape" && presenterMode && !panel.classList.contains("is-sheet-open") && !document.querySelector("dialog[open], .group-panel:not([hidden]), .filter-combo-popover:not([hidden])")) {
+        e.preventDefault();
+        syncPresenterMode(false);
+        return;
+      }
       if (e.key === "[") { e.preventDefault(); stepRecapMonth(-1); return; }
       if (e.key === "]") { e.preventDefault(); stepRecapMonth(1); return; }
       if (e.key === "r" || e.key === "R") { if (presenterMode) { e.preventDefault(); triggerRandomMemory(); } return; }

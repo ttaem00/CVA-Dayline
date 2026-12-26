@@ -17,8 +17,8 @@
   --amber-rgb: 255, 180, 75;
   --review-peach: #F1AC95;
   --chzzk: #00e599;
-  --yt: #e96a6a;
-  --yt-soft: rgba(233, 106, 106, 0.16);
+  --yt: #FF3333;
+  --yt-soft: rgba(255, 51, 51, 0.16);
   --blue: #7FB7FF;
   --blue-soft: rgba(127, 183, 255, 0.16);
   --story: #5ec9d6;
@@ -55,8 +55,8 @@
   --amber-rgb: 237, 139, 58;
   --review-peach: #9B4315;
   --chzzk: #057a55;
-  --yt: #b83232;
-  --yt-soft: rgba(184, 50, 50, 0.12);
+  --yt: #FF0000;
+  --yt-soft: rgba(255, 0, 0, 0.12);
   --blue: #2563eb;
   --blue-soft: rgba(37, 99, 235, 0.12);
   --story: #0f766e;
@@ -1466,13 +1466,13 @@ body[data-spotlight-lane] .mt-edge-path.is-spotlight-match { opacity: 0.92; stro
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.42);
 }
 .mt-platform-chip .icon {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   stroke: none;
   fill: currentColor;
 }
-.mt-platform-chip.is-yt { color: #ff6262; }
-.mt-platform-chip.is-chzzk { color: #00e599; }
+.mt-platform-chip.is-yt { color: #FF0000; }
+.mt-platform-chip.is-chzzk { color: #00FFA3; }
 .mt-platform-chip.is-yt-replay { color: #7fb7ff; }
 
 .mt-hit-badge {
@@ -2307,8 +2307,8 @@ dialog.mt-day-modal::backdrop {
   color: var(--muted);
 }
 .mt-day-modal .related-link-source .icon {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   fill: currentColor;
   stroke: none;
   flex-shrink: 0;
