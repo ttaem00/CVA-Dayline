@@ -9,8 +9,8 @@
     },
     {
       "path": ".agents/skills/cva-dayline/SKILL.md",
-      "sha256": "7ece915af7a707183972f4bb65be4627532a2a46b66c4a121253208e06f21dee",
-      "bytes": 56926
+      "sha256": "44c38db978a4c2b8bb0097716a5fe85033755c3ce3ea8b619f6c714d39cdd23c",
+      "bytes": 57440
     },
     {
       "path": ".claude-plugin/marketplace.json",
@@ -164,8 +164,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "b339c30335b6eca5ec73edcb3c07ed223d46d3ef349a8612c42477d9d07b9970",
-      "bytes": 44282
+      "sha256": "2aec7936d5707a939d816e507f693cf3e016d225e76a2bbecfeaa45813e83328",
+      "bytes": 44674
     },
     {
       "path": "rules/AGENTS.md",
@@ -179,8 +179,8 @@
     },
     {
       "path": "runtime/bin/cva-dayline.mjs",
-      "sha256": "07dd582c0308a1819b6923a349ab1f0abb25d0a99367b08906ca32a9d6f586a4",
-      "bytes": 38421
+      "sha256": "44a2cfe3c54ea81e00c16b443ee77ab6f295007e1b0bf3505ea2ff4d031ee070",
+      "bytes": 39042
     },
     {
       "path": "runtime/desktop-widget/build-widget.ps1",
@@ -249,8 +249,8 @@
     },
     {
       "path": "runtime/engine/period-api.mjs",
-      "sha256": "6691bd4d6a6f0278201aca33925eafd21b5039f778f864774aa53da6df031938",
-      "bytes": 218914
+      "sha256": "6c231d026625c9290c435381e6f41a7426a8cc1545ffc0bc03a7e854e9d2e0fa",
+      "bytes": 219066
     },
     {
       "path": "runtime/engine/public-schedule-feed.mjs",
@@ -389,8 +389,8 @@
     },
     {
       "path": "runtime/src/activity-extractor.mjs",
-      "sha256": "da160047ca2473c7434a56e49750680d53c83b6637804303adcd7c0125d71654",
-      "bytes": 48414
+      "sha256": "b28429df871b290a132920cc16266e87b4724e1ea07e05b1d4640358a9f337b3",
+      "bytes": 49290
     },
     {
       "path": "runtime/src/auto-curate.mjs",
@@ -419,8 +419,8 @@
     },
     {
       "path": "runtime/src/chzzk-sync.mjs",
-      "sha256": "9fb0831710c565cf3aa4aa45958cfc67c8ca784d582a85896843d2ae8a7b62da",
-      "bytes": 82002
+      "sha256": "64bf0da2723cc1fa6ae4ff55ec9828efd1f192ddfdd9b8fd755a68aec045040e",
+      "bytes": 82873
     },
     {
       "path": "runtime/src/cloud-poller-template.mjs",
@@ -449,8 +449,8 @@
     },
     {
       "path": "runtime/src/export-static.mjs",
-      "sha256": "f2f13113f3f812704916a062d5082b504434300431fef9a1b732ed604ac96f12",
-      "bytes": 64663
+      "sha256": "ac4c3f3c3b204392761384f9f50790c4a4df17c70f4fd2a5adf3733c97ba580a",
+      "bytes": 64738
     },
     {
       "path": "runtime/src/free-slot-finder.mjs",
@@ -524,8 +524,8 @@
     },
     {
       "path": "runtime/src/recap.mjs",
-      "sha256": "24e9f61509b11bae23cce88188bba15b3364fc925a6dce438a81230ed81975eb",
-      "bytes": 57654
+      "sha256": "85f6bb97163e47b0f78d425db01e4efa151353759bee7a2bc78fe0ad69b86758",
+      "bytes": 59658
     },
     {
       "path": "runtime/src/score-profile.mjs",
@@ -534,8 +534,8 @@
     },
     {
       "path": "runtime/src/server.mjs",
-      "sha256": "914b2583573f08b3151eb41b91a4c6bddb94c09dd5047cec012eb34a3f6c5baf",
-      "bytes": 78022
+      "sha256": "70fdae0f32e9e6b136ad247aa8b1f5a718ad3fd835d0e96055c3eb1e8cb8de5d",
+      "bytes": 80079
     },
     {
       "path": "runtime/src/service-templates.mjs",
@@ -544,8 +544,8 @@
     },
     {
       "path": "runtime/src/setup.mjs",
-      "sha256": "49ff3dad8728c497270cdab13f0ba4ddb741830400860be9c1906181d6ba5b87",
-      "bytes": 13162
+      "sha256": "4564cfaf8ce48b95017fe57f08ec766c964f6223d7a3ae68deec23e46a1264f9",
+      "bytes": 13976
     },
     {
       "path": "runtime/src/store.mjs",
@@ -589,13 +589,13 @@
     },
     {
       "path": "runtime/src/youtube-connect.mjs",
-      "sha256": "bb0dbffd5d520859682f1bc50c918fc5fdc9ae7f1fa6288564b2979c5a5a8308",
-      "bytes": 81335
+      "sha256": "4d9608c91504a3550ff95f4009de2e8d23331231bd6799010ac041fafbeeabe7",
+      "bytes": 82121
     },
     {
       "path": "runtime/src/youtube-key-setup.mjs",
-      "sha256": "b02d712f307f4b0b6e001f4f1b80fcbfe2ea4c99f6d33dff72ad2583a6774621",
-      "bytes": 61279
+      "sha256": "bf2dc8e8384287c76b9cce92e203f40c4bb1e140223e31b14d824228a81017bd",
+      "bytes": 69209
     },
     {
       "path": "runtime/src/youtube-llm-collect.mjs",
@@ -629,8 +629,8 @@
     },
     {
       "path": "runtime/studio/studio-local.js",
-      "sha256": "441cd63ab35592e07f36b61405ab356f498537ae260306f49a9bf81ba52f4593",
-      "bytes": 74656
+      "sha256": "811365c1887756de0df4a95091c21ec400635a4b992d399bdcbc760e48f519e9",
+      "bytes": 77225
     },
     {
       "path": "runtime/studio/youtube-connect.css",
@@ -1579,8 +1579,8 @@
     },
     {
       "path": "runtime/viewer/period/app.js",
-      "sha256": "2f62d4fb95bb80285a2b1e9aaa8e967dcab931333c958663bdbb7007c68709bd",
-      "bytes": 341938
+      "sha256": "137174c37c8a1607d0c9b89dfb99b09307f43a0432c437704be96d045844df00",
+      "bytes": 369230
     },
     {
       "path": "runtime/viewer/period/assets/cva-color.svg",
@@ -1629,13 +1629,13 @@
     },
     {
       "path": "runtime/viewer/period/index.html",
-      "sha256": "b5847075667a88fd1f2728eec5bc9b297996cf7b8a044d802d235524653e2837",
-      "bytes": 38011
+      "sha256": "9261792c6e8b097e21b1b8daa0c6d7f87d8b4b30b0b20cd17783d29d688f4b99",
+      "bytes": 38772
     },
     {
       "path": "runtime/viewer/period/period.bundle.min.js",
-      "sha256": "1561e68fb211b8f77e50d4e235ead9b7f9d6f1284dcee74466a3e826adc5adb7",
-      "bytes": 239696
+      "sha256": "1d19c5fbd93dd2830d151cd44b08f743541b98dca464088c62f64931750902c5",
+      "bytes": 256511
     },
     {
       "path": "runtime/viewer/period/response-score.js",
@@ -1659,8 +1659,8 @@
     },
     {
       "path": "runtime/viewer/period/watch-focus.css",
-      "sha256": "60c18f467a4a44c28febb4d7a29b7486700dbab36f23d87d8f175be99f93d593",
-      "bytes": 117716
+      "sha256": "bfbc020c6ddf15bf1d54035ed824a7ef5416cca0efcb970672653fc052edad7e",
+      "bytes": 126768
     },
     {
       "path": "runtime/viewer/plan-view.js",
@@ -1794,8 +1794,8 @@
     },
     {
       "path": "skills/cva-dayline/SKILL.md",
-      "sha256": "7ece915af7a707183972f4bb65be4627532a2a46b66c4a121253208e06f21dee",
-      "bytes": 56926
+      "sha256": "44c38db978a4c2b8bb0097716a5fe85033755c3ce3ea8b619f6c714d39cdd23c",
+      "bytes": 57440
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",

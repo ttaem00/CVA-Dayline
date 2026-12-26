@@ -25,6 +25,7 @@ import { configureWindowsStartup } from './desktop-widget.mjs';
 import {
   calendarDays,
   collectWithdrawnKeys,
+  exportStaticSite,
   hasArtworkFileOnDisk,
   includeEndedBroadcast,
   orderCalendarReplays,
@@ -90,7 +91,7 @@ export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
-  'Content-Security-Policy': `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+  'Content-Security-Policy': `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
 });
 
 export function isAllowedLoopbackHost(hostHeader, boundPort = null) {
@@ -605,8 +606,17 @@ export async function startDaylineServer({
           }
           if (url.pathname === '/api/studio/automation/status' && req.method === 'GET') {
             const status = getAutomationOverview(workspace, { store, liveServerRunning: true });
+            const recapCounts = (() => {
+              try {
+                return {
+                  broadcasts: Number(store.sqlite.prepare("SELECT COUNT(*) AS c FROM broadcast_records WHERE COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1").get()?.c || 0),
+                  edits: Number(store.sqlite.prepare("SELECT COUNT(*) AS c FROM dayline_archive_videos WHERE platform='youtube' AND video_kind='youtube_edit' AND COALESCE(playback_status,'') <> 'withdrawn'").get()?.c || 0),
+                  activities: Number(store.sqlite.prepare("SELECT COUNT(*) AS c FROM dayline_activities WHERE withdrawn = 0").get()?.c || 0),
+                };
+              } catch { return null; }
+            })();
             if (url.searchParams.get('includeCounts') === '0') {
-              return sendJson(res, 200, await status, {}, req);
+              return sendJson(res, 200, { ...(await status), ...(recapCounts ? { recapCounts } : {}) }, {}, req);
             }
             const [autoStatus, overview] = await Promise.all([
               status,
@@ -614,7 +624,7 @@ export async function startDaylineServer({
                 streamerName: latestCfg?.streamer?.name || 'Creator',
               })),
             ]);
-            return sendJson(res, 200, { ...autoStatus, counts: overview.counts }, {}, req);
+            return sendJson(res, 200, { ...autoStatus, counts: overview.counts, ...(recapCounts ? { recapCounts } : {}) }, {}, req);
           }
           if (req.method !== 'POST') {
             return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, POST' }, req);
@@ -1049,6 +1059,29 @@ export async function startDaylineServer({
               ...slotsRes,
               errors,
               ...engine.publicScheduleFeed.formatCollabProposalMessages(slotsRes),
+            }, {}, req);
+          }
+          if (url.pathname === '/api/studio/export-static') {
+            const outDir = join(paths.root, 'public-export');
+            const basePath = String(body?.basePath || wsCfg?.pages?.basePath || '').trim();
+            const exported = await exportStaticSite({
+              workspace: paths.root,
+              outDir,
+              basePath,
+              rootDir,
+              allowShrink: Boolean(body?.allowShrink),
+            });
+            const slug = wsCfg?.streamer?.slug || 'creator';
+            const repoName = `dayline-${slug}`;
+            return sendJson(res, 200, {
+              ok: true,
+              outDir: exported.outDir || outDir,
+              counts: exported.manifest?.counts || exported.counts || null,
+              recapViewerUrl: `http://127.0.0.1:${boundPort}/period/?viewer=1`,
+              publishCommands: {
+                githubPages: `node runtime/bin/cva-dayline.mjs publish-pages --workspace "${paths.root}" --target github --out "${outDir}"`,
+                cloudflarePages: `npx wrangler pages deploy "${outDir}" --project-name "${repoName}"`,
+              },
             }, {}, req);
           }
           return sendJson(res, 404, { error: 'UNKNOWN_STUDIO_ENDPOINT' }, {}, req);

@@ -108,7 +108,7 @@
 | **달력 구독 (`.ics` · JSON 피드)** | Google·Apple·Windows 기본 캘린더 자동 구독(`webcal://`·`.ics` 내려받기·URL 복사)과 합방 빈 시간 탐색용 `public-schedule.json` URL 복사·파일 내려받기 |
 | **네이버 카페 대문 (`/cafe.html`)** | 네이버 카페 임베드(`frame-ancestors` 허용)에 바로 넣을 수 있는 주간 일정·오늘 티켓·다시보기/편집본 전용 대문 화면 |
 | **채널 자동 브랜딩 & AI 활동 분류** | 치지직·유튜브 프로필/링크/소개 자동 구성, 게임 대표 이미지 자동 수집, `--auto-curate` 및 Studio 원클릭으로 대회·서버·합방·같이보기·스토리(`#map-events`)와 편집본 원방송 연결 자동 분류 |
-| **기간 탐색 (`/period/`)** | 채널 맞춤 수확체감 추천 점수(`scoring-profile`), 핵심 방송 캐러셀, 다시보기·편집 영상 양방향 비율 슬라이더 |
+| **기간 탐색 (`/period/`)** | 연말결산 스테이지 배너(4 KPI·Top 5 게임·Top 3 하이라이트·월별 챕터 헤더·랜덤 추억), `youtube-nocookie.com` 인라인 미리보기, 발표 모드(`[`, `]`, `P`, `R`), 로컬 저장 픽 트레이(`recapPicks`), 채널 맞춤 수확체감 추천 점수(`scoring-profile`), 핵심 방송 캐러셀 |
 | **연간 타임라인 (`/timeline/`)** | 1년 방송·서버·합방·대회·스토리 다중 레인 탐색, 전체 조망 미니 카드 실루엣 & FLIP 확대 전환 |
 | **자막으로 원방송 찾기** | 공개 자막이나 직접 보관한 VTT·SRT를 대조해 편집본의 원방송과 일치하는 장면을 찾습니다. |
 | **Dayline Studio (`/studio/`)** | 내 컴퓨터에서 일정, 방송기록, 이미지, 자동화를 편집합니다. 공개 정적 달력은 읽기 전용입니다. |
@@ -126,7 +126,7 @@
 - **Windows**에서는 `.\dayline.ps1`이 패키지 파일을 검사하고 필요할 때 채널 폴더 옆에 Node.js를 준비합니다. 관리자 권한이나 전역 설정 변경은 필요 없습니다.
 - **그 외 환경**에서는 Node.js 22.13 이상과 npm을 사용합니다. `verify_release.py`로 검사하려면 Python 3.10 이상이 필요합니다.
 - 첫 실행에는 공개 채널과 도구 제공 사이트에 연결할 수 있어야 합니다. 도구를 내려받지 않으려면 `--no-tool-downloads`를 붙이세요. 이때 Windows에서는 Node.js 22.13 이상이 설치돼 있거나 채널 폴더 옆 `.dayline-tools`에 검증 가능한 휴대용 Node.js ZIP이 있어야 합니다. yt-dlp를 준비할 수 없으면 치지직 기록과 유튜브의 최근 공개 피드로 달력을 엽니다. 이 경우 유튜브의 연간 수집은 미완료로 남습니다.
-- 유튜브 채널이 포함되면 **1순위(기본 권장) Google 로그인 원클릭 연결**(승인 시 기존 다른 프로젝트를 건드리지 않고 `cva-dayline-*` 전용 무료 Google Cloud 프로젝트 1개와 제한된 YouTube Data API v3 읽기 키를 자동 생성·재사용)로 봇 차단 없이 800편+ 1년 전수를 수 초 내에 수집합니다. `gcloud` 미설치·ToS 미동의·프로젝트 한도 초과·할당량 소진·미수집 잔여 시에는 자동으로 **`2순위 yt-dlp` → `3순위 내장 스크립트 직접 수집(공개 채널 탭 ytInitialData + Watch Player 파서)` → `4순위 공개 RSS 피드 + 자동 재개` → `5순위 AI(LLM) 직접 수집(youtube-missing-export → youtube-import / Studio 버튼)`** 순서로 폴백합니다. (CAPTCHA·`/sorry/` 우회·쿠키 읽기 금지, `oEmbed`·목록 실존 검증 통과 건만 반영.)
+- 유튜브 채널이 포함되면 **1순위(기본 권장) Google 로그인 원클릭 연결**(필요 시 `--install-gcloud`로 작업공간 전용 `.tools/google-cloud-sdk` 휴대용 CLI 자동 설치 — 전역 PATH/레지스트리 무변경; 승인 시 기존 다른 프로젝트를 건드리지 않고 `cva-dayline-*` 전용 무료 Google Cloud 프로젝트 1개와 제한된 YouTube Data API v3 읽기 키를 자동 생성·재사용)로 봇 차단 없이 800편+ 1년 전수를 수 초 내에 수집합니다. `gcloud` 미설치·ToS 미동의·프로젝트 한도 초과·할당량 소진·미수집 잔여 시에는 자동으로 **`2순위 yt-dlp 2단계 무키 고속 목록 우선 수집 → 상세 보강` → `3순위 내장 스크립트 직접 수집(공개 채널 탭 ytInitialData + Watch Player 파서)` → `4순위 공개 RSS 피드 + 자동 재개` → `5순위 AI(LLM) 직접 수집(youtube-missing-export → youtube-import / Studio 버튼)`** 순서로 폴백합니다. (CAPTCHA·`/sorry/` 우회·쿠키 읽기 금지, `oEmbed`·목록 실존 검증 통과 건만 반영.)
 - AI 검토에는 로컬 파일과 터미널을 사용할 수 있는 도구가 필요합니다. 공개 기록 수집과 달력 열기는 직접 실행할 수 있습니다.
 
 ---

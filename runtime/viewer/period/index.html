@@ -13,10 +13,10 @@
   <link id="dayline-fonts-css" rel="stylesheet" href="../assets/fonts/fonts.css?v=7e406e2de8" media="print">
   <link rel="stylesheet" href="styles.css?v=4729b503c7">
   <link rel="stylesheet" href="atlas.css?v=46784e4258">
-  <link rel="stylesheet" href="watch-focus.css?v=60c18f467a">
+  <link rel="stylesheet" href="watch-focus.css?v=bfbc020c6d">
   <script src="../channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
   <script src="../viewer-shared.bundle.min.js?v=07f74cb91d" defer></script>
-  <script src="period.bundle.min.js?v=1561e68fb2" defer></script>
+  <script src="period.bundle.min.js?v=1d19c5fbd9" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#broadcast-list">영상 목록으로 건너뛰기</a>
@@ -66,9 +66,12 @@
             <button id="map-key-youtube" class="map-key-btn" type="button" data-map-key-kind="youtube" aria-pressed="false"><svg class="icon tiny platform-icon is-youtube"><use href="#i-youtube"/></svg><span>유튜브 버전</span><small id="map-key-youtube-count" class="map-key-count"></small></button>
             <button id="map-key-shorts" class="map-key-btn" type="button" data-map-key-kind="shorts" aria-pressed="false" hidden><svg class="icon tiny platform-icon is-youtube"><use href="#i-youtube"/></svg><span>쇼츠</span><small id="map-key-shorts-count" class="map-key-count"></small></button>
           </div>
+          <button id="recap-summary-toggle" class="text-button recap-mode-pill" type="button" aria-expanded="true" aria-controls="recap-stage-banner">연말결산 요약</button>
+          <button id="presenter-mode-btn" class="text-button recap-mode-pill" type="button" aria-pressed="false" title="생방송 진행용 큰 화면과 키보드 리모컨(←/→, [/], P, R) 활성화">방송 진행 모드</button>
           <a id="map-timeline-link" class="text-button timeline-jump-link" href="../timeline/">카드형 타임라인 보기 →</a>
         </div>
       </section>
+      <section id="recap-stage-banner" class="recap-stage-banner" aria-label="연말결산 핵심 요약" hidden></section>
       <div class="explorer-hub">
         <section class="explorer-controls" aria-label="영상 탐색 조건">
           <div class="explorer-bar">
@@ -179,6 +182,7 @@
             <div class="section-heading">
               <div class="heading-line"><h2 id="list-title" tabindex="-1">전체 영상</h2><span id="list-count" class="count-label"></span></div>
             </div>
+            <div id="recap-month-chapter" class="recap-month-chapter" aria-live="polite" hidden></div>
             <div class="list-toolbar">
               <div class="sort-switch" role="group" aria-label="영상 정렬"><button type="button" data-sort="recommended" aria-pressed="true">추천순</button><button type="button" data-sort="views" aria-pressed="false">조회수순</button><button type="button" data-sort="oldest" aria-pressed="false">정주행순 (1월→12월)</button><button type="button" data-sort="date" aria-pressed="false">최신순</button></div>
               <div id="unified-kind-chips" class="list-filters is-synced-top" role="group" aria-label="영상 버전 전환"><button type="button" class="scene-filter" data-u-kind="" aria-pressed="true">함께 보기</button><button type="button" class="scene-filter" data-u-kind="youtube_edit" aria-pressed="false">유튜브 버전</button><button type="button" class="scene-filter" data-u-kind="youtube_short" aria-pressed="false" hidden>쇼츠</button><button type="button" class="scene-filter" data-u-kind="replay" aria-pressed="false">다시보기 버전</button><button id="chrono-merge-btn" class="scene-filter chrono-merge-btn" type="button" aria-pressed="false">날짜순 합쳐보기</button><button id="scene-filter" class="scene-filter" type="button" aria-pressed="false" hidden>장면 있음 <span id="scene-filter-count"></span></button></div>
@@ -216,6 +220,7 @@
         </section>
       </div>
       <footer class="page-footer"><p id="generated-note"></p><a id="data-download" href="data.json" download hidden>데이터</a><a id="fixture-link" href="index.html?dataset=fixture" hidden>검증용 가상 사례</a></footer>
+      <aside id="recap-picks-tray" class="recap-picks-tray" aria-label="올해의 결산 픽 보관함" hidden></aside>
     </div>
   </main>
   <footer id="cva-dayline-attribution" class="cva-dayline-attribution" aria-label="TTaem CVA 출처">

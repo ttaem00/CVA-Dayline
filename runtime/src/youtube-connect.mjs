@@ -6,6 +6,7 @@ import { runSyncOnce } from './sync.mjs';
 import { prepareAnnualReview } from './recap-review.mjs';
 import {
   checkGcloudStatus,
+  ensurePortableGcloudSdk,
   inspectGoogleCloudSetup,
   maskApiKey,
   openBrowserUrl,
@@ -88,6 +89,7 @@ export function createYoutubeConnectController({
   rootDir,
   onMutated = async () => {},
   checkGcloudStatusFn = checkGcloudStatus,
+  ensurePortableGcloudSdkFn = ensurePortableGcloudSdk,
   inspectGoogleCloudSetupFn = inspectGoogleCloudSetup,
   spawnGcloudBrowserLoginFn = spawnGcloudBrowserLogin,
   runSetupYoutubeKeyFn = runSetupYoutubeKey,
@@ -166,7 +168,7 @@ export function createYoutubeConnectController({
     if (!force && gcloudCache.value && now - gcloudCache.at < 15_000) {
       return gcloudCache.value;
     }
-    const snap = await checkGcloudStatusFn().catch(() => ({
+    const snap = await checkGcloudStatusFn({ workspaceDir: workspace }).catch(() => ({
       installed: false,
       hasActiveAccount: false,
       activeAccountMasked: '',
@@ -1391,7 +1393,22 @@ export function createYoutubeConnectController({
       return;
     }
 
-    const gcloud = await getGcloudSnapshot(true);
+    let gcloud = await getGcloudSnapshot(true);
+    if (!gcloud.installed && openLoginWindow) {
+      state = {
+        phase: 'installing_gcloud',
+        activeMode: 'option_a_login',
+        error: '',
+        completedAt: null,
+        consentPreview: null,
+        message: 'Google Cloud CLI를 작업공간 전용(.tools/google-cloud-sdk)으로 자동 설치하고 있습니다... (전역 PATH/레지스트리 변경 없음)',
+      };
+      const installed = await ensurePortableGcloudSdkFn(workspace).catch(() => null);
+      if (installed?.ok) {
+        gcloudCache = { at: 0, value: null };
+        gcloud = await getGcloudSnapshot(true);
+      }
+    }
     if (!gcloud.installed) {
       if (openLoginWindow) {
         await openBrowserUrlFn(YOUTUBE_CONSOLE_CREDENTIALS_URL).catch(() => false);
@@ -1402,7 +1419,7 @@ export function createYoutubeConnectController({
         error: '',
         completedAt: null,
         consentPreview: null,
-        message: 'Google Cloud CLI가 없어 키 발급 페이지 안내를 준비했습니다. 발급한 YouTube Data API v3 키를 입력하거나, 로그인 없이 공개 자료 수집을 이용할 수 있습니다.',
+        message: 'Google Cloud CLI를 준비하지 못해 키 발급 페이지 안내를 열었습니다. 발급한 YouTube Data API v3 키를 입력하거나, 로그인 없이 공개 자료 수집을 이용할 수 있습니다.',
       };
       return;
     }
@@ -1420,7 +1437,7 @@ export function createYoutubeConnectController({
         message: '브라우저에서 Google 로그인 진행 중입니다. 로그인 후 어느 Google Cloud 프로젝트를 사용할지 먼저 확인합니다.',
       };
       if (openLoginWindow) {
-        const proc = spawnGcloudBrowserLoginFn();
+        const proc = spawnGcloudBrowserLoginFn({ workspaceDir: workspace });
         activeLogin = proc;
         const loginRes = await proc.done;
         if (activeLogin === proc) activeLogin = null;
@@ -1562,7 +1579,7 @@ export function createYoutubeConnectController({
         consentPreview: null,
         message: 'Google 로그인 만료가 감지되어 다시 로그인을 요청했습니다.',
       };
-      const proc = spawnGcloudBrowserLoginFn();
+      const proc = spawnGcloudBrowserLoginFn({ workspaceDir: workspace });
       activeLogin = proc;
       const loginRes = await proc.done;
       if (activeLogin === proc) activeLogin = null;

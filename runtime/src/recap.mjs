@@ -122,9 +122,9 @@ function nextYoutubeStep({ youtube, captions, videos }, flags, workspace, { save
 }
 
 export function validateRecapRequest(flags) {
-  const allowed = ['workspace', 'chzzk', 'name', 'youtube', 'youtube-vod', 'year', 'records', 'existing', 'history', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'youtube-mode', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'llm', 'gcp-project', 'create-gcp-project', 'consent-gcp-actions', 'no-youtube-prompt', 'no-llm-collect'];
+  const allowed = ['workspace', 'chzzk', 'name', 'youtube', 'youtube-vod', 'year', 'records', 'existing', 'history', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'youtube-mode', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'llm', 'gcp-project', 'create-gcp-project', 'consent-gcp-actions', 'no-youtube-prompt', 'no-llm-collect', 'agent-review', 'install-gcloud'];
   for (const [key, value] of Object.entries(flags)) {
-    if (!allowed.includes(key) || (['existing', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'create-gcp-project', 'no-youtube-prompt', 'no-llm-collect'].includes(key) ? value !== true : typeof value !== 'string' || !value.trim())) {
+    if (!allowed.includes(key) || (['existing', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'create-gcp-project', 'no-youtube-prompt', 'no-llm-collect', 'agent-review', 'install-gcloud'].includes(key) ? value !== true : typeof value !== 'string' || !value.trim())) {
       throw new Error(`RECAP_INVALID_OPTION: --${key}`);
     }
   }
@@ -214,14 +214,16 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
       && (!priorTelemetry.windowFrom || priorTelemetry.windowFrom === range.from)
       && (priorTelemetry.includeShorts === undefined || Boolean(priorTelemetry.includeShorts) === desiredIncludeShorts),
     );
-    const instantPreviewAlreadyDone = Boolean(
-      useInstantKeyless
-      && flags.existing
-      && flags['fetch-youtube']
+    const fastPreviewAlreadyDone = Boolean(
+      (useInstantKeyless || useFastKeyless)
       && (
-        (cursorMatchesScope && Boolean(priorFastCursor?.previewCompletedAt) && !priorFastCursor?.completedAt)
-        || (telemetryMatchesScope && priorTelemetry?.instantPreviewDone === true && !priorTelemetry?.exhausted)
+        (cursorMatchesScope && Boolean(priorFastCursor?.previewCompletedAt))
+        || (telemetryMatchesScope && (priorTelemetry?.instantPreviewDone === true || priorTelemetry?.exhausted === true))
       ),
+    );
+    const shouldStageOneFastList = Boolean(
+      !useApiMode
+      && (useInstantKeyless || (useFastKeyless && !fastPreviewAlreadyDone && !(flags.existing && flags['fetch-youtube']))),
     );
     return {
       publicOnly: !(useApiMode || useFastKeyless || useInstantKeyless),
@@ -231,11 +233,15 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
       vodmatchMode: 'auto',
       ytdlpSlowEnrich: useFastKeyless || useInstantKeyless,
       ytdlpBackfill: useFastKeyless || useInstantKeyless,
-      ...(useFastKeyless ? { enrichDelayMs: 250, maxPlaylistItems: 800 } : {}),
+      ...(useFastKeyless
+        ? (shouldStageOneFastList
+            ? { skipWatchEnrich: true, allowApproxPublishedAt: true, maxPlaylistItems: 1200 }
+            : { enrichDelayMs: 250, maxPlaylistItems: 800 })
+        : {}),
       ...(useInstantKeyless
-        ? (instantPreviewAlreadyDone
+        ? (fastPreviewAlreadyDone && flags.existing && flags['fetch-youtube']
             ? { enrichDelayMs: 250, maxPlaylistItems: 800 }
-            : { skipWatchEnrich: true, allowApproxPublishedAt: true, maxPlaylistItems: 800 })
+            : { skipWatchEnrich: true, allowApproxPublishedAt: true, maxPlaylistItems: 1200 })
         : {}),
       ...(desiredIncludeShorts ? { includeShorts: true } : {}),
       ...(flags['no-tool-downloads'] ? { noToolDownloads: true } : {}),
@@ -245,9 +251,8 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     };
   };
   let options = buildSyncOptions(envLocal);
-  // Only a public channel refresh may implicitly contact a second provider.
-  const recent = range.end >= toKstDate(nowMs - 89 * 86_400_000);
-  const historyFile = flags.history === 'off' ? null : flags.history ?? (flags.chzzk && recent ? 'chhez' : null);
+  // Allow public-history enrichment across the full requested recap window (not only the last 89 days).
+  const historyFile = flags.history === 'off' ? null : flags.history ?? (flags.chzzk ? 'chhez' : null);
   const toolsDir = flags['no-tool-downloads'] ? undefined : paths.toolsDir;
   const historyOptions = { ...range, historyFile, fetchFn, nowMs, rootDir, toolsDir };
   // Check explicitly supplied files and URLs before creating a new workspace.
@@ -344,6 +349,7 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
   if (syncVideos && !options.youtubeApiKey && (streamer.youtubeChannelId || streamer.youtubeVodChannelId) && ['auto', 'login', 'api'].includes(ytMode)) {
     const {
       checkGcloudStatus,
+      ensurePortableGcloudSdk,
       inspectGoogleCloudSetup,
       persistYoutubeApiKeyToWorkspace,
       runSetupYoutubeKey,
@@ -355,7 +361,11 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
       : [];
     const gcpProject = String(flags['gcp-project'] || '').trim();
     const createGcpProject = Boolean(flags['create-gcp-project']);
-    const shouldInspectCloud = ytMode === 'login' || hasConsentFlag || Boolean(gcpProject) || createGcpProject || (fetchFn === globalThis.fetch && !flags['no-youtube-prompt']);
+    const shouldInspectCloud = ytMode === 'login' || hasConsentFlag || Boolean(gcpProject) || createGcpProject || Boolean(flags['install-gcloud']) || (fetchFn === globalThis.fetch && !flags['no-youtube-prompt']);
+    if (flags['install-gcloud'] && !flags['no-tool-downloads'] && fetchFn === globalThis.fetch) {
+      const inst = await ensurePortableGcloudSdk(paths.root, { fetchFn, allowDownload: true }).catch(() => null);
+      if (inst) sources.gcloudInstall = inst;
+    }
     let inspected = null;
     if (shouldInspectCloud) {
       inspected = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => null);
@@ -373,10 +383,18 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     );
 
     if (ytMode === 'login' || hasConsentFlag || gcpProject || createGcpProject || canAutoReuseSavedConsent) {
-      const st = await checkGcloudStatus().catch(() => ({ installed: false, hasActiveAccount: false }));
+      let st = await checkGcloudStatus({ workspaceDir: paths.root }).catch(() => ({ installed: false, hasActiveAccount: false }));
+      if (!st.installed && !flags['no-tool-downloads'] && fetchFn === globalThis.fetch) {
+        const inst = await ensurePortableGcloudSdk(paths.root, { fetchFn, allowDownload: true }).catch(() => null);
+        if (inst) sources.gcloudInstall = inst;
+        if (inst?.ok) {
+          st = await checkGcloudStatus({ workspaceDir: paths.root }).catch(() => st);
+          inspected = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => inspected);
+        }
+      }
       let didFreshCliLogin = false;
       if (st.installed && !st.hasActiveAccount && rawActions.includes('google_login')) {
-        await spawnGcloudBrowserLogin().done;
+        await spawnGcloudBrowserLogin({ workspaceDir: paths.root }).done;
         didFreshCliLogin = true;
         inspected = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => inspected);
       }
@@ -422,11 +440,19 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         const choice = String(await rl.question('선택 [1/2/3, Enter=3]: ')).trim();
         if (choice === '1') {
           let activeInfo = inspected;
+          if (!activeInfo?.installed && !flags['no-tool-downloads']) {
+            console.log('Google Cloud CLI를 작업공간 전용(.tools/google-cloud-sdk)으로 자동 설치합니다 (전역 PATH/레지스트리 변경 없음)...');
+            const inst = await ensurePortableGcloudSdk(paths.root, { fetchFn, allowDownload: true }).catch(() => null);
+            if (inst) sources.gcloudInstall = inst;
+            if (inst?.ok) {
+              activeInfo = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => activeInfo);
+            }
+          }
           if (!activeInfo?.installed) {
-            console.log('Google Cloud CLI가 없어 콘솔 키 발급 페이지에서 발급 후 [2]를 선택해 주세요:', activeInfo?.consoleUrls?.credentials || 'https://console.cloud.google.com/apis/credentials');
+            console.log('Google Cloud CLI를 자동 준비하지 못했습니다. 콘솔 키 발급 페이지에서 발급 후 [2]를 선택해 주세요:', activeInfo?.consoleUrls?.credentials || 'https://console.cloud.google.com/apis/credentials');
           } else {
             if (!activeInfo.hasActiveAccount) {
-              await spawnGcloudBrowserLogin().done;
+              await spawnGcloudBrowserLogin({ workspaceDir: paths.root }).done;
               activeInfo = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => activeInfo);
             }
             const autoTarget = activeInfo?.recommendedAutoTarget || { createNewProject: !activeInfo?.dedicatedProjectId, projectId: activeInfo?.dedicatedProjectId || '' };
@@ -700,7 +726,8 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     prior.end === range.end && Array.isArray(prior.videos) && prior.videos.length > 0 &&
     receiptValid && !hasUnreviewedEditsInPacket && receiptHeldEditIds.length > 0,
   );
-  const captionAllowed = isContextFirstReview
+  const waitForHostReview = Boolean(flags['agent-review']) || (automatic && isContextFirstReview);
+  const captionAllowed = isContextFirstReview && waitForHostReview
     ? (receiptValid && receiptHeldEditIds.length > 0 && (!firstLook || residualSlot))
     : true;
   if (streamer.youtubeChannelId && (syncVideos || flags['match-captions'] || flags['fetch-captions'])) {
@@ -845,7 +872,7 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         aliasGroups:engine.categoryAliases.CATEGORY_ALIAS_GROUPS, limit: 160,
       });
     }
-    const shouldAutoCurate = flags['auto-curate'] === true || (!flags['no-auto-curate'] && Boolean(flags.chzzk || flags.records) && !review);
+    const shouldAutoCurate = flags['auto-curate'] === true || (!flags['no-auto-curate'] && Boolean(flags.chzzk || flags.records) && !flags['agent-review']);
     if (shouldAutoCurate) {
       try {
         sources.autoCurate = await runAutoCurate(paths.root, {

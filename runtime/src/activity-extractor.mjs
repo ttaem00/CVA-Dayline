@@ -388,7 +388,7 @@ export async function readActivityBuckets(db) {
     if (srcIds.includes('watchparty')) watchpartyIds.push(row.activity_id);
     else if (row.activity_type === 'event') {
       if (isStoryActivity(row.activity_id, srcIds)) storyIds.push(row.activity_id);
-      else genericEventIds.push(row.activity_id);
+      else if (!srcIds.includes('series')) genericEventIds.push(row.activity_id);
     } else if (row.activity_type === 'collab') collabIds.push(row.activity_id);
     else if (row.activity_type === 'server') serverIds.push(row.activity_id);
     else if (row.activity_type === 'tournament') tournamentIds.push(row.activity_id);
@@ -714,6 +714,7 @@ export async function extractAndSaveActivities(store, {
   }
 
   // Concentrated recurring game-series bursts: surface multi-day game arcs (>=3 distinct dates within 45d bursts, >21d gap splits).
+  const LIVE_SERVICE_SERIES_RE = /리그\s*오브\s*레전드|\bLoL\b|배틀그라운드|\bPUBG\b|발로란트|VALORANT|오버워치|OVERWATCH|로스트아크|메이플스토리|마인크래프트|GTA\s*5|타르코프|마르코프|하스스톤|전략적\s*팀\s*전투|\bTFT\b|이터널\s*리턴|에이펙스|APEX|피파|FC\s*온라인|철권|스트리트\s*파이터|원신|붕괴|젠레스|명조/i;
   const seriesByGame = new Map();
   for (const b of broadcasts) {
     const rawCats = [b.category, ...(b.changes || []).map((ch) => ch?.category)];
@@ -765,11 +766,13 @@ export async function extractAndSaveActivities(store, {
       // Also avoid duplicating protected tournament/server/collab/story clusters.
       const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
       if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
+      const hasStoryCue = !LIVE_SERVICE_SERIES_RE.test(entry.label)
+        && qBroadcasts.some((b) => [b.title, ...(b.changes || []).map((ch) => ch?.title)].some((t) => Boolean(campaignCue(String(t || '')))));
       const seasonMonth = Number(qualified[qIdx][0].slice(5, 7));
       const suffix = qualified.length > 1 ? `:${qualified[qIdx][0]}` : '';
-      const id = makeActivityId('story', `series:${gk}${suffix}`);
+      const id = makeActivityId(hasStoryCue ? 'story' : 'arc', `series:${gk}${suffix}`);
       const title = qualified.length > 1 ? `${entry.label} (${seasonMonth}월)` : entry.label;
-      const cluster = ensureCluster(id, title, 'story', entry.label);
+      const cluster = ensureCluster(id, title, hasStoryCue ? 'story' : 'series', entry.label);
       for (const b of qBroadcasts) addBroadcastMember(cluster, b, `${entry.label} 연속 진행`.slice(0, 120));
     }
   }
@@ -780,7 +783,7 @@ export async function extractAndSaveActivities(store, {
   for (const cluster of clusters.values()) {
     const membersList = [...cluster.members.values()].sort((a, b) => a.date.localeCompare(b.date));
     if (!membersList.length) continue;
-    if (cluster.type === 'collab' || cluster.type === 'story') {
+    if (cluster.type === 'collab' || cluster.type === 'story' || cluster.type === 'series') {
       splitClusters.set(cluster.id, cluster);
       continue;
     }
@@ -855,7 +858,7 @@ export async function extractAndSaveActivities(store, {
     }
 
     for (const c of activeClusters) {
-      const dbType = (c.type === 'story' || c.type === 'watchparty') ? 'event' : c.type;
+      const dbType = (c.type === 'story' || c.type === 'watchparty' || c.type === 'series') ? 'event' : c.type;
       if (!VALID_ACTIVITY_TYPES.has(dbType)) continue;
 
       const dates = [...new Set([...c.members.values()].map((m) => m.date))].sort();
@@ -882,7 +885,13 @@ export async function extractAndSaveActivities(store, {
         '[]',
         JSON.stringify([...c.aliases]),
         summary,
-        JSON.stringify(c.type === 'story' ? ['auto_extracted', 'story'] : (c.type === 'watchparty' ? ['auto_extracted', 'watchparty'] : ['auto_extracted'])),
+        JSON.stringify(
+          c.type === 'story'
+            ? ['auto_extracted', 'story']
+            : (c.type === 'watchparty'
+                ? ['auto_extracted', 'watchparty']
+                : (c.type === 'series' ? ['auto_extracted', 'series'] : ['auto_extracted'])),
+        ),
         nowIso,
       ));
 

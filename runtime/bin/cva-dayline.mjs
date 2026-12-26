@@ -75,9 +75,9 @@ function actionFlag(flags, key) {
 function usage() {
   console.log(`Usage:
   cva-dayline discover-channels --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>]
-  cva-dayline setup-youtube-key --workspace <dir> [--inspect] [--project <gcp-project>] [--create-project] [--account-fingerprint <hash>] [--consent-actions <google_login,select_existing_project,create_new_project,enable_youtube_api,reuse_existing_key,create_restricted_key,force_create_restricted_key>] [--display-name <label>] [--skip-verify]
+  cva-dayline setup-youtube-key --workspace <dir> [--inspect] [--install-gcloud] [--project <gcp-project>] [--create-project] [--account-fingerprint <hash>] [--consent-actions <google_login,select_existing_project,create_new_project,enable_youtube_api,reuse_existing_key,create_restricted_key,force_create_restricted_key>] [--display-name <label>] [--skip-verify]
   cva-dayline set-api-key --workspace <dir> [--open-browser] [--skip-verify]
-  cva-dayline recap --workspace <dir> [--serve] [--auto-resume | --no-auto-resume] [--auto-curate | --no-auto-curate] [--llm auto|codex|claude|gemini] [--youtube-mode auto|login|api|public|fast|instant|trickle] [--no-youtube-prompt] [--no-llm-collect] [--include-shorts | --no-shorts] [--gcp-project <id>] [--create-gcp-project] [--consent-gcp-actions <csv>] (--chzzk <id|url> [--youtube <handle|url>] [--youtube-vod <handle|url>] [--history <chhez|off|csv-path|json-path>] [--name <streamer>] | --records <json> --name <streamer> | --existing [--history <chhez|csv-path|json-path>] [--match-captions | --fetch-captions] [--fetch-artwork]) [--year YYYY] [--no-tool-downloads] [--review]
+  cva-dayline recap --workspace <dir> [--serve] [--auto-resume | --no-auto-resume] [--auto-curate | --no-auto-curate] [--llm auto|codex|claude|gemini] [--youtube-mode auto|login|api|public|fast|instant|trickle] [--install-gcloud] [--agent-review] [--no-youtube-prompt] [--no-llm-collect] [--include-shorts | --no-shorts] [--gcp-project <id>] [--create-gcp-project] [--consent-gcp-actions <csv>] (--chzzk <id|url> [--youtube <handle|url>] [--youtube-vod <handle|url>] [--history <chhez|off|csv-path|json-path>] [--name <streamer>] | --records <json> --name <streamer> | --existing [--history <chhez|csv-path|json-path>] [--match-captions | --fetch-captions] [--fetch-artwork]) [--year YYYY] [--no-tool-downloads] [--review]
   cva-dayline youtube-missing-export --workspace <dir> [--limit 200] [--out <missing.json>]
   cva-dayline youtube-import --workspace <dir> --input <videos.json> [--skip-verify] [--no-recompute]
   cva-dayline youtube-llm-collect --workspace <dir> [--llm auto|codex|claude|gemini] [--max-items 60]
@@ -329,6 +329,19 @@ async function main() {
   }
 
   if (command === 'setup-youtube-key') {
+    if (flags['install-gcloud']) {
+      const { ensurePortableGcloudSdk } = await import('../src/youtube-key-setup.mjs');
+      const installRes = await ensurePortableGcloudSdk(workspace);
+      if (!installRes.ok) {
+        console.log(redactSecrets(JSON.stringify(installRes, null, 2)));
+        return;
+      }
+      if (flags.inspect) {
+        const inspected = await inspectGoogleCloudSetup({ workspaceDir: workspace });
+        console.log(redactSecrets(JSON.stringify({ ...inspected, portableInstall: installRes }, null, 2)));
+        return;
+      }
+    }
     if (flags.inspect) {
       const inspected = await inspectGoogleCloudSetup({ workspaceDir: workspace });
       console.log(redactSecrets(JSON.stringify(inspected, null, 2)));

@@ -2351,6 +2351,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       broadcastDate: record.date,
       durationSeconds,
       categories: [...categorySet],
+      ...(Array.isArray(record?.tags) && record.tags.length ? { tags: record.tags.map(t => String(t || '').trim()).filter(Boolean).slice(0, 8) } : {}),
       ...(contentChanges.length ? { contentChanges } : {}),
       ...(contentSegments.length ? { contentSegments } : {}),
       ...(closingVodTitleBledToNext ? { closingVodTitleBledToNext: true } : {}),
