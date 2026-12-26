@@ -3910,6 +3910,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     version: 2,
     mode: 'public-d1',
     corpusRevision,
+    _pv: 8,
     title: `${channelPack.streamer.name || 'DAYLINE'} · 다시 볼 방송`,
     channel: {
       id: channelPack.streamer.channelId || '',
@@ -4495,6 +4496,7 @@ export function compactPeriodPayload(payload) {
           sg.source && sg.source !== 'clause' ? sg.source : null,
           Number.isFinite(sg.startOffsetSec) ? sg.startOffsetSec : null,
           Number.isFinite(sg.durationSec) ? sg.durationSec : null,
+          sg.editTitleHint || null,
         ]))
       : undefined;
 

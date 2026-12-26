@@ -486,7 +486,8 @@ export async function startDaylineServer({
         && corpusRevisionCache.total_changes === before.total_changes) {
         return corpusRevisionCache.revision;
       }
-      const revision = await engine.discoveryStore.computeCorpusRevision(store.DB);
+      const baseRev = await engine.discoveryStore.computeCorpusRevision(store.DB);
+      const revision = baseRev ? `${baseRev}:pv8` : '';
       const after = before && !store.sqlite.isTransaction ? revisionStamp.get() : null;
       if (after && after.data_version === before.data_version && after.total_changes === before.total_changes) {
         corpusRevisionCache = { ...after, revision };

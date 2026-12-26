@@ -54,6 +54,7 @@
     return core.length < 2;
   };
   const resolveBroadcastCardTitle = (b, copy) => {
+    if (copy?.contextualSegment && copy.title && !isPlaceholderTitle(copy.title)) return stripChannelPrefix(copy.title);
     if (copy?.isWutheringStory && copy.title) return stripChannelPrefix(copy.title);
     const bTitle = stripChannelPrefix(b?.title || "");
     const cTitle = stripChannelPrefix(copy?.title || "");

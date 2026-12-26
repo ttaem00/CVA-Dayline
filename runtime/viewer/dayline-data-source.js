@@ -416,7 +416,8 @@
                 title: sg[0] || "",
                 startOffsetSec: Number.isFinite(sg[4]) ? sg[4] : null,
                 durationSec: Number.isFinite(sg[5]) ? sg[5] : null,
-                source: sg[3] || "clause"
+                source: sg[3] || "clause",
+                ...(sg[6] ? { editTitleHint: sg[6] } : {})
               }
             : sg)
         : undefined;
@@ -1088,6 +1089,7 @@
     }
 
     const CLIENT_CACHE_NAME = "dayline-client-v4";
+    const EXPECTED_PERIOD_PV = 8;
     const REV_STORAGE_KEY = "dayline:corpusRevision";
     const hasCustomFetcher = typeof options.fetch === "function";
     const hasBrowserCacheStorage = () => typeof caches !== "undefined" && Boolean(caches?.open);
@@ -1135,7 +1137,12 @@
         const etag = hit.headers.get("X-Dayline-ETag") || hit.headers.get("ETag") || "";
         const knownRev = readStoredRevision();
         const staleRev = Boolean(knownRev && cachedRev && cachedRev !== knownRev);
-        return { data: await hit.json(), age, cachedRev, etag, staleRev };
+        const data = await hit.json();
+        if (keyUrl.includes("/api/period") && (!data || data._pv !== EXPECTED_PERIOD_PV)) {
+          if (typeof cache.delete === "function") void cache.delete(keyUrl).catch(() => {});
+          return null;
+        }
+        return { data, age, cachedRev, etag, staleRev };
       } catch {
         return null;
       }
@@ -1224,7 +1231,20 @@
           delete g.__DAYLINE_PERIOD_BOOT__;
           try {
             // Boot owns the revision. Its cached payload can predate a completed revalidation.
-            return hydratePeriodPayload(await boot.promise);
+            const bootData = await boot.promise;
+            if (bootData && bootData._pv === EXPECTED_PERIOD_PV) {
+              return hydratePeriodPayload(bootData);
+            }
+            if (hasBrowserCacheStorage()) {
+              try {
+                const cache = await caches.open(CLIENT_CACHE_NAME);
+                if (typeof cache.delete === "function") {
+                  const m12Url = resolveClientCacheUrl(apiHref("/api/period", new URLSearchParams({ months: "12" })));
+                  await Promise.all([cache.delete(resolvedHref), m12Url !== resolvedHref ? cache.delete(m12Url) : Promise.resolve()]);
+                }
+              } catch {}
+            }
+            return fetchRawWire(signal, { etag: "" }).then(hydratePeriodPayload);
           } catch (err) {
             if (signal?.aborted) throw err;
           }
