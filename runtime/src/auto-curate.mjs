@@ -356,6 +356,7 @@ export async function runAutoCurate(workspaceDir, {
         maxEdits: full ? 250 : 15,
         maxReplays: full ? 400 : 15,
         maxFetches: full ? 180 : 32,
+        maxAudioSources: full ? 16 : 4,
         rootDir,
         nowMs,
       });
@@ -616,6 +617,7 @@ export async function runReconcile(workspaceDir, {
       maxEdits: 250,
       maxReplays: 400,
       maxFetches: 180,
+      maxAudioSources: 16,
       rootDir,
       nowMs,
     });

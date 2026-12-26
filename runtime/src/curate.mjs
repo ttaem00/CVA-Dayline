@@ -11,7 +11,7 @@ import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow, parseVttCues } from './vodmatch-vtt.mjs';
 
-const EXPLICIT_STANDALONE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|커버\s*곡|노래\s*커버|공지\s*영상|\bQ\s*&\s*A\b/i;
+const EXPLICIT_STANDALONE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|\boriginal\s*song\b|\bofficial\s*mv\b|커버\s*곡|노래\s*커버|공지\s*영상|\bQ\s*&\s*A\b/i;
 const AD_STANDALONE_RE = /\[\s*광고\s*\]|단독\s*광고|숙제\s*광고/i;
 const UNCERTAIN_MATCH_REASON_RE = /미확인|모호|불명|후보\s*없음|찾을\s*수\s*없|불확실/i;
 const GENERIC_RANK_CATEGORIES = new Set(['talk', '저스트채팅', '소통', '종합게임', '기타', '미분류']);

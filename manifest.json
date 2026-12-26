@@ -404,8 +404,8 @@
     },
     {
       "path": "runtime/src/auto-curate.mjs",
-      "sha256": "79d4403ca82c88709cae2b7ec86e6b844fb0e2b26b541fabd3f99fb7ea98a4a1",
-      "bytes": 25567
+      "sha256": "23fe64b57ac8588e4cbf33b058fd104d3106e84d3f917ce0c11fdf5cf3a14c80",
+      "bytes": 25634
     },
     {
       "path": "runtime/src/automation-templates.mjs",
@@ -439,8 +439,8 @@
     },
     {
       "path": "runtime/src/curate.mjs",
-      "sha256": "92eec30a0cf9f5c7af4135c40992bb617bed3bf98fce6bbbc2d71aee67e4d1a5",
-      "bytes": 75658
+      "sha256": "99f504f7d133e3a0553e0f648f9599960dd60cf369e0e793aae6a18fb1a79308",
+      "bytes": 75696
     },
     {
       "path": "runtime/src/daemon.mjs",
@@ -578,6 +578,11 @@
       "bytes": 101604
     },
     {
+      "path": "runtime/src/vodmatch-audio.mjs",
+      "sha256": "a81c8e5add50c5afe9f77d9b55af10c05d4109db2658df83eb0e1451dd3d305a",
+      "bytes": 51837
+    },
+    {
       "path": "runtime/src/vodmatch-candidates.mjs",
       "sha256": "8d8db6ab3788e7dcbb556735c34b83d5cf0ab6435b6377ed97e4d37a098ae32b",
       "bytes": 72892
@@ -589,8 +594,8 @@
     },
     {
       "path": "runtime/src/vodmatch-vtt.mjs",
-      "sha256": "1fabe0025bf5c2b5b61da61f6d800ae834bf58012b7ae57a6d783e49a90547b7",
-      "bytes": 171068
+      "sha256": "489ac0511f6eeb0e3f6b3387744f6e8665f7f523ce1cdb0fc820779ae81960c5",
+      "bytes": 187292
     },
     {
       "path": "runtime/src/youtube-archive.mjs",
