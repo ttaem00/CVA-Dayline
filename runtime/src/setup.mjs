@@ -81,14 +81,15 @@ export async function runSetup(workspaceDir, options = {}) {
           ? `감지된 Google 계정: ${inspected.activeAccountMasked}`
           : (inspected?.installed ? 'gcloud 설치됨(로그인 필요)' : 'gcloud 미설치');
         console.log(`\n[CVA-Dayline setup] 유튜브 채널이 감지되었습니다 (${acctInfo}).`);
-        console.log('1) Google 공식 YouTube Data API v3 1회 동의 연결 (권장 기본 · 800편+ 고속 전수 수집)');
+        console.log('1) Google 로그인으로 원클릭 연결 (기본 권장 · 기존 프로젝트 보호 · 800편+ 고속 전수 수집)');
         console.log('2) 이미 발급받은 YouTube API 키(AIza...) 직접 입력');
-        console.log('3) 무로그인 자동 폴백 수집으로 계속 (yt-dlp → 직접 스크립트 → RSS)');
-        const choice = String(await rl.question('선택 [1/2/3, Enter=3]: ')).trim();
+        console.log('3) 무로그인 다단계 자동 폴백 수집으로 계속 (yt-dlp → 직접 스크립트 → RSS → AI 직접 보강)');
+        const rawChoice = String(await rl.question('선택 [1/2/3, Enter=1]: ')).trim();
+        const choice = rawChoice || '1';
         if (choice === '1') {
           let activeInfo = inspected;
           if (!activeInfo?.installed && !options.noToolDownloads) {
-            console.log('Google Cloud CLI를 작업공간 전용(.tools/google-cloud-sdk)으로 자동 설치합니다...');
+            console.log('Google Cloud CLI를 작업공간 전용(.tools/google-cloud-sdk)으로 자동 설치합니다 (전역 PATH/레지스트리 변경 없음)...');
             const inst = await ensurePortableGcloudSdk(workspaceDir, { allowDownload: true }).catch(() => null);
             if (inst?.ok) {
               activeInfo = await inspectGoogleCloudSetup({ workspaceDir, rootDir: options.rootDir }).catch(() => activeInfo);
@@ -101,34 +102,53 @@ export async function runSetup(workspaceDir, options = {}) {
               await spawnGcloudBrowserLogin({ workspaceDir }).done;
               activeInfo = await inspectGoogleCloudSetup({ workspaceDir, rootDir: options.rootDir }).catch(() => activeInfo);
             }
-            const projects = Array.isArray(activeInfo?.projects) ? activeInfo.projects : [];
-            console.log('  0) + 새 전용 프로젝트 만들기');
-            projects.slice(0, 12).forEach((p, idx) => console.log(`  ${idx + 1}) ${p.name || p.projectId} (${p.projectId})`));
-            const pRaw = String(await rl.question('프로젝트 번호 (취소=Enter): ')).trim();
-            if (pRaw !== '') {
-              const pIdx = Number(pRaw);
-              const createNew = pIdx === 0;
-              const picked = (!createNew && Number.isInteger(pIdx) && pIdx >= 1 && pIdx <= projects.length) ? projects[pIdx - 1] : null;
-              if ((createNew || picked) && /^y/i.test(String(await rl.question('API 활성화 및 제한된 키 재사용/생성에 동의합니까? [y/N]: ')).trim())) {
-                const setupRes = await runSetupYoutubeKey(workspaceDir, {
-                  rootDir: options.rootDir,
-                  fetchFn: options.fetchFn ?? fetch,
-                  projectId: createNew ? '' : picked.projectId,
-                  createNewProject: createNew,
-                  allowCreateProject: createNew,
-                  consent: {
-                    projectId: createNew ? '' : picked.projectId,
-                    createNewProject: createNew,
-                    approvedActions: [createNew ? 'create_new_project' : 'select_existing_project', 'enable_youtube_api', 'reuse_existing_key', 'create_restricted_key'],
-                    ...(activeInfo?.activeAccountFingerprint ? { accountFingerprint: activeInfo.activeAccountFingerprint, expectedAccountFingerprint: activeInfo.activeAccountFingerprint } : {}),
-                  },
-                });
-                youtubeKeySetup = setupRes;
-                if (setupRes?.ok) {
-                  const refreshedEnv = await readEnvLocalFile(paths.envLocalPath).catch(() => ({}));
-                  effectiveApiKey = String(refreshedEnv.YOUTUBE_API_KEY || '').trim();
-                  if (effectiveApiKey) effectiveProvider = 'youtube_api';
+            const autoTarget = activeInfo?.recommendedAutoTarget || { createNewProject: !activeInfo?.dedicatedProjectId, projectId: activeInfo?.dedicatedProjectId || '' };
+            const targetDesc = autoTarget.createNewProject
+              ? 'DAYLINE 전용 새 무료 읽기 연결 자동 생성 (기존 프로젝트 보호)'
+              : `기존 DAYLINE 전용 연결(${autoTarget.projectId}) 재사용`;
+            const modeChoice = String(await rl.question(`${targetDesc}으로 진행할까요? [Y/n, p=프로젝트 직접 선택]: `)).trim().toLowerCase();
+            let createNew = autoTarget.createNewProject;
+            let pickedProjectId = autoTarget.projectId || '';
+            let approved = modeChoice === '' || modeChoice === 'y' || modeChoice === 'yes';
+            if (modeChoice === 'p') {
+              const projects = Array.isArray(activeInfo?.projects) ? activeInfo.projects : [];
+              console.log('  0) + 새 전용 프로젝트 만들기 (기존 프로젝트 보호)');
+              projects.slice(0, 12).forEach((p, idx) => console.log(`  ${idx + 1}) ${p.name || p.projectId} (${p.projectId})`));
+              const pRaw = String(await rl.question('프로젝트 번호 (취소=Enter): ')).trim();
+              if (pRaw !== '') {
+                const pIdx = Number(pRaw);
+                if (pIdx === 0) {
+                  createNew = true;
+                  pickedProjectId = '';
+                  approved = /^y/i.test(String(await rl.question('새 전용 연결을 만들어 YouTube API 읽기 키를 발급할까요? [y/N]: ')).trim());
+                } else if (Number.isInteger(pIdx) && pIdx >= 1 && pIdx <= projects.length) {
+                  createNew = false;
+                  pickedProjectId = projects[pIdx - 1].projectId;
+                  approved = /^y/i.test(String(await rl.question(`'${pickedProjectId}'에서 YouTube API 활성화 및 읽기 키 재사용/생성에 동의합니까? [y/N]: `)).trim());
                 }
+              } else {
+                approved = false;
+              }
+            }
+            if (approved && (createNew || pickedProjectId)) {
+              const setupRes = await runSetupYoutubeKey(workspaceDir, {
+                rootDir: options.rootDir,
+                fetchFn: options.fetchFn ?? fetch,
+                projectId: createNew ? '' : pickedProjectId,
+                createNewProject: createNew,
+                allowCreateProject: createNew,
+                consent: {
+                  projectId: createNew ? '' : pickedProjectId,
+                  createNewProject: createNew,
+                  approvedActions: [createNew ? 'create_new_project' : 'select_existing_project', 'enable_youtube_api', 'reuse_existing_key', 'create_restricted_key'],
+                  ...(activeInfo?.activeAccountFingerprint ? { accountFingerprint: activeInfo.activeAccountFingerprint, expectedAccountFingerprint: activeInfo.activeAccountFingerprint } : {}),
+                },
+              });
+              youtubeKeySetup = setupRes;
+              if (setupRes?.ok) {
+                const refreshedEnv = await readEnvLocalFile(paths.envLocalPath).catch(() => ({}));
+                effectiveApiKey = String(refreshedEnv.YOUTUBE_API_KEY || '').trim();
+                if (effectiveApiKey) effectiveProvider = 'youtube_api';
               }
             }
           }

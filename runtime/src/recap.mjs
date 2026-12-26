@@ -277,7 +277,9 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
   } else {
     if (flags.records) records = await readRecords(flags.records, engine);
     await mkdir(paths.root, { recursive: true });
-    if ((await readdir(paths.root)).length) throw new Error('RECAP_NEW_WORKSPACE_REQUIRED');
+    const ALLOWED_PREINIT_ENTRIES = new Set(['.env.local', '.tools', '.gitignore']);
+    const existingEntries = (await readdir(paths.root)).filter((name) => !ALLOWED_PREINIT_ENTRIES.has(name));
+    if (existingEntries.length) throw new Error('RECAP_NEW_WORKSPACE_REQUIRED');
     const init = await initWorkspace(paths.root, {
       ...options, youtubeIdentity, onYoutubeBlocked, name: flags.name, chzzkUrl: flags.chzzk, youtubeUrl: flags.youtube,
       youtubeVodUrl: flags['youtube-vod'], recordsOnly: Boolean(records),
