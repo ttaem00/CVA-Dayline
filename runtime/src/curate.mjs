@@ -11,6 +11,35 @@ import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow, parseVttCues } from './vodmatch-vtt.mjs';
 
+const EXPLICIT_STANDALONE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|커버\s*곡|노래\s*커버|공지\s*영상|\bQ\s*&\s*A\b/i;
+const AD_STANDALONE_RE = /\[\s*광고\s*\]|단독\s*광고|숙제\s*광고/i;
+const UNCERTAIN_MATCH_REASON_RE = /미확인|모호|불명|후보\s*없음|찾을\s*수\s*없|불확실/i;
+const GENERIC_RANK_CATEGORIES = new Set(['talk', '저스트채팅', '소통', '종합게임', '기타', '미분류']);
+const GENERIC_RANK_TOKENS = new Set(['방송', '다시보기', '하이라이트', '편집', '영상', '게임', '오늘', '진짜', '레전드', '클립', '핫클립', '저챗', '소통', 'talk']);
+
+function normRankCat(value) {
+  return String(value || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+}
+
+function extractRankTokens(text) {
+  const matches = String(text || '').normalize('NFKC').toLowerCase().match(/[가-힣a-z0-9]{2,}/g) || [];
+  const out = new Set();
+  for (const tok of matches) {
+    if (/^\d+$/.test(tok)) continue;
+    if (GENERIC_RANK_TOKENS.has(tok)) continue;
+    out.add(tok);
+  }
+  return out;
+}
+
+export function isExplicitStandaloneEdit(title = '', reason = '') {
+  const titleText = String(title || '');
+  const reasonText = String(reason || '');
+  if (EXPLICIT_STANDALONE_RE.test(titleText)) return true;
+  if (UNCERTAIN_MATCH_REASON_RE.test(reasonText)) return false;
+  return EXPLICIT_STANDALONE_RE.test(reasonText) || AD_STANDALONE_RE.test(titleText) || AD_STANDALONE_RE.test(reasonText);
+}
+
 const VALID_INPUT_TYPES = new Set(['tournament', 'server', 'collab', 'story', 'event', 'watchparty']);
 const VALID_ROLES = new Set(['actual_participation', 'practice', 'spectating', 'prep', 'recap', 'mention']);
 
@@ -430,7 +459,7 @@ export async function exportCurationCorpus(workspaceDir, {
       const sameDayCount = primaryDate ? (sameDayCounts.get(primaryDate) || 0) : 0;
       const compWin = parseCompilationCalendarWindow(v.title || '', v.published_on || '');
       const isCalendarWindowCompilation = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
-      const effectivelyStandaloneLocked = meta.agentStandaloneLocked === true && !isCalendarWindowCompilation;
+      const effectivelyStandaloneLocked = meta.agentStandaloneLocked === true && !isCalendarWindowCompilation && isExplicitStandaloneEdit(v.title || '', '');
       const isAlreadyMatchedStatus = ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(matchStatus);
       const needsBroadcastMatch = v.video_kind === 'youtube_edit'
         && meta.managerLocked !== true
@@ -497,26 +526,69 @@ export async function exportCurationCorpus(workspaceDir, {
       const compWin = parseCompilationCalendarWindow(ed.title, pubOn);
       const useCompWin = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
       const pubMs = pubOn ? Date.parse(`${pubOn}T23:59:59+09:00`) : NaN;
-      const candidateBroadcasts = allBroadcasts
-        .filter((b) => {
-          if (!inRange(b.date) || b.withdrawn || isScheduleOrFragmentBroadcast(b)) return false;
-          if (pubOn && b.date > pubOn) return false;
-          if (useCompWin) {
-            return b.date >= compWin.startDate && b.date <= compWin.endDate;
+      const isComp = isCompilationEditTitle(ed.title) || useCompWin;
+      const transcriptExcerpt = await readCachedVttExcerptLocal(vttCacheDir, ed.videoId, isComp ? 2400 : 800, {
+        multiScene: isComp,
+        sceneWindows: isComp ? 16 : 10,
+      });
+      const editDates = new Set(Array.isArray(ed.broadcastDates) ? ed.broadcastDates : []);
+      const editCats = new Set(
+        (Array.isArray(ed.explicitCategories) ? ed.explicitCategories : [])
+          .map(normRankCat)
+          .filter((c) => c && !GENERIC_RANK_CATEGORIES.has(c)),
+      );
+      const editTokens = extractRankTokens(`${ed.title || ''} ${ed.topicHint || ''} ${transcriptExcerpt.slice(0, 300)}`);
+      const eligibleCandidates = allBroadcasts.filter((b) => {
+        if (!inRange(b.date) || b.withdrawn || isScheduleOrFragmentBroadcast(b)) return false;
+        if (pubOn && b.date > pubOn) return false;
+        if (useCompWin) {
+          return b.date >= compWin.startDate && b.date <= compWin.endDate;
+        }
+        if (Number.isFinite(pubMs)) {
+          const bMs = Date.parse(`${b.date}T00:00:00+09:00`);
+          if (Number.isFinite(bMs) && (pubMs - bMs) > 120 * 86_400_000) return false;
+        }
+        return true;
+      });
+      const scored = eligibleCandidates.map((b) => {
+        let score = 0;
+        if (editDates.has(b.date)) score += 100;
+        if (editCats.size) {
+          const bCats = new Set(
+            [b.category, ...(Array.isArray(b.changes) ? b.changes.map((c) => c?.category) : [])]
+              .map(normRankCat)
+              .filter((c) => c && !GENERIC_RANK_CATEGORIES.has(c)),
+          );
+          for (const c of editCats) {
+            if (bCats.has(c)) score += 45;
           }
-          if (Number.isFinite(pubMs)) {
-            const bMs = Date.parse(`${b.date}T00:00:00+09:00`);
-            if (Number.isFinite(bMs) && (pubMs - bMs) > 90 * 86_400_000) return false;
+        }
+        if (editTokens.size) {
+          const bText = [
+            b.title || '',
+            b.category || '',
+            ...(Array.isArray(b.changes) ? b.changes.map((c) => `${c?.title || ''} ${c?.category || ''}`) : []),
+            b.lokiSummary?.headline || '',
+            b.lokiSummary?.title || '',
+          ].join(' ');
+          const bTokens = extractRankTokens(bText);
+          let overlap = 0;
+          for (const tok of editTokens) {
+            if (bTokens.has(tok)) {
+              overlap += 10;
+              if (overlap >= 50) break;
+            }
           }
-          return true;
-        })
-        .sort((a, b) => {
-          const aSameDay = Array.isArray(ed.broadcastDates) && ed.broadcastDates.includes(a.date) ? 0 : 1;
-          const bSameDay = Array.isArray(ed.broadcastDates) && ed.broadcastDates.includes(b.date) ? 0 : 1;
-          return (aSameDay - bSameDay) || String(b.date).localeCompare(String(a.date));
-        })
-        .slice(0, useCompWin ? 35 : 10)
-        .map((b) => ({
+          score += overlap;
+        }
+        return { b, score };
+      });
+      scored.sort((a, b) => (b.score - a.score) || String(b.b.date).localeCompare(String(a.b.date)));
+      const limit = useCompWin ? 35 : 25;
+      const shortlistTruncated = scored.length > limit;
+      const candidateBroadcasts = scored
+        .slice(0, limit)
+        .map(({ b }) => ({
           broadcastKey: b.broadcastKey,
           date: b.date,
           title: b.title,
@@ -524,13 +596,9 @@ export async function exportCurationCorpus(workspaceDir, {
           ...(b.changes?.length ? { changes: b.changes.map((c) => c.title || c.category).filter(Boolean).slice(0, 5) } : {}),
           ...(b.lokiSummary ? { lokiHeadline: b.lokiSummary.headline || b.lokiSummary.title || '' } : {}),
         }));
-      const isComp = isCompilationEditTitle(ed.title) || useCompWin;
-      const transcriptExcerpt = await readCachedVttExcerptLocal(vttCacheDir, ed.videoId, isComp ? 2400 : 800, {
-        multiScene: isComp,
-        sceneWindows: isComp ? 16 : 10,
-      });
       return {
         ...ed,
+        shortlistTruncated,
         ...(useCompWin ? { compilationWindow: { startDate: compWin.startDate, endDate: compWin.endDate } } : {}),
         candidateBroadcasts,
         ...(transcriptExcerpt ? { transcriptExcerpt } : {}),
@@ -1248,7 +1316,12 @@ export async function applyCuratedActivities(workspaceDir, {
           && (!found.publishedOn || r.date <= found.publishedOn)
         ));
         const clearStaleCompilationLock = isCalendarWindowCompilation && found.meta?.agentStandaloneLocked === true;
-        const setStandaloneLock = matchConfidence === 'none' && !isCalendarWindowCompilation && !hasCompCandidatesInWindow && !isImmutableMatch;
+        const setStandaloneLock = matchConfidence === 'none'
+          && !isCalendarWindowCompilation
+          && !hasCompCandidatesInWindow
+          && !isImmutableMatch
+          && ec?.shortlistTruncated !== true
+          && isExplicitStandaloneEdit(found.title || '', matchReason);
         if (!topicHint && !hasIsKeyFlag && !roleLabel && !whyWatch && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock && !clearStaleCompilationLock) {
           continue;
         }
