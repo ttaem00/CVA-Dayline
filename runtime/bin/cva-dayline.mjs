@@ -22,7 +22,7 @@ import { runSyncOnce } from '../src/sync.mjs';
 import { applyVodMatchLinks, exportVodMatchCandidates, planLocalSttVodMatch, runLocalSttVodMatch } from '../src/vodmatch-assist.mjs';
 import { reserveYoutubeBatch, runVodMatchVtt, youtubePauseUntil } from '../src/vodmatch-vtt.mjs';
 import { scaffoldCloudflareLivePoller } from '../src/cloud-poller-template.mjs';
-import { inspectGoogleCloudSetup, redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
+import { checkGcloudStatus, ensurePortableGcloudSdk, inspectGoogleCloudSetup, redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
 import { exportMissingYoutubeTargets, importLlmCollectedYoutubeVideos, runLlmYoutubeFallbackCollect } from '../src/youtube-llm-collect.mjs';
 
 const REPEATABLE_FLAGS = new Set(['peer']);
@@ -330,7 +330,6 @@ async function main() {
 
   if (command === 'setup-youtube-key') {
     if (flags['install-gcloud']) {
-      const { ensurePortableGcloudSdk } = await import('../src/youtube-key-setup.mjs');
       const installRes = await ensurePortableGcloudSdk(workspace);
       if (!installRes.ok) {
         console.log(redactSecrets(JSON.stringify(installRes, null, 2)));
@@ -346,6 +345,12 @@ async function main() {
       const inspected = await inspectGoogleCloudSetup({ workspaceDir: workspace });
       console.log(redactSecrets(JSON.stringify(inspected, null, 2)));
       return;
+    }
+    if (!flags['install-gcloud'] && !flags['no-tool-downloads']) {
+      const st = await checkGcloudStatus({ workspaceDir: workspace }).catch(() => ({ installed: false }));
+      if (!st.installed) {
+        await ensurePortableGcloudSdk(workspace).catch(() => null);
+      }
     }
     const hasConsentActionsFlag = Object.hasOwn(flags, 'consent-actions');
     const rawActions = typeof flags['consent-actions'] === 'string'

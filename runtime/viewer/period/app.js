@@ -6176,17 +6176,60 @@
     if(channelName){$("report-channel").textContent=channelName;document.title=channelName+(recordsOnly?" · 방송 기록":" · 다시 볼 영상")+" · DAYLINE";}
     const headerActions=document.querySelector(".header-actions");
     const streamerMeta=model.channelPack?.streamer||window.DAYLINE_CHANNEL_PACK?.streamer||{};
+    const resolveSubpageBrandAvatar=raw=>{
+      const s=String(raw||"").trim();
+      if(!s||s.includes(".."))return "";
+      if(/^\.\/(?:assets|images)\/[\w./-]+$/i.test(s))return "."+s;
+      if(/^(?:assets|images)\/[\w./-]+$/i.test(s))return "../"+s;
+      return "";
+    };
+    const compactChannelPillLabel=(rawLabel,fallbackShort)=>{
+      const t=String(rawLabel||"").trim();
+      if(!t)return fallbackShort;
+      if(t.length<=6)return t;
+      if(/유튜브|youtube/i.test(t))return "유튜브";
+      if(/다시보기/.test(t))return "다시보기";
+      if(/카페/.test(t))return "팬카페";
+      return t.slice(0,6);
+    };
+    const brandImg=document.querySelector("a.brand > img");
+    const subAvatar=resolveSubpageBrandAvatar(streamerMeta.brandAvatar);
+    if(brandImg&&subAvatar&&!/dayline-symbol\.svg$/i.test(subAvatar)){
+      const isProfilePhoto=/(?:^|\/)images\//i.test(subAvatar);
+      brandImg.classList.toggle("is-custom-mascot",!isProfilePhoto);
+      brandImg.classList.toggle("is-channel-avatar",isProfilePhoto);
+      brandImg.addEventListener("error",()=>{
+        brandImg.src="assets/dayline-symbol.svg";
+        brandImg.classList.remove("is-custom-mascot","is-channel-avatar");
+      },{once:true});
+      brandImg.src=subAvatar;
+    }
     if(headerActions&&!document.getElementById("header-channel-pills")){
+      const linksCfg=streamerMeta.links||{};
+      const chzzkHref=linksCfg.chzzkUrl||streamerMeta.chzzkUrl||(streamerMeta.channelId?`https://chzzk.naver.com/live/${streamerMeta.channelId}`:"");
+      const ytHref=linksCfg.youtubeUrl||streamerMeta.youtubeUrl||"";
+      const ytFullLbl=String(linksCfg.youtubeLabel||streamerMeta.youtubeLabel||"YouTube").trim()||"YouTube";
+      const replayHref=linksCfg.replayUrl||streamerMeta.replayUrl||"";
+      const replayFullLbl=String(linksCfg.replayLabel||streamerMeta.replayLabel||"다시보기").trim()||"다시보기";
+      const cafeHref=linksCfg.cafeUrl||streamerMeta.cafeUrl||"";
+      const cafeFullLbl=String(linksCfg.cafeLabel||streamerMeta.cafeLabel||"팬카페").trim()||"팬카페";
       const pillSpecs=[
-        [streamerMeta.chzzkUrl||(streamerMeta.channelId?`https://chzzk.naver.com/${streamerMeta.channelId}`:""),"chzzk","치지직 채널"],
-        [streamerMeta.youtubeUrl||"","youtube","유튜브 채널"],
-        [streamerMeta.cafeUrl||"","cafe","팬카페"]
+        [chzzkHref,"chzzk","치지직","치지직 채널 (새 탭)"],
+        [ytHref,"youtube",compactChannelPillLabel(ytFullLbl,"YouTube"),`${ytFullLbl} (새 탭)`],
+        cafeHref
+          ? [cafeHref,"cafe",compactChannelPillLabel(cafeFullLbl,"팬카페"),`${cafeFullLbl} (새 탭)`]
+          : [replayHref,"youtube",compactChannelPillLabel(replayFullLbl,"다시보기"),`${replayFullLbl} (새 탭)`]
       ].filter(([url])=>Boolean(D.externalUrl(url)));
       if(pillSpecs.length){
         const group=el("div","header-channel-pills");group.id="header-channel-pills";
-        for(const [url,ic,lbl] of pillSpecs){
-          const a=link(url,"",`channel-icon-pill is-${ic}`);
-          if(a){a.append(icon(ic,"tiny"));a.setAttribute("aria-label",`${lbl} (새 탭)`);a.title=lbl;group.append(a);}
+        for(const [url,ic,shortLbl,ariaLbl] of pillSpecs){
+          const a=link(url,"",`channel-icon-pill has-label is-${ic}`);
+          if(a){
+            a.append(icon(ic,"tiny platform-icon"),el("span","channel-pill-label",shortLbl));
+            a.setAttribute("aria-label",ariaLbl);
+            a.title=ariaLbl.replace(/\s*\(새 탭\)$/,"");
+            group.append(a);
+          }
         }
         const themeBtn=$("theme-button");
         if(themeBtn)headerActions.insertBefore(group,themeBtn);

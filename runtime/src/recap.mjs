@@ -437,7 +437,8 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         console.log('1) Google 로그인으로 원클릭 연결 (기본 권장 · 기존 프로젝트 보호 · 800편+ 고속 전수 수집)');
         console.log('2) 이미 발급받은 YouTube API 키(AIza...) 직접 입력');
         console.log('3) 무로그인 다단계 자동 폴백으로 계속 (yt-dlp → 직접 스크립트 → RSS → AI 직접 보강)');
-        const choice = String(await rl.question('선택 [1/2/3, Enter=3]: ')).trim();
+        const rawChoice = String(await rl.question('선택 [1/2/3, Enter=1]: ')).trim();
+        const choice = rawChoice || '1';
         if (choice === '1') {
           let activeInfo = inspected;
           if (!activeInfo?.installed && !flags['no-tool-downloads']) {

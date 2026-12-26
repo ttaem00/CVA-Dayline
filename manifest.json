@@ -9,8 +9,8 @@
     },
     {
       "path": ".agents/skills/cva-dayline/SKILL.md",
-      "sha256": "44c38db978a4c2b8bb0097716a5fe85033755c3ce3ea8b619f6c714d39cdd23c",
-      "bytes": 57440
+      "sha256": "7a02c1c7a6559b5b47ad965715aaeac44ff4460b18c35a5023f4895f24910b3e",
+      "bytes": 58152
     },
     {
       "path": ".claude-plugin/marketplace.json",
@@ -39,8 +39,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "09554b4e54bc0737d9444d6fab14432a5d1a3ba9efd5293ce776d6d6be100108",
-      "bytes": 11717
+      "sha256": "f6661eba977b902f0e9b59ab40b70ead9df7b1b812de79eb944e2a612f319346",
+      "bytes": 12321
     },
     {
       "path": "dayline.ps1",
@@ -164,8 +164,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "2aec7936d5707a939d816e507f693cf3e016d225e76a2bbecfeaa45813e83328",
-      "bytes": 44674
+      "sha256": "e97db5bf9aa789768d089cd57afa26d956843845296ad4e7006f50e85d13d699",
+      "bytes": 44962
     },
     {
       "path": "rules/AGENTS.md",
@@ -179,8 +179,8 @@
     },
     {
       "path": "runtime/bin/cva-dayline.mjs",
-      "sha256": "44a2cfe3c54ea81e00c16b443ee77ab6f295007e1b0bf3505ea2ff4d031ee070",
-      "bytes": 39042
+      "sha256": "e0dafd3e97b2714c361e863d5547c0af21631dae792b69eeeff627a27e025daf",
+      "bytes": 39281
     },
     {
       "path": "runtime/desktop-widget/build-widget.ps1",
@@ -524,8 +524,8 @@
     },
     {
       "path": "runtime/src/recap.mjs",
-      "sha256": "85f6bb97163e47b0f78d425db01e4efa151353759bee7a2bc78fe0ad69b86758",
-      "bytes": 59658
+      "sha256": "3906e183d6bea7747711f9d74a5f72817c9907f78252d75bd75d91ed982ae645",
+      "bytes": 59702
     },
     {
       "path": "runtime/src/score-profile.mjs",
@@ -1579,8 +1579,8 @@
     },
     {
       "path": "runtime/viewer/period/app.js",
-      "sha256": "219344951c035545aef3edb0a8699bcb0258d284de995c2ed5b7a8f4229d0764",
-      "bytes": 405846
+      "sha256": "3b39701e209171a49a27ec42a8c8387b33f1ea4ba8b6408c03730501e6e8040f",
+      "bytes": 408173
     },
     {
       "path": "runtime/viewer/period/assets/cva-color.svg",
@@ -1629,13 +1629,13 @@
     },
     {
       "path": "runtime/viewer/period/index.html",
-      "sha256": "32bad653d9cbe39a1778e19d1e12c130688af58d4d3706f312c69eae9d1de96c",
-      "bytes": 39228
+      "sha256": "d4496e8f0f2b2c9c2c615dff28495582f4597a3b59a4ba57e5d8d3def6e3d0a8",
+      "bytes": 39200
     },
     {
       "path": "runtime/viewer/period/period.bundle.min.js",
-      "sha256": "336346adb81e2ebd2cf652b7e0951acc2495599f094f51fc07ea8accaf287dff",
-      "bytes": 278817
+      "sha256": "655ea3fde80ee4de82ebdb75156d5ae4e4643eb020b7bf1647e4f6b4d7d7cfdf",
+      "bytes": 280161
     },
     {
       "path": "runtime/viewer/period/response-score.js",
@@ -1659,8 +1659,8 @@
     },
     {
       "path": "runtime/viewer/period/watch-focus.css",
-      "sha256": "83517048b901603d42a06540eab0a44d9ef9f4148ad5c0c4cf1ee05c571f8c73",
-      "bytes": 140973
+      "sha256": "131cb28b08a460121cb3ba7f6d3663b81b945712c8020c5e11223f15c8995b40",
+      "bytes": 141818
     },
     {
       "path": "runtime/viewer/plan-view.js",
@@ -1749,23 +1749,23 @@
     },
     {
       "path": "runtime/viewer/timeline/index.html",
-      "sha256": "64b7f37036701c3f7f10724ca9f5b8deeb6a00fc442893685e50cb4dfb90906f",
-      "bytes": 22964
+      "sha256": "7418818ef411e6b762243a4fecba8252ec94ae8419e4dd951ea35f877ebf44e1",
+      "bytes": 23081
     },
     {
       "path": "runtime/viewer/timeline/timeline.bundle.min.js",
-      "sha256": "a51798b3e5eb40bc7c069999dd5ac6700530553212cecfe94c57c2406dd10cb7",
-      "bytes": 113277
+      "sha256": "ad789b239b3d113633d199eb9cd134516ec7c6cc7869643a3b8181e66cfa16a3",
+      "bytes": 115400
     },
     {
       "path": "runtime/viewer/timeline/timeline.css",
-      "sha256": "b4153aba244d56f5d278a9af5e72afac3f4ddda2b38e4c4fdc66024c1ac983b0",
-      "bytes": 78729
+      "sha256": "6b487bb2675b64b08120b0499df703fda20f696b36e91670fdbe34bdac094700",
+      "bytes": 80012
     },
     {
       "path": "runtime/viewer/timeline/timeline.js",
-      "sha256": "851ab2db8a29c30be959547c911c902ac6890b8b88dcd54af65eb81afed629e0",
-      "bytes": 205658
+      "sha256": "db1e70fdaa4e0ec31d3c9cf900732156c604e116ea72a0775f45e6ed781a226d",
+      "bytes": 209324
     },
     {
       "path": "runtime/viewer/viewer-shared.bundle.min.js",
@@ -1794,8 +1794,8 @@
     },
     {
       "path": "skills/cva-dayline/SKILL.md",
-      "sha256": "44c38db978a4c2b8bb0097716a5fe85033755c3ce3ea8b619f6c714d39cdd23c",
-      "bytes": 57440
+      "sha256": "7a02c1c7a6559b5b47ad965715aaeac44ff4460b18c35a5023f4895f24910b3e",
+      "bytes": 58152
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",

@@ -3547,6 +3547,69 @@
       }
       syncThemeAria(next);
     });
+    const streamerMeta = model?.channelPack?.streamer || activePack?.streamer || window.DAYLINE_CHANNEL_PACK?.streamer || {};
+    const resolveSubpageBrandAvatar = raw => {
+      const s = String(raw || "").trim();
+      if (!s || s.includes("..")) return "";
+      if (/^\.\/(?:assets|images)\/[\w./-]+$/i.test(s)) return "." + s;
+      if (/^(?:assets|images)\/[\w./-]+$/i.test(s)) return "../" + s;
+      return "";
+    };
+    const compactChannelPillLabel = (rawLabel, fallbackShort) => {
+      const t = String(rawLabel || "").trim();
+      if (!t) return fallbackShort;
+      if (t.length <= 6) return t;
+      if (/유튜브|youtube/i.test(t)) return "유튜브";
+      if (/다시보기/.test(t)) return "다시보기";
+      if (/카페/.test(t)) return "팬카페";
+      return t.slice(0, 6);
+    };
+    const mtBrandImg = document.querySelector("a.mt-brand > img");
+    const mtSubAvatar = resolveSubpageBrandAvatar(streamerMeta.brandAvatar);
+    if (mtBrandImg && mtSubAvatar && !/dayline-symbol\.svg$/i.test(mtSubAvatar)) {
+      const isProfilePhoto = /(?:^|\/)images\//i.test(mtSubAvatar);
+      mtBrandImg.classList.toggle("is-custom-mascot", !isProfilePhoto);
+      mtBrandImg.classList.toggle("is-channel-avatar", isProfilePhoto);
+      mtBrandImg.addEventListener("error", () => {
+        mtBrandImg.src = "../period/assets/dayline-symbol.svg";
+        mtBrandImg.classList.remove("is-custom-mascot", "is-channel-avatar");
+      }, { once: true });
+      mtBrandImg.src = mtSubAvatar;
+    }
+    const mtHeaderActions = document.querySelector(".mt-header-actions");
+    if (mtHeaderActions && !document.getElementById("mt-channel-pills")) {
+      const linksCfg = streamerMeta.links || {};
+      const chzzkHref = linksCfg.chzzkUrl || streamerMeta.chzzkUrl || (streamerMeta.channelId ? `https://chzzk.naver.com/live/${streamerMeta.channelId}` : "");
+      const ytHref = linksCfg.youtubeUrl || streamerMeta.youtubeUrl || "";
+      const ytFullLbl = String(linksCfg.youtubeLabel || streamerMeta.youtubeLabel || "YouTube").trim() || "YouTube";
+      const replayHref = linksCfg.replayUrl || streamerMeta.replayUrl || "";
+      const replayFullLbl = String(linksCfg.replayLabel || streamerMeta.replayLabel || "다시보기").trim() || "다시보기";
+      const cafeHref = linksCfg.cafeUrl || streamerMeta.cafeUrl || "";
+      const cafeFullLbl = String(linksCfg.cafeLabel || streamerMeta.cafeLabel || "팬카페").trim() || "팬카페";
+      const pillSpecs = [
+        [chzzkHref, "chzzk", "치지직", "치지직 채널 (새 탭)"],
+        [ytHref, "youtube", compactChannelPillLabel(ytFullLbl, "YouTube"), `${ytFullLbl} (새 탭)`],
+        cafeHref
+          ? [cafeHref, "cafe", compactChannelPillLabel(cafeFullLbl, "팬카페"), `${cafeFullLbl} (새 탭)`]
+          : [replayHref, "youtube", compactChannelPillLabel(replayFullLbl, "다시보기"), `${replayFullLbl} (새 탭)`]
+      ].filter(([url]) => Boolean(D.externalUrl(url)));
+      if (pillSpecs.length) {
+        const group = el("div", "mt-channel-pills");
+        group.id = "mt-channel-pills";
+        for (const [url, ic, shortLbl, ariaLbl] of pillSpecs) {
+          const a = link(url, "", `mt-channel-pill is-${ic}`);
+          if (a) {
+            a.append(icon(ic, "tiny platform-icon"), el("span", "mt-channel-pill-label", shortLbl));
+            a.setAttribute("aria-label", ariaLbl);
+            a.title = ariaLbl.replace(/\s*\(새 탭\)$/, "");
+            group.append(a);
+          }
+        }
+        const themeBtn = $("mt-theme-btn");
+        if (themeBtn) mtHeaderActions.insertBefore(group, themeBtn);
+        else mtHeaderActions.prepend(group);
+      }
+    }
     if (canToggleViewerTl) {
       const mtActions = document.querySelector('.mt-header-actions');
       if (mtActions && !document.getElementById('timeline-viewer-toggle')) {
