@@ -59,8 +59,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "6dada09c4b2314e4874ade11136d79a6c78871d22d3ee36db8ca3929f587fe8f",
-      "bytes": 48404
+      "sha256": "109661e35c7235fa454c343dce947e19d02eccfaddaa2ff097044ca064896be5",
+      "bytes": 48437
     },
     {
       "path": "SECURITY.md",
@@ -104,8 +104,8 @@
     },
     {
       "path": "docs/assets/showcase/03-annual-timeline.png",
-      "sha256": "e2e53b615596cf5c94efc4ab39c71f2426fb4c55507cb59caffa138c352e2f58",
-      "bytes": 163891
+      "sha256": "3da9f007a75261f6459c4d2c3efa9c7acf760e51e72ba5852b1674aa7900fdd3",
+      "bytes": 130865
     },
     {
       "path": "docs/assets/showcase/04-studio-quick-schedule-automation.png",
@@ -409,8 +409,8 @@
     },
     {
       "path": "runtime/src/auto-curate.mjs",
-      "sha256": "a2cff8235bb88deafcd4ffbff56a09ef9488f006fed8f2ead80584c07d020a31",
-      "bytes": 15087
+      "sha256": "db64518c2f99f1427d8fc7beee01a83bfda9dfc218427347817235843bdc25c7",
+      "bytes": 15089
     },
     {
       "path": "runtime/src/automation-templates.mjs",
@@ -444,8 +444,8 @@
     },
     {
       "path": "runtime/src/curate.mjs",
-      "sha256": "ef497f390da610dcafe333706285aa1a56f6480cde0397eafd2f5abce0c4d5fd",
-      "bytes": 72400
+      "sha256": "92eec30a0cf9f5c7af4135c40992bb617bed3bf98fce6bbbc2d71aee67e4d1a5",
+      "bytes": 75658
     },
     {
       "path": "runtime/src/daemon.mjs",
@@ -539,8 +539,8 @@
     },
     {
       "path": "runtime/src/recap.mjs",
-      "sha256": "699088cd486a4391eda34244d7e488a9c717f2cb8bbadfd82ada0821405d4e91",
-      "bytes": 59885
+      "sha256": "87c314b782b88102d56dc2780668e1b52564e58837a1754457f4cd89961ff11a",
+      "bytes": 60001
     },
     {
       "path": "runtime/src/score-profile.mjs",
@@ -594,8 +594,8 @@
     },
     {
       "path": "runtime/src/vodmatch-vtt.mjs",
-      "sha256": "3ac3644c669ec4c13611455d2b512e76ce2112e8dfde66dff9e35eac1faf2745",
-      "bytes": 162634
+      "sha256": "1f873a951e47cf7472da551321d13acf9558ef22bdb9e7db99476b30381d59b0",
+      "bytes": 163105
     },
     {
       "path": "runtime/src/youtube-archive.mjs",

@@ -218,8 +218,8 @@ export async function runAutoCurate(workspaceDir, {
       vodmatchResult = await vmRunner(paths.root, {
         incremental: true,
         softFail: true,
-        maxEdits: full ? 60 : 15,
-        maxReplays: full ? 60 : 15,
+        maxEdits: full ? 250 : 15,
+        maxReplays: full ? 400 : 15,
         rootDir,
         nowMs,
       });

@@ -84,6 +84,12 @@ export function normalizeCaptionText(text) {
     .replace(/[^0-9a-z\uac00-\ud7a3]+/g, '');
 }
 
+const EXPLICIT_STANDALONE_TITLE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|커버\s*곡|노래\s*커버|공지\s*영상|\bQ\s*&\s*A\b/i;
+
+function isLockedNonStreamEdit(meta, title) {
+  return Boolean(meta?.agentStandaloneLocked && EXPLICIT_STANDALONE_TITLE_RE.test(String(title || '')));
+}
+
 export function isScheduleOrFragmentBroadcast(b) {
   if (!b || typeof b !== 'object') return false;
   const dur = Number(b.durationSeconds || 0);
@@ -2039,7 +2045,7 @@ export async function runVodMatchVtt(workspaceDir, {
         attemptLedger,
         nowMs,
         hasEpisodeRelation: links.some((l) => l.relation === 'broadcast_edit'),
-        isManagerProtected: Boolean(meta.managerLocked || meta.withdrawn || meta.agentStandaloneLocked),
+        isManagerProtected: Boolean(meta.managerLocked || meta.withdrawn || isLockedNonStreamEdit(meta, edit.title)),
       });
       if (!delta.needed) return false;
       const rows = store.sqlite.prepare(`SELECT interval_id,broadcast_id,source_platform,source_video_id,edit_start_sec,edit_end_sec,source_start_sec,source_end_sec,
@@ -2061,7 +2067,7 @@ export async function runVodMatchVtt(workspaceDir, {
     const chapterLinks = new Map();
     const unmatchedEdits = edits
       .filter(e => !recapWindow?.reviewedEditIds || recapWindow.reviewedEditIds.has(e.videoId))
-      .filter(e => !e.meta.managerLocked && !e.meta.withdrawn && (reverify || !e.meta.agentStandaloneLocked))
+      .filter(e => !e.meta.managerLocked && !e.meta.withdrawn && (reverify || !isLockedNonStreamEdit(e.meta, e.title)))
       .filter(edit => {
         const {videoId,matchStatus,meta,playbackStatus} = edit;
         const links = relByVideo.get(videoId) || [];
@@ -2528,7 +2534,7 @@ export async function runVodMatchVtt(workspaceDir, {
         const hasEdit = hasCachedVtt(job.edit.videoId);
         const uncomparedNom = job.sources.some((s) => s.isNominated && !prevSet.has(`youtube:${s.replay.videoId}`) && pending(s.replay));
         const anyNomPending = job.sources.some((s) => s.isNominated && pending(s.replay));
-        const anySrcPending = !job.local && job.sources.some((s) => pending(s.replay));
+        const anySrcPending = job.sources.some((s) => pending(s.replay));
         if (hasEdit && uncomparedNom) return 4;
         if (hasEdit && anyNomPending) return 3;
         if ((pending(job.edit) || hasEdit) && (uncomparedNom || anyNomPending)) return 2;
@@ -3088,6 +3094,7 @@ export async function runVodMatchVtt(workspaceDir, {
             ...(verifiedReplayVideoIds.length ? { verifiedReplayVideoIds } : {}),
           };
           delete nextMeta.vodmatchIntervalOnly;
+          delete nextMeta.agentStandaloneLocked;
           if (prior || partial || !effSessionVerified || mergedKeys.length > 0) {
             nextMeta.broadcastKeys = mergedKeys;
           }

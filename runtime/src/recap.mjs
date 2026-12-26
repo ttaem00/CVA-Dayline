@@ -555,7 +555,8 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
   let runner;
   if (!pausedUntil && fetchFn === globalThis.fetch && !scanYoutube &&
       (streamer.youtubeChannelId || streamer.youtubeVodChannelId) &&
-      ((syncVideos && options.provider !== 'youtube_api') || flags['fetch-captions'])) {
+      (syncVideos || flags['fetch-captions'])) {
+    const isApiProvider = options.provider === 'youtube_api';
     runner = await installedYtDlp();
     if (runner) sources.youtubeTool = 'installed';
     else {
@@ -563,21 +564,25 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         runner = await workspaceYtDlp(paths.root, {allowDownload: Boolean(toolsDir)});
         if (runner) sources.youtubeTool = 'workspace';
       } catch {
-        const allowShorts = Boolean(options.includeShorts ?? streamer?.includeShorts ?? false);
-        sources.youtubeTool = 'direct_script';
-        if (syncVideos) {
-          options.directScriptMode = true;
-          scanYoutube = params => scanYoutubeChannelTabsDirectHtml({ ...params, fetchFn, includeShorts: allowShorts });
+        if (!isApiProvider) {
+          const allowShorts = Boolean(options.includeShorts ?? streamer?.includeShorts ?? false);
+          sources.youtubeTool = 'direct_script';
+          if (syncVideos) {
+            options.directScriptMode = true;
+            scanYoutube = params => scanYoutubeChannelTabsDirectHtml({ ...params, fetchFn, includeShorts: allowShorts });
+          }
+          warnings.push('yt-dlp를 준비하지 못해 3순위 내장 스크립트 직접 수집(공개 채널 탭 ytInitialData + Watch Player 파서)으로 전환합니다.');
         }
-        warnings.push('yt-dlp를 준비하지 못해 3순위 내장 스크립트 직접 수집(공개 채널 탭 ytInitialData + Watch Player 파서)으로 전환합니다.');
       }
     }
     if (runner) {
       sources.youtubeToolVersion = runner.version;
       sources.youtubeToolDownloaded = Boolean(runner.downloaded);
       if (runner.offlineFallback) warnings.push('도구 업데이트를 확인할 수 없어 검증된 기존 버전으로 수집합니다.');
-      const allowShorts = Boolean(options.includeShorts ?? streamer?.includeShorts ?? false);
-      scanYoutube = params => scanYoutubeChannelTabsKeyless({ ...params, ...runner, includeShorts: allowShorts });
+      if (!isApiProvider) {
+        const allowShorts = Boolean(options.includeShorts ?? streamer?.includeShorts ?? false);
+        scanYoutube = params => scanYoutubeChannelTabsKeyless({ ...params, ...runner, includeShorts: allowShorts });
+      }
     }
   }
   const existingPriorPacket = review ? await readProgress(join(paths.stateDir, 'annual-review.json')) : null;

@@ -74,7 +74,7 @@
 
 | 기간 탐색 (`/period/`) — 날짜·활동·영상 흐름 | 연간 타임라인 (`/timeline/`) — 서버·합방·스토리 흐름 |
 | --- | --- |
-| <img src="docs/assets/showcase/02-period-explorer.png" width="540" alt="기간 탐색 지도에 날짜별 방송 수와 핵심 영상이 표시된 화면" /> | <img src="docs/assets/showcase/03-annual-timeline.png" width="540" alt="타임라인을 확대해 활동과 해당 기간의 방송 카드를 함께 보는 화면" /> |
+| <img src="docs/assets/showcase/02-period-explorer.png" width="540" alt="기간 탐색 지도에 날짜별 방송 수와 핵심 영상이 표시된 화면" /> | <img src="docs/assets/showcase/03-annual-timeline.png" width="540" alt="연간 타임라인 1년 전체 조망 모드에서 다중 활동 레인과 월별 방송 흐름을 한눈에 보는 화면" /> |
 
 ### 3) 일정 등록과 편집 `Dayline Studio` (`/studio/`) — 한 줄 일괄 입력 · 드래그 이동 · 카페 승인 배너
 
