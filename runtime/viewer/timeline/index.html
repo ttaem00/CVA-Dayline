@@ -11,10 +11,10 @@
   <link rel="preconnect" href="https://i.ytimg.com">
   <link rel="preconnect" href="https://video-phinf.pstatic.net">
   <link id="dayline-fonts-css" rel="stylesheet" href="../assets/fonts/fonts.css?v=7e406e2de8" media="print">
-  <link rel="stylesheet" href="timeline.css?v=d28defb8ba">
+  <link rel="stylesheet" href="timeline.css?v=8463618853">
   <script src="../channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
   <script src="../viewer-shared.bundle.min.js?v=2178dfdc8b" defer></script>
-  <script src="timeline.bundle.min.js?v=ad789b239b" defer></script>
+  <script src="timeline.bundle.min.js?v=d3bce2363d" defer></script>
 </head>
 <body>
   <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
@@ -91,6 +91,10 @@
     <section class="mt-pill-bar" aria-label="타임라인 보기 조건">
       <button id="mt-reload-revision" class="mt-reset-pill" type="button" hidden>새 자료 불러오기</button>
       <button id="mt-overview-toggle" class="mt-overview-toggle-btn" type="button" aria-pressed="false" title="1년 전체 흐름을 같은 타임라인 축에서 한눈에 조망하거나 최근 시점으로 돌아갑니다"><svg class="icon tiny" aria-hidden="true"><use href="#i-grid"/></svg><span>전체 조망</span></button>
+      <button id="mt-random-memory-btn" class="mt-recap-tool-btn" type="button" title="현재 필터 안에서 아직 보지 않은 대표 장면을 무작위로 뽑아 엽니다">🎲 랜덤 추억</button>
+      <button id="mt-picks-pill" class="mt-recap-tool-btn" type="button" aria-pressed="false" title="결산 픽으로 담은 장면만 모아 봅니다">★ 결산 픽 <span id="mt-picks-count" class="mt-recap-count" hidden>0</span></button>
+      <button id="mt-picks-board-btn" class="mt-recap-tool-btn is-award" type="button" hidden title="올해의 결산 픽을 1월→12월 어워즈 보드로 한눈에 봅니다">🏆 픽 보드</button>
+      <button id="mt-unwatched-pill" class="mt-recap-tool-btn" type="button" aria-pressed="false" title="아직 같이 보지 않은 기록만 필터링합니다">✓ 안 본 기록만</button>
       <div id="mt-density" class="mt-capsule" role="group" aria-label="노출 범위">
         <button type="button" class="mt-density-btn" data-mt-density="key" aria-pressed="false" title="핵심 기준을 통과한 대표 다시보기·편집본만 보드에 표시">핵심만 <span id="mt-count-key"></span></button>
         <button type="button" class="mt-density-btn" data-mt-density="recommended" aria-pressed="false" title="짧은 끊김 조각을 제외한 활동·스토리·편집본 연결 추천 범위">주요 추천 <span id="mt-count-rec"></span></button>
@@ -190,6 +194,7 @@
     </section>
 
     <dialog id="mt-popover" closedby="any" class="day-panel mt-day-modal" aria-labelledby="mt-modal-title"></dialog>
+    <dialog id="mt-picks-dialog" closedby="any" class="day-panel mt-picks-board-modal" aria-labelledby="mt-picks-dialog-title"></dialog>
   </main>
 
   <footer id="cva-dayline-attribution" class="cva-dayline-attribution" data-layout="compact" aria-label="TTaem CVA 출처">

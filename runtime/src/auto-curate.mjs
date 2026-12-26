@@ -83,9 +83,31 @@ async function healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks 
               WHEN b.record_id GLOB '[1-9]*' THEN 'chzzk:' || b.record_id
               ELSE 'record:' || b.source || ':' || b.record_id
             END
+            AND c.curation_source IN ('llm_blind', 'hybrid', 'manager')
             AND COALESCE(c.display_title, '') <> ''
+            AND COALESCE(NULLIF(c.what_happened, ''), c.why_watch, '') <> ''
           )`,
     ).get();
+
+    const quantSummaryRow = store.sqlite.prepare(
+      `SELECT COUNT(*) AS cnt FROM dayline_curations
+        WHERE withdrawn = 0 AND curation_source = 'quantitative' AND COALESCE(what_happened, '') <> ''`,
+    ).get();
+
+    const shortsRows = store.sqlite.prepare(
+      `SELECT v.match_status,
+              EXISTS (
+                SELECT 1 FROM dayline_archive_relations r
+                WHERE r.platform = 'youtube' AND r.video_id = v.video_id AND r.relation = 'broadcast_edit'
+              ) AS has_rel
+         FROM dayline_archive_videos v
+        WHERE v.platform = 'youtube' AND v.video_kind = 'youtube_short'
+          AND COALESCE(v.playback_status, '') <> 'withdrawn'
+          AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
+    ).all();
+    const unmatchedShorts = shortsRows.filter((s) =>
+      !s.has_rel && !['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(String(s.match_status || '')),
+    ).length;
 
     return {
       unlockedCount,
@@ -94,8 +116,11 @@ async function healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks 
         totalEdits: editRows.length,
         unmatchedEdits,
         dateOnlyEdits,
+        totalShorts: shortsRows.length,
+        unmatchedShorts,
         unlinkedReplays: Number(unlinkedReplaysRow?.cnt || 0),
         uncuratedBroadcasts: Number(uncuratedRow?.cnt || 0),
+        quantitativeWithSummaryBroadcasts: Number(quantSummaryRow?.cnt || 0),
       },
     };
   } finally {
@@ -330,6 +355,7 @@ export async function runAutoCurate(workspaceDir, {
         softFail: true,
         maxEdits: full ? 250 : 15,
         maxReplays: full ? 400 : 15,
+        maxFetches: full ? 180 : 32,
         rootDir,
         nowMs,
       });
@@ -589,6 +615,7 @@ export async function runReconcile(workspaceDir, {
       softFail: true,
       maxEdits: 250,
       maxReplays: 400,
+      maxFetches: 180,
       rootDir,
       nowMs,
     });
