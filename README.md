@@ -44,7 +44,15 @@
 
 기간 탐색에서는 추천 영상을 보거나 ‘기간 전체 영상’으로 전환해 모든 기록을 찾을 수 있습니다. 추천에 필요한 통계가 부족하면 전체 기록과 방송 시간을 먼저 보여 줍니다. 날짜에는 게임 그림이 먼저 보이며 다시보기 링크에는 해당 영상의 썸네일이 표시됩니다.
 
-> **실제 운영 중인 레퍼런스 미리보기:** [`https://ttaem.com/schedule/chamcham2/`](https://ttaem.com/schedule/chamcham2/) 에서 달력·검색, 기간 탐색(`/period/`), 연간 타임라인(`/timeline/`)의 실제 동작을 바로 확인하실 수 있습니다.
+> **실제 운영 중인 레퍼런스 (`ttaem.com`):** 실제 방송 데이터로 동작하는 5개 화면을 바로 열어 보실 수 있습니다.
+>
+> | 화면 | 라이브 예시 링크 | 주요 특징 |
+> | --- | --- | --- |
+> | **월간 방송 달력** | [`ttaem.com/schedule/chamcham2/`](https://ttaem.com/schedule/chamcham2/) | 따뜻한 리디자인 · 주간 일정 · 오늘 티켓 · `달력 구독` 모달 |
+> | **기록 찾기 (검색)** | [`ttaem.com/schedule/chamcham2/?view=search`](https://ttaem.com/schedule/chamcham2/?view=search) | 방송·편집본·쇼츠·다시보기 통합 필터 검색 |
+> | **기간 탐색 · 연말결산** | [`ttaem.com/schedule/chamcham2/period/`](https://ttaem.com/schedule/chamcham2/period/) | 6 KPI · 13개월 키워드 · Top 6 게임 · `#map-events` · `#atlas-spotlight` |
+> | **연간 타임라인** | [`ttaem.com/schedule/chamcham2/timeline/`](https://ttaem.com/schedule/chamcham2/timeline/) | 다중 활동 레인 · 원방송 연결 카드 · `STORY MAP` |
+> | **네이버 카페 대문** | [`ttaem.com/schedule/chamcham2/cafe.html`](https://ttaem.com/schedule/chamcham2/cafe.html) | 네이버 카페 임베드(`frame-ancestors` 허용) 전용 대문 화면 |
 
 ---
 
@@ -90,13 +98,19 @@
   <img src="docs/assets/showcase/05-streamer-collab-scheduler.png" width="1100" alt="네 명의 응답을 날짜별로 비교하고 12월 16일 20시부터 22시까지 두 행을 직접 선택한 주최자 화면" />
 </p>
 
-### 5) Windows 바탕화면 달력과 Studio 자동화
+### 5) 네이버 카페 대문 (`/cafe.html`) · Windows 바탕화면 달력 · Studio 자동화
 
-왼쪽 위의 점 여섯 개를 잡아 창을 옮깁니다. 클릭 잠금을 켜 뒀다면 **Ctrl+Alt+D**로 해제하세요. **합방**을 누르면 Studio와 같은 합방 주소가 열립니다.
+네이버 카페 대문(`/cafe.html`)은 iframe 임베드(`frame-ancestors` 허용)에 바로 넣을 수 있는 주간 일정·오늘 티켓·다시보기/편집본 전용 페이지입니다.
+
+<p align="center">
+  <img src="docs/assets/showcase/08-cafe-gate.png" width="1100" alt="네이버 카페 대문 전용 cafe.html 화면에 오늘 티켓과 주간 일정, 다시보기 탭이 표시된 모습" />
+</p>
+
+왼쪽 위의 점 여섯 개를 잡아 바탕화면 달력 창을 옮깁니다. 클릭 잠금을 켜 뒀다면 **Ctrl+Alt+D**로 해제하세요. **합방**을 누르면 Studio와 같은 합방 주소가 열립니다.
 
 | Windows 바탕화면 위젯 (`Dayline 달력` 다음 방송과 월간 일정) | Studio 자동화 (방송 수집 · 카페 공지 · AI 정리) |
 | --- | --- |
-| <img src="docs/assets/showcase/06-windows-desktop-widget.png" width="540" alt="위쪽 왼편에 이동 손잡이, 오른편에 Studio와 합방 바로가기가 있는 Dayline 바탕화면 달력" /> | <img src="docs/assets/showcase/07-llm-plugin-onboarding.png" width="540" alt="Studio에서 카페 공지 작성자와 자동화 방법을 설정하는 화면" /> |
+| <img src="docs/assets/showcase/06-windows-desktop-widget.png" width="540" alt="위쪽 왼편에 이동 손잡이, 오른편에 Studio와 합방 바로가기가 있는 Dayline 바탕화면 달력" /> | <img src="docs/assets/showcase/07-llm-plugin-onboarding.png" width="540" alt="Studio 자동화 탭에서 방송 수집, 카페 공지 확인, AI 활동 분류를 설정하는 화면" /> |
 
 ---
 
@@ -163,10 +177,24 @@
 이미 달력이 열렸다면 같은 작업을 다시 시작하지 마세요. 압축을 푼 폴더에서 아래 명령을 실행합니다. Windows PowerShell에서 스크립트 실행이 허용되면 `node runtime/bin/cva-dayline.mjs` 부분을 `.\dayline.ps1`로 바꾸세요. 서명된 스크립트만 허용하는 등 실행 정책으로 제한된다면 정책을 유지하세요. 이 경우 [검증한 로컬 패키지](#verification)와 [공식 Node.js](https://nodejs.org/en/download) 22.13 이상을 사용해 아래 명령을 그대로 실행할 수 있습니다. `../my-channel`은 패키지 밖의 채널별 작업 폴더입니다. 다른 채널을 만들 때는 새 폴더를 지정하세요. 다시보기 전용 채널이 없다면 `--youtube-vod`와 그 주소를 함께 빼세요.
 
 ```sh
-node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --youtube-vod "다시보기채널주소" --youtube-mode fast --auto-curate --review --serve --auto-resume
+node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --auto-curate --review --serve --auto-resume
 ```
 
+- 별도 다시보기 채널이 메인 유튜브에 추천 등록되어 있으면 `--youtube-vod`를 생략해도 자동으로 감지·연결됩니다(미등록 시에만 `--youtube-vod "다시보기채널주소"`를 추가하세요).
+- 기본값(`--youtube-mode auto`)은 저장된 API 키/동의가 있으면 **YouTube Data API v3**를 우선 사용하고, 미연결 시 터미널 프롬프트(`[1/2/3, Enter=1]`)를 안내한 뒤 불가·거부 시 자동으로 **`yt-dlp → 내장 스크립트 직접 수집 → 공개 RSS → LLM 직접 수집`**으로 폴백합니다.
+
 `--auto-curate`를 붙이면 PC에 설치된 `codex`/`claude`/`gemini` CLI로 활동·스토리(`#map-events`)와 편집본 원방송 연결까지 한 번에 정리합니다(도구가 없으면 기본 규칙 기반 분류로 시작하며, 나중에 AI 대화나 Studio `자동화` 탭의 **✨ AI 활동·스토리 자동 분류** 버튼으로 실행할 수 있습니다).
+
+### AI 에이전트 실행 시 주의사항 (자주 헷갈리는 핵심 규칙)
+
+| 항목 | 올바른 동작 | 흔한 실수 |
+| --- | --- | --- |
+| **작업 폴더 (`--workspace`)** | 패키지·캐시 밖의 **채널별 새 폴더** 사용(`../my-channel`) | 플러그인 폴더 안 생성, 다른 스트리머 폴더 재사용 |
+| **공식 다시보기 채널** | `--chzzk` + `--youtube`만 주면 추천 등록된 본인 다시보기 채널 자동 연결(단일 채널은 `--youtube`만 1회) | 메인 채널 주소를 `--youtube-vod`에 중복 전달 |
+| **비대화형(Non-TTY) API 연결** | 먼저 `setup-youtube-key --workspace W --inspect`(미설치 시 `--install-gcloud`)로 저장 동의 확인 후 `recap` 실행 | 대화형 프롬프트를 기다리며 멈춤 |
+| **`ready` 출력 이후** | 첫 `ready` 턴에서 **반드시** Wave 1·2(`--apply-review`) + `curate-export`/`curate-apply --keep-auto` 실행 후 링크 안내 | `ready` JSON만 보고 정리·연결 완료로 오보고 |
+| **비게임·업로드일 구분** | `talk`·`저챗`·`미분류`·`드라마`·`애니메이션`·`노래`·`스포츠/월드컵`은 `story`/게임 시리즈 제외(다회차 관전만 `watchparty`) | 업로드일을 방송일로 가정, MV/커버곡을 방송에 억지 연결 |
+| **정적 내보내기 보안** | `export-static` 결과물만 배포 (`.env.local`, `dayline.sqlite`, `.tools/`, `/studio/` 자동 제외) | 작업 폴더 전체를 공개 호스팅에 업로드 |
 
 `--serve`에서 처음으로 `ready`가 나오면 **`links.calendar`의 전체 주소를 여세요.** 방송이 있는 마지막 달이 보입니다. `no_records`에 `links.progress`가 있으면 그 주소에서 Studio의 수집 상태를 확인하세요. `statusUrl`은 같은 상태를 JSON으로 보여 줍니다. `youtubeResume`이 남아 있으면 명령을 중복 실행하지 말고 후속 결과를 기다리세요.
 
