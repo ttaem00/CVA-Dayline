@@ -302,6 +302,20 @@ VODmatch는 공개 한국어 자막 또는 채널 폴더 `state/vtt-cache`에 �
 node runtime/bin/cva-dayline.mjs automation-config --workspace "../my-channel" --llm codex --time 12:00 --timezone Asia/Seoul
 ```
 
+### 주기적 보정 스킬 (`cva-dayline-reconcile` · `reconcile`)
+
+편집본 업로드 직후 자막이 아직 생성되지 않았거나 다시보기 채널에 풀영상이 수일~수주 뒤에 올라오는 경우를 위해, 기존 작업공간의 미연결 영상·지연 자막·오잠금(`agentStandaloneLocked`)을 안전하게 재점검하는 전용 스킬([`skills/cva-dayline-reconcile/SKILL.md`](skills/cva-dayline-reconcile/SKILL.md))과 `reconcile` 명령을 기본 제공합니다.
+
+```sh
+# 호스트 AI와 함께 점검·보정 (미해결 항목만 state/reconcile-corpus.json으로 내보냄)
+node runtime/bin/cva-dayline.mjs reconcile --workspace "../my-channel" --months 12 --llm none
+
+# 헤드리스 CLI 자동 보정 (신규 다시보기·다중 컷 VTT 매칭 + AI 정리)
+node runtime/bin/cva-dayline.mjs reconcile --workspace "../my-channel" --months 12 --llm auto
+```
+
+Codex Automation 및 Antigravity sidecar 예약 템플릿은 자동으로 `reconcile` 절차를 호출합니다. 미확인/후보 부족 영상은 단독 영상으로 잠그지 않아 다음 보정 주기에서 다시보기가 올라오면 자동 연결됩니다.
+
 예약과 해제에는 `--llm codex`, `--llm claude`, `--llm gemini` 중 한 가지를 지정하세요. `--llm all`은 설정 파일을 준비하거나 미리 볼 때만 사용합니다. Antigravity는 `--write`로 설정을 만든 뒤 호스트에서 활성화하고 해제합니다. 결산 명령은 예약, 시스템 설치, 외부 공개를 실행하지 않습니다.
 
 - **등록** 위의 명령 끝에 `--install`을 붙인 뒤 Windows 작업 스케줄러에서 실행 경로와 다음 실행 시각을 확인하세요. 실행 시각은 PC 현지 시간 기준입니다.

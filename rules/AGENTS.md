@@ -6,3 +6,4 @@
 4. **비게임 카테고리 & 근거 보호**: `talk`, `소통`, `저챗`, `미분류`, `드라마`, `애니메이션`, `영화`, `음악/노래`, `라디오`, `먹방`, `스포츠/월드컵/올림픽`은 `story`나 플레이 게임 시리즈로 묶지 않습니다(다회차 관전 기획만 `watchparty`). 유튜브 업로드일을 방송일로 가정하거나 `"근거 부족"` 문구를 복사하지 않으며, CAPTCHA·`/sorry/` 우회와 쿠키·브라우저 저장소 읽기를 금지합니다.
 5. **5개 화면 실확인 & 별도 동의**: 방송 달력(`/`, 상단 원형 아바타·채널 아이콘·`달력 구독` 모달), 기록 찾기(`/?view=search`), 네이버 카페 대문(`/cafe.html`), 기간 탐색(`/period/` `#map-events`), 타임라인(`/timeline/`) 5개 화면을 콘솔/CSP 오류 없이 확인한 뒤에만 Windows 바탕화면 달력 설치와 자동 갱신 등록을 각각 묻습니다.
 6. **보안·기존 편집 보존**: `managerLocked`와 `withdrawn` 기록을 유지하고 로컬 서버는 `127.0.0.1`에만 연결합니다. 정적 내보내기(`export-static`)에서 `.env.local`, `state/dayline.sqlite`, `.tools/`, `/studio/`를 제외하고 라이선스·로고·`#cva-dayline-attribution`을 보존합니다.
+7. **주기적 보정 (`cva-dayline-reconcile`)**: 지연 업로드된 다시보기·새 자막(VTT)·오잠금(`agentStandaloneLocked`) 보정은 `skills/cva-dayline-reconcile/SKILL.md` 및 `reconcile --workspace "W" --months 12 --llm none` 절차를 따르며, 미확인/후보 부족 영상을 단독(`"none"`)으로 잠그지 않습니다.

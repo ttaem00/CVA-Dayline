@@ -3,12 +3,122 @@ import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
+import { extractAndSaveActivities } from './activity-extractor.mjs';
+import { applyCuratedActivities, exportCurationCorpus, isExplicitStandaloneEdit } from './curate.mjs';
 import { exportStaticSite } from './export-static.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
-import { computeAndSaveQuantitativeCurations } from './vodmatch-lite.mjs';
+import { computeAndSaveQuantitativeCurations, runVodMatchLite } from './vodmatch-lite.mjs';
 import { runVodMatchVtt } from './vodmatch-vtt.mjs';
+
+async function healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks = true } = {}) {
+  const store = await openDaylineStore(paths.root, { rootDir });
+  try {
+    const editRows = store.sqlite.prepare(
+      `SELECT v.video_id, v.title, v.match_status, v.metadata_json,
+              EXISTS (
+                SELECT 1 FROM dayline_archive_relations r
+                WHERE r.platform = 'youtube' AND r.video_id = v.video_id AND r.relation = 'broadcast_edit'
+              ) AS has_edit_rel
+         FROM dayline_archive_videos v
+        WHERE v.platform = 'youtube' AND v.video_kind = 'youtube_edit'
+          AND COALESCE(v.playback_status, '') <> 'withdrawn'
+          AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
+    ).all();
+
+    let unlockedCount = 0;
+    let unmatchedEdits = 0;
+    let dateOnlyEdits = 0;
+    const stillUnmatchedSet = new Set();
+    const updates = [];
+
+    for (const row of editRows) {
+      let meta = {};
+      try { meta = JSON.parse(row.metadata_json || '{}') || {}; } catch { meta = {}; }
+      const status = String(row.match_status || meta.matchStatus || 'unmatched');
+      const isExplicitStandalone = isExplicitStandaloneEdit(row.title || '', '');
+      const isProtected = Boolean(meta.managerLocked || status === 'held');
+      const hasBroadcastLink = Boolean(row.has_edit_rel) || ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred'].includes(status);
+
+      if (status === 'date_only') dateOnlyEdits += 1;
+      if (!hasBroadcastLink && !isProtected && !isExplicitStandalone) {
+        unmatchedEdits += 1;
+        stillUnmatchedSet.add(row.video_id);
+        if (reverifyLocks && meta.agentStandaloneLocked === true) {
+          delete meta.agentStandaloneLocked;
+          updates.push([JSON.stringify(meta), row.video_id]);
+          unlockedCount += 1;
+        }
+      }
+    }
+
+    if (updates.length) {
+      await store.withTransaction(async () => {
+        const stmt = store.sqlite.prepare(
+          `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`,
+        );
+        for (const [metaJson, vid] of updates) stmt.run(metaJson, vid);
+      });
+    }
+
+    const unlinkedReplaysRow = store.sqlite.prepare(
+      `SELECT COUNT(*) AS cnt FROM dayline_archive_videos v
+        WHERE v.platform = 'youtube' AND v.video_kind = 'youtube_full_replay'
+          AND COALESCE(v.playback_status, '') <> 'withdrawn'
+          AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1
+          AND NOT EXISTS (
+            SELECT 1 FROM dayline_archive_relations r
+            WHERE r.platform = 'youtube' AND r.video_id = v.video_id AND r.relation = 'broadcast_replay'
+          )`,
+    ).get();
+
+    const uncuratedRow = store.sqlite.prepare(
+      `SELECT COUNT(*) AS cnt FROM broadcast_records b
+        WHERE NOT COALESCE(json_extract(b.details_json, '$.withdrawn'), 0)
+          AND NOT EXISTS (
+            SELECT 1 FROM dayline_curations c
+            WHERE c.broadcast_key = CASE
+              WHEN json_extract(b.details_json, '$.broadcastId') IS NOT NULL AND json_extract(b.details_json, '$.broadcastId') <> ''
+                THEN json_extract(b.details_json, '$.broadcastId')
+              WHEN b.record_id GLOB '[1-9]*' THEN 'chzzk:' || b.record_id
+              ELSE 'record:' || b.source || ':' || b.record_id
+            END
+            AND COALESCE(c.display_title, '') <> ''
+          )`,
+    ).get();
+
+    return {
+      unlockedCount,
+      stillUnmatchedSet,
+      audit: {
+        totalEdits: editRows.length,
+        unmatchedEdits,
+        dateOnlyEdits,
+        unlinkedReplays: Number(unlinkedReplaysRow?.cnt || 0),
+        uncuratedBroadcasts: Number(uncuratedRow?.cnt || 0),
+      },
+    };
+  } finally {
+    store.close();
+  }
+}
+
+async function scrubCheckpointUnmatched(paths, stillUnmatchedSet) {
+  const checkpointPath = join(paths.stateDir, 'auto-curate-checkpoint.json');
+  if (!existsSync(checkpointPath) || !stillUnmatchedSet?.size) return;
+  try {
+    const parsed = JSON.parse(await readFile(checkpointPath, 'utf8'));
+    if (!parsed || !Array.isArray(parsed.completedEditIds)) return;
+    const filtered = parsed.completedEditIds.filter((id) => !stillUnmatchedSet.has(id));
+    if (filtered.length !== parsed.completedEditIds.length) {
+      await writeFile(
+        checkpointPath,
+        JSON.stringify({ ...parsed, completedEditIds: filtered }, null, 2) + '\n',
+        'utf8',
+      );
+    }
+  } catch { /* ignore malformed checkpoint */ }
+}
 
 async function exportStaticAndSyncLocalSeed({ workspace, exportOut, basePath, rootDir }) {
   if (!exportOut) return null;
@@ -249,8 +359,12 @@ export async function runAutoCurate(workspaceDir, {
       await writeFile(checkpointPath, JSON.stringify({ ...checkpoint, updatedAt: new Date(nowMs).toISOString() }, null, 2) + '\n', 'utf8');
     };
 
+    const healed = await healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks: true });
     const seenBroadcastKeys = new Set(checkpoint.completedBroadcastKeys);
-    const seenEditIds = new Set(checkpoint.completedEditIds);
+    const seenEditIds = new Set(
+      checkpoint.completedEditIds.filter((id) => !healed.stillUnmatchedSet.has(id)),
+    );
+    checkpoint.completedEditIds = [...seenEditIds];
     let resolved = null;
     const ensureLlm = async () => {
       if (!resolved) {
@@ -311,16 +425,20 @@ export async function runAutoCurate(workspaceDir, {
         rootDir,
         nowMs,
       }));
+      const postBatch = await healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks: false });
       for (const b of batchRes.corpus.broadcasts || []) seenBroadcastKeys.add(b.broadcastKey);
-      for (const e of batchRes.corpus.youtubeEdits || []) seenEditIds.add(e.videoId);
+      for (const e of batchRes.corpus.youtubeEdits || []) {
+        if (!postBatch.stillUnmatchedSet.has(e.videoId)) seenEditIds.add(e.videoId);
+      }
       checkpoint.completedBroadcastKeys = [...seenBroadcastKeys];
       checkpoint.completedEditIds = [...seenEditIds];
       checkpoint.batchesCompleted += 1;
       await writeCheckpoint();
     }
 
+    const vodmatchChanged = Number(vodmatchResult?.alignedEdits || 0) > 0 || Number(vodmatchResult?.pairedReplays || 0) > 0;
     let quantRes = null;
-    if (llmCalls > 0) {
+    if (llmCalls > 0 || vodmatchChanged) {
       const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
       const store = await openDaylineStore(paths.root, { rootDir });
       try {
@@ -330,6 +448,14 @@ export async function runAutoCurate(workspaceDir, {
           workspaceDir: paths.root,
           rootDir,
         });
+        if (vodmatchChanged) {
+          await extractAndSaveActivities(store, {
+            channelId: wsCfg?.streamer?.channelId || 'streamer',
+            nowMs,
+            workspaceDir: paths.root,
+            rootDir,
+          });
+        }
       } finally {
         store.close();
       }
@@ -420,5 +546,123 @@ export async function runAutoCurate(workspaceDir, {
     corpusCounts: exportRes.counts,
     applied: applyRes,
     ...(exportSiteRes ? { exported: exportSiteRes } : {}),
+  };
+}
+
+export async function runReconcile(workspaceDir, {
+  months = 12,
+  llm = 'none',
+  skipSync = false,
+  reverifyLocks = true,
+  exportOut = '',
+  basePath = '',
+  timeoutMs = 240_000,
+  rootDir = undefined,
+  nowMs = Date.now(),
+  llmRunner = null,
+  vodmatchFn = null,
+} = {}) {
+  const paths = resolveWorkspacePaths(workspaceDir);
+  const before = await healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks });
+  await scrubCheckpointUnmatched(paths, before.stillUnmatchedSet);
+
+  let syncResult = null;
+  if (!skipSync) {
+    syncResult = await runSyncOnce(paths.root, { rootDir, nowMs });
+  }
+
+  let liteResult = null;
+  const liteStore = await openDaylineStore(paths.root, { rootDir });
+  try {
+    liteResult = await runVodMatchLite(liteStore, { nowMs, rootDir });
+  } finally {
+    liteStore.close();
+  }
+
+  const vmRunner = typeof vodmatchFn === 'function' ? vodmatchFn : runVodMatchVtt;
+  let vodmatchVtt = null;
+  try {
+    vodmatchVtt = await vmRunner(paths.root, {
+      months: Math.max(1, Number(months) || 12),
+      incremental: true,
+      reverify: Boolean(reverifyLocks),
+      softFail: true,
+      maxEdits: 250,
+      maxReplays: 400,
+      rootDir,
+      nowMs,
+    });
+  } catch {
+    vodmatchVtt = { ok: false, softFailed: true };
+  }
+
+  const cleanLlm = String(llm || 'none').trim().toLowerCase();
+  const changedByMatch = Number(vodmatchVtt?.alignedEdits || 0) > 0
+    || Number(vodmatchVtt?.pairedReplays || 0) > 0
+    || Number(liteResult?.linkedCount || liteResult?.linked || 0) > 0;
+
+  let curateResult = null;
+  let corpusInfo = null;
+  let exported = null;
+  const corpusPath = join(paths.stateDir, 'reconcile-corpus.json');
+
+  if (cleanLlm && cleanLlm !== 'none') {
+    curateResult = await runAutoCurate(paths.root, {
+      llm: cleanLlm,
+      skipSync: true,
+      skipVodmatch: true,
+      full: true,
+      exportOut,
+      basePath,
+      timeoutMs,
+      rootDir,
+      nowMs,
+      llmRunner,
+    });
+    exported = curateResult?.exported || null;
+  } else {
+    if (changedByMatch || syncResult) {
+      const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
+      const store = await openDaylineStore(paths.root, { rootDir });
+      try {
+        const ctx = { channelId: wsCfg?.streamer?.channelId || 'streamer', nowMs, workspaceDir: paths.root, rootDir };
+        await computeAndSaveQuantitativeCurations(store, ctx);
+        await extractAndSaveActivities(store, ctx);
+      } finally {
+        store.close();
+      }
+    }
+    corpusInfo = await exportCurationCorpus(paths.root, {
+      incrementalOnly: true,
+      maxBroadcasts: 25,
+      maxEdits: 30,
+      outPath: corpusPath,
+      rootDir,
+      nowMs,
+    });
+    exported = await exportStaticAndSyncLocalSeed({
+      workspace: paths.root,
+      exportOut,
+      basePath,
+      rootDir,
+    });
+  }
+
+  const after = await healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks: false });
+  return {
+    ok: true,
+    workspace: paths.root,
+    llm: cleanLlm || 'none',
+    unlockedFalseStandalone: before.unlockedCount,
+    before: before.audit,
+    after: after.audit,
+    healedEdits: Math.max(0, before.audit.unmatchedEdits - after.audit.unmatchedEdits),
+    healedReplays: Math.max(0, before.audit.unlinkedReplays - after.audit.unlinkedReplays),
+    sync: syncResult,
+    vodmatchLite: liteResult,
+    vodmatchVtt,
+    ...(curateResult ? { autoCurate: { ok: curateResult.ok, skipped: curateResult.skipped, llmCalls: curateResult.llmCalls } } : {}),
+    ...(corpusInfo ? { reconcileCorpusPath: corpusPath, hasRemainingLlmWork: Boolean(corpusInfo.hasWork), corpusCounts: corpusInfo.counts } : {}),
+    ...(exported ? { exported } : {}),
   };
 }

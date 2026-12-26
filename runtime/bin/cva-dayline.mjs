@@ -3,7 +3,7 @@ import { toKstDate } from '../src/chzzk-sync.mjs';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { applyCuratedActivities, exportCurationCorpus } from '../src/curate.mjs';
-import { runAutoCurate } from '../src/auto-curate.mjs';
+import { runAutoCurate, runReconcile } from '../src/auto-curate.mjs';
 import { generateAutomationConfigs } from '../src/automation-templates.mjs';
 import { createSyncDaemon } from '../src/daemon.mjs';
 import { exportStaticSite } from '../src/export-static.mjs';
@@ -95,6 +95,7 @@ function usage() {
     --install/--uninstall: --llm codex|claude|gemini 중 한 가지 필수. ZIP 이동 후 같은 도구로 --install을 다시 실행하세요.
   cva-dayline automation-status --workspace <dir>
   cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--skip-vodmatch] [--incremental-only] [--max-broadcasts 25] [--max-edits 30] [--youtube-api-key-file <path>] [--export-out <dir>] [--base-path /repo]
+  cva-dayline reconcile --workspace <dir> [--months 12] [--llm none|auto|codex|claude|gemini] [--skip-sync] [--no-reverify-locks] [--export-out <dir>] [--base-path /repo]
   cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink]
   cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
   cva-dayline curate-export --workspace <dir> [--incremental | --pack-overview-only] [--after <previous-corpus.json>] [--from YYYY-MM-DD --to YYYY-MM-DD] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
@@ -634,6 +635,19 @@ async function main() {
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
       ...(flags['max-broadcasts'] !== undefined ? { maxBroadcasts: Number(flags['max-broadcasts']) } : {}),
       ...(flags['max-edits'] !== undefined ? { maxEdits: Number(flags['max-edits']) } : {}),
+      exportOut: flags['export-out'] || flags.out || '',
+      basePath: String(flags['base-path'] || ''),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'reconcile') {
+    const res = await runReconcile(workspace, {
+      months: flags.months !== undefined ? Number(flags.months) : 12,
+      llm: String(flags.llm || 'none'),
+      skipSync: Boolean(flags['skip-sync']),
+      reverifyLocks: flags['no-reverify-locks'] !== true,
       exportOut: flags['export-out'] || flags.out || '',
       basePath: String(flags['base-path'] || ''),
     });
