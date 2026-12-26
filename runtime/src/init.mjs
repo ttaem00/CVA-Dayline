@@ -47,17 +47,19 @@ export function parseYoutubeChannelId(input = '') {
   return url.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{22})(?:\/|$)/)?.[1] || '';
 }
 
-export async function resolveChzzkChannelIdentity(input = '', { fetchFn = fetch, lookupName = false } = {}) {
+export async function resolveChzzkChannelIdentity(input = '', { fetchFn = fetch, lookupName = false, lookupProfile = false } = {}) {
   const raw = String(input || '').trim();
   if (!raw) throw new Error('CHZZK_CHANNEL_ID_REQUIRED');
 
   let {channelId, videoNo} = chzzkSource(raw);
   let channelName = '';
+  let channelImageUrl = '';
+  let channelDescription = '';
 
   if (!channelId) {
     if (!videoNo) throw new Error(`CHZZK_CHANNEL_RESOLVE_FAILED:${raw}`);
     const res = await fetchFn(`https://api.chzzk.naver.com/service/v2/videos/${videoNo}`, {
-      headers: { 'User-Agent': 'CVA-Dayline/1.0', Accept: 'application/json' },
+      headers: { 'User-Agent': 'CVA-Dayline/1.1', Accept: 'application/json' },
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) throw new Error(`CHZZK_VIDEO_LOOKUP_HTTP_${res.status}`);
@@ -68,24 +70,63 @@ export async function resolveChzzkChannelIdentity(input = '', { fetchFn = fetch,
     }
     channelId = resolvedId;
     channelName = String(body?.content?.channel?.channelName || '').trim();
+    channelImageUrl = String(body?.content?.channel?.channelImageUrl || '').trim();
   }
 
-  if (lookupName && !channelName) {
+  if (lookupProfile || (lookupName && !channelName)) {
     try {
       const chRes = await fetchFn(`https://api.chzzk.naver.com/service/v1/channels/${channelId}`, {
-        headers: { 'User-Agent': 'CVA-Dayline/1.0', Accept: 'application/json' },
+        headers: { 'User-Agent': 'CVA-Dayline/1.1', Accept: 'application/json' },
         signal: AbortSignal.timeout(10_000),
       });
       if (chRes.ok) {
         const chBody = await chRes.json();
-        channelName = String(chBody?.content?.channelName || '').trim();
+        const ch = chBody?.content || {};
+        if (!channelName) channelName = String(ch.channelName || '').trim();
+        if (!channelImageUrl) channelImageUrl = String(ch.channelImageUrl || '').trim();
+        channelDescription = String(ch.channelDescription || '').replace(/\s+/g, ' ').trim().slice(0, 140);
       }
     } catch {
-      // Optional channel name enrichment should not block an explicit 32-hex ID.
+      // Optional channel profile enrichment should not block an explicit 32-hex ID.
     }
   }
 
-  return { channelId, channelName };
+  return { channelId, channelName, channelImageUrl, channelDescription };
+}
+
+const TRUSTED_AVATAR_HOST_RE = /^(?:(?:[a-z0-9-]+\.)*pstatic\.net|(?:[a-z0-9-]+\.)*ytimg\.com|yt3\.ggpht\.com|yt3\.googleusercontent\.com)$/i;
+
+export async function downloadChannelAvatarToWorkspace(avatarUrl, webImagesDir, { fetchFn = fetch } = {}) {
+  const raw = String(avatarUrl || '').trim();
+  if (!raw) return '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'https:' || !TRUSTED_AVATAR_HOST_RE.test(parsed.hostname)) return '';
+  try {
+    const res = await fetchFn(parsed.href, {
+      headers: { 'User-Agent': 'CVA-Dayline/1.1', Accept: 'image/webp,image/png,image/jpeg' },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return '';
+    const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
+    const ext = ct.includes('image/webp') ? 'webp'
+      : ct.includes('image/png') ? 'png'
+      : (ct.includes('image/jpeg') || ct.includes('image/jpg')) ? 'jpg'
+      : '';
+    if (!ext) return '';
+    const arr = new Uint8Array(await res.arrayBuffer());
+    if (!arr.byteLength || arr.byteLength > 2_000_000) return '';
+    await mkdir(webImagesDir, { recursive: true });
+    const fileName = `channel-avatar.${ext}`;
+    await writeFile(join(webImagesDir, fileName), arr);
+    return `./images/${fileName}`;
+  } catch {
+    return '';
+  }
 }
 
 function normalizeYoutubeLookupUrl(rawInput) {
@@ -146,7 +187,11 @@ export function extractYoutubeChannelOwnerFromHtml(html, { isWatch = false } = {
   if (titleMatch) {
     try { channelName = JSON.parse(`"${titleMatch[1]}"`); } catch { channelName = titleMatch[1]; }
   }
-  return { channelId, channelName };
+  const ogImgMatch = src.match(/<meta\s+property="og:image"\s+content="(https:\/\/[^"]+)"/i);
+  const avatarUrl = ogImgMatch ? ogImgMatch[1] : '';
+  const handleCanonMatch = src.match(/<link\s+rel="alternate"\s+href="(https:\/\/www\.youtube\.com\/@[^"]+)"/i);
+  const canonicalUrl = handleCanonMatch ? handleCanonMatch[1] : (channelId ? `https://www.youtube.com/channel/${channelId}` : '');
+  return { channelId, channelName, avatarUrl, canonicalUrl };
 }
 
 export async function resolveYoutubeChannelIdentity(input = '', { fetchFn = fetch, onBlocked } = {}) {
@@ -358,7 +403,7 @@ export function setOrInsertMetaTag(html, name, content) {
   return html.replace(/<\/head>/i, `  ${tag}\n</head>`);
 }
 
-export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', basePath = '', isRootIndex = false } = {}) {
+export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', basePath = '', isRootIndex = false, isCafePage = false } = {}) {
   const streamer = pack?.streamer || {};
   const name = String(streamer.name || 'Creator');
   const shortName = String(streamer.shortName || name);
@@ -388,7 +433,7 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
     out = out.replaceAll(DEFAULT_TEMPLATE_ID, escapeHtml(chzzkChannelId || 'streamer-channel'));
   }
 
-  if (isRootIndex) {
+  if (isRootIndex || isCafePage) {
     out = out
       .replace(/<link\s+rel="icon"\s+href="[^"]*creator-sticker\.png"[^>]*>/i, '<link rel="icon" href="./assets/cva-micro.svg" type="image/svg+xml">')
       .replace(/<img\s+class="hero-art"[^>]*creator-sticker\.png[^>]*>/i, '<img class="hero-art" src="./assets/cva-logo.svg" width="96" height="96" alt="">')
@@ -398,14 +443,16 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
         liveHref ? anchor.replace(/href="[^"]*"/, `href="${liveHref}"`) : '')
       .replace(/<a[^>]*href="\.\/admin\/"[^>]*>.*?<\/a>\s*/gi, '')
       .replace(/<meta\s+name="description"\s+content="[^"]*">/i, `<meta name="description" content="${escapeHtml(description)}">`)
-      .replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtml(name)} 방송 달력 · CVA DAYLINE</title>`);
+      .replace(/<title>[^<]*<\/title>/i, isCafePage
+        ? `<title>카페 대문 · ${escapeHtml(name)} 방송 달력 · CVA DAYLINE</title>`
+        : `<title>${escapeHtml(name)} 방송 달력 · CVA DAYLINE</title>`);
   }
 
   out = setOrInsertMetaTag(out, 'dayline-data-mode', dataMode);
   out = setOrInsertMetaTag(out, 'dayline-base-path', basePath);
   const packVer = createHash('sha256').update(JSON.stringify(pack || {})).digest('hex').slice(0, 10);
   out = out.replace(/browser-pack\.js(?:\?v=[0-9a-f]+)?/gi, `browser-pack.js?v=${packVer}`);
-  if (appTitle && !isRootIndex) {
+  if (appTitle && !isRootIndex && !isCafePage) {
     out = out.replace(/<title>[^<]*<\/title>/i, (m) => m.replace(DEFAULT_TEMPLATE_NAME, escapeHtml(name)));
   }
   for (let idx = 0; idx < headBootScripts.length; idx += 1) {
@@ -456,7 +503,7 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
     out = out
       .replace('p.startsWith("") ? ""', 'false ? ""')
       .replaceAll('', '');
-  } else if (relPosix === 'calendar.bundle.min.js') {
+  } else if (relPosix === 'calendar.bundle.min.js' || relPosix === 'cafe.bundle.min.js') {
     out = out
       .replace(/,?\s*artwork:\{imageId:["'][^"']+["'][\s\S]*?sourceUrl:["'][^"']+["']\}/g, '')
       .replaceAll('https://ttaem.com./images/', './images/')
@@ -583,6 +630,7 @@ async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath }
           dataMode,
           basePath,
           isRootIndex: rel === 'index.html',
+          isCafePage: rel === 'cafe.html',
         });
         await writeFile(target, rewritten, 'utf8');
       } else if (
@@ -603,7 +651,7 @@ async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath }
   await mkdir(dstDir, { recursive: true });
   const existingEntries = await readdir(dstDir, { withFileTypes: true }).catch(() => []);
   for (const entry of existingEntries) {
-    if (entry.name === 'images') continue;
+    if (entry.name === 'images' || entry.name === 'cafe-merch') continue;
     await rm(join(dstDir, entry.name), { recursive: true, force: true });
   }
   await walk(srcDir);
@@ -618,8 +666,8 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   const srcDir = engine.layout.viewerTemplateDir;
   if (!existsSync(srcDir)) return { synced: false, reason: 'no_template' };
   const sigFiles = [
-    'index.html', 'calendar.bundle.min.js', 'viewer-shared.bundle.min.js',
-    'period/index.html', 'period/period.bundle.min.js', 'period/styles.css',
+    'index.html', 'cafe.html', 'skin.css', 'calendar.bundle.min.js', 'cafe.bundle.min.js', 'viewer-shared.bundle.min.js',
+    'period/index.html', 'period/period.bundle.min.js', 'period/styles.css', 'period/watch-focus.css', 'period/atlas.css',
     'timeline/index.html', 'timeline/timeline.bundle.min.js', 'timeline/timeline.css',
   ];
   const sigParts = [];
@@ -653,7 +701,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   })();
   if (!packRaw) return { synced: false, reason: 'no_pack' };
   const pack = engine.channelPackLib.normalizeChannelPack(packRaw);
-  const preserveSkipDirs = new Set(['admin', 'collab', 'channel-pack', 'images', 'data']);
+  const preserveSkipDirs = new Set(['admin', 'collab', 'channel-pack', 'images', 'cafe-merch', 'data']);
   const SKIP_FILES = new Set(['PretendardVariable.woff2']);
   const cvaLogoPath = engine.layout.cvaLogoPath;
   const copyInPlace = async (dir) => {
@@ -673,7 +721,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
         await copyFile(cvaLogoPath, target);
       } else if (entry.name.endsWith('.html')) {
         const html = await readFile(fullSrc, 'utf8');
-        await writeFile(target, rewriteViewerHtmlForPack(html, { pack, dataMode: 'local-api', basePath: '', isRootIndex: rel === 'index.html' }), 'utf8');
+        await writeFile(target, rewriteViewerHtmlForPack(html, { pack, dataMode: 'local-api', basePath: '', isRootIndex: rel === 'index.html', isCafePage: rel === 'cafe.html' }), 'utf8');
       } else if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs') || entry.name.endsWith('.css') || entry.name === 'manifest.webmanifest') {
         const code = await readFile(fullSrc, 'utf8');
         await writeFile(target, rewriteViewerScriptForPack(rel, code, pack), 'utf8');
@@ -731,9 +779,10 @@ export async function initWorkspace(workspaceDir, options = {}) {
 
   const paths = resolveWorkspacePaths(workspaceDir);
   const chzzkInput = options.chzzkChannelId || options.chzzkUrl || '';
-  const chzzkResolved = options.recordsOnly && !chzzkInput ? { channelId: '', channelName: '' } : await resolveChzzkChannelIdentity(chzzkInput, {
+  const chzzkResolved = options.recordsOnly && !chzzkInput ? { channelId: '', channelName: '', channelImageUrl: '', channelDescription: '' } : await resolveChzzkChannelIdentity(chzzkInput, {
     fetchFn,
     lookupName: !String(options.name || '').trim(),
+    lookupProfile: true,
   });
   const chzzkChannelId = chzzkResolved.channelId;
 
@@ -783,7 +832,9 @@ export async function initWorkspace(workspaceDir, options = {}) {
   }
   const ytdlpSlowEnrich = provider === 'youtube_api'
     ? false
-    : (isKeylessAlias ? true : Boolean(options.ytdlpSlowEnrich));
+    : (options.ytdlpSlowEnrich !== undefined
+        ? Boolean(options.ytdlpSlowEnrich)
+        : (rawProvider === 'rss_public' ? false : true));
 
   const collectorValidation = validateCollectorProviderConfig({
     mode: provider,
@@ -828,12 +879,29 @@ export async function initWorkspace(workspaceDir, options = {}) {
     // Ignore unreadable prior metadata; proceed with clean normalization.
   }
 
+  const escName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const existingAvatarRel = String(existingStreamer?.brandAvatar || '').trim();
+  const hasExistingAvatar = Boolean(existingAvatarRel && /^\.\/images\/[\w.-]+$/i.test(existingAvatarRel) && existsSync(join(paths.webDir, existingAvatarRel.slice(2))));
+  let resolvedBrandAvatar = hasExistingAvatar ? existingAvatarRel : '';
+  if (!resolvedBrandAvatar) {
+    const candidateAvatar = chzzkResolved.channelImageUrl || ytMainResolved.avatarUrl || '';
+    if (candidateAvatar) {
+      resolvedBrandAvatar = await downloadChannelAvatarToWorkspace(candidateAvatar, join(paths.webDir, 'images'), { fetchFn });
+    }
+  }
+  const defaultChzzkUrl = chzzkChannelId ? `https://chzzk.naver.com/live/${chzzkChannelId}` : '';
+  const defaultYoutubeUrl = ytMainResolved.canonicalUrl || (youtubeChannelId ? `https://www.youtube.com/channel/${youtubeChannelId}` : '');
+  const defaultReplayUrl = ytVodResolved.canonicalUrl || (youtubeVodChannelId ? `https://www.youtube.com/channel/${youtubeVodChannelId}` : '');
+  const defaultDescription = chzzkResolved.channelDescription
+    ? chzzkResolved.channelDescription
+    : `${name}의 방송 일정과 다시보기·편집본 기록을 한눈에 확인하세요.`;
+
   const normalizedPack = normalizeChannelPack({
     schemaVersion: 1,
     streamer: {
       schemaVersion: 1,
       slug,
-      ...((options.includeShorts !== undefined ? options.includeShorts === true : existingStreamer?.includeShorts === true)
+      ...((options.includeShorts !== undefined ? options.includeShorts === true : (existingStreamer?.includeShorts ?? true))
         ? { includeShorts: true }
         : {}),
       channelId: chzzkChannelId,
@@ -844,8 +912,15 @@ export async function initWorkspace(workspaceDir, options = {}) {
       appTitle: `${shortName} 일정`,
       basePath: '',
       themeStorageKey: `${slug}-theme`,
-      channelPrefixPatterns: [`^【\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*】\\s*[-–—]?\\s*`],
-      replayChannelTitlePatterns: [`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?:다시보기|풀영상)`],
+      channelPrefixPatterns: Array.isArray(existingStreamer?.channelPrefixPatterns) && existingStreamer.channelPrefixPatterns.length
+        ? existingStreamer.channelPrefixPatterns
+        : [
+            `^【\\s*${escName}\\s*】\\s*[-–—]?\\s*`,
+            `^\\[\\s*${escName}\\s*\\]\\s*[-–—]?\\s*`,
+          ],
+      replayChannelTitlePatterns: Array.isArray(existingStreamer?.replayChannelTitlePatterns) && existingStreamer.replayChannelTitlePatterns.length
+        ? existingStreamer.replayChannelTitlePatterns
+        : [`${escName}\\s*(?:다시보기|풀영상)`],
       publicOrigin: String(options.publicOrigin ?? existingStreamer?.publicOrigin ?? ''),
       meetServiceUrl: String(options.meetServiceUrl ?? existingStreamer?.meetServiceUrl ?? 'https://meet.ttaem.com/'),
       cvaHomeUrl: String(options.cvaHomeUrl || existingStreamer?.cvaHomeUrl || 'https://ttaem.com'),
@@ -853,9 +928,27 @@ export async function initWorkspace(workspaceDir, options = {}) {
       editScoringBounds: options.editScoringBounds ?? existingStreamer?.editScoringBounds ?? null,
       daylineRepoUrl: String(options.daylineRepoUrl || existingStreamer?.daylineRepoUrl || 'https://github.com/ttaem00/CVA-Dayline'),
       lokiRepoUrl: String(options.lokiRepoUrl || existingStreamer?.lokiRepoUrl || 'https://github.com/ttaem00/CVA-Loki'),
-      heroSticker: './assets/cva-logo.svg',
-      heroAlt: `${name} 채널`,
-      description: `${name}의 방송 일정과 다시보기 기록을 한눈에 탐색합니다.`,
+      heroSticker: existingStreamer?.heroSticker !== undefined && existingStreamer.heroSticker !== './assets/cva-logo.svg'
+        ? String(existingStreamer.heroSticker || '')
+        : '',
+      heroAlt: String(existingStreamer?.heroAlt || `${name} 채널`),
+      brandAvatar: resolvedBrandAvatar,
+      links: {
+        chzzkUrl: String(existingStreamer?.links?.chzzkUrl || defaultChzzkUrl),
+        youtubeUrl: String(existingStreamer?.links?.youtubeUrl || defaultYoutubeUrl),
+        youtubeLabel: String(existingStreamer?.links?.youtubeLabel || `${shortName} 유튜브`),
+        replayUrl: String(existingStreamer?.links?.replayUrl || defaultReplayUrl),
+        replayLabel: String(existingStreamer?.links?.replayLabel || '풀 다시보기'),
+        cafeUrl: String(existingStreamer?.links?.cafeUrl || ''),
+        cafeLabel: String(existingStreamer?.links?.cafeLabel || '팬카페'),
+      },
+      heroSkin: existingStreamer?.heroSkin || { variant: 'default', titleImage: '', actors: [] },
+      cafe: existingStreamer?.cafe || {
+        showGoods: false,
+        merchUrl: '',
+        videoTabLabels: { edited: '편집 영상', replays: '풀 다시보기', chzzk: '치지직' },
+      },
+      description: String(options.description || existingStreamer?.description || defaultDescription),
       fixtureSubjectName: name,
       searchHintExamples: [],
       attribution: {

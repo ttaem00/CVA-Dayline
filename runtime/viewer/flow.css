@@ -1,0 +1,124 @@
+/* Use the DAYLINE replay and timeline components. Keep the preview palette local to the dialog. */
+#day-details-dialog .dl-session{
+  --review-peach:var(--accent);
+  --line:var(--border);
+  min-width:0;
+}
+#day-details-dialog .dl-session .record-card-body{min-width:0;container-type:inline-size}
+#day-details-dialog .dl-session .related-link.enhanced-video{
+  border:1px solid var(--border);
+  border-radius:12px;
+  color:var(--ink);
+  background:var(--tint);
+  gap:14px;
+  padding:12px;
+}
+#day-details-dialog .dl-session .related-link.enhanced-video .related-link-media{border-radius:8px;overflow:hidden}
+#day-details-dialog .dl-session .related-link.enhanced-video .related-link-title{
+  font-size:14px;line-height:1.58;letter-spacing:-.025em;
+  color:var(--ink);word-break:keep-all;overflow-wrap:anywhere;text-wrap:pretty;
+}
+#day-details-dialog .dl-session .related-link.enhanced-video .platform-badge{
+  font-size:12px;font-weight:620;gap:7px;color:var(--soft);
+}
+#day-details-dialog .dl-session .platform-icon{width:20px;height:20px;flex-basis:20px;border-radius:5px}
+#day-details-dialog .dl-session .related-links:has(+ .dl-history){margin-bottom:0}
+#day-details-dialog .dl-session .related-links:has(+ .dl-history)>a:last-child{border-radius:12px 12px 0 0}
+#day-details-dialog .dl-session .dl-history{
+  background:var(--paper);border-color:var(--border);border-radius:12px;
+}
+#day-details-dialog .dl-session .related-links+.dl-history{border-radius:0 0 12px 12px;border-top:0;margin-top:0}
+#day-details-dialog .dl-history>summary{
+  min-height:42px;font-size:14px;font-weight:700;padding:10px 14px;
+}
+#day-details-dialog .dl-session .dl-history>summary:hover,
+#day-details-dialog .dl-session .related-link.enhanced-video:hover,
+#day-details-dialog .dl-report:hover{background:var(--warm)}
+#day-details-dialog .dl-flow{
+  --flow-clock:74px;--flow-gap:8px;
+  --flow-line:color-mix(in srgb,var(--accent) 28%,var(--border));
+  padding:0 14px 14px 10px;margin-top:14px;
+}
+#day-details-dialog .dl-flow>li:not(:last-child){padding-bottom:15px}
+#day-details-dialog .dl-flow>li.timeline-date{padding-bottom:11px}
+#day-details-dialog .dl-flow .timeline-date::before{bottom:-10px}
+#day-details-dialog .dl-flow .dl-symbol{
+  display:block;flex:none;width:15px;height:15px;
+  fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.85;
+}
+#day-details-dialog .dl-daybreak{
+  display:flex;align-items:center;gap:6px;
+  color:var(--moon);font-weight:680;font-size:12px;line-height:1.55;
+}
+#day-details-dialog .dl-daybreak::after{
+  content:"";height:1px;flex:1;margin-left:3px;
+  background:linear-gradient(90deg,var(--border) 65%,transparent);
+}
+#day-details-dialog .dl-daybreak .dl-symbol{width:14px;height:14px;fill:var(--warm)}
+#day-details-dialog .dl-flow .timeline-clock{
+  display:grid;align-self:start;justify-items:center;align-content:start;gap:2px;
+  color:var(--ink);font-variant-numeric:tabular-nums;text-decoration:none;
+  border-radius:7px;
+}
+#day-details-dialog .dl-flow .timeline-clock time{
+  font-size:13px;line-height:18px;font-weight:740;letter-spacing:0;color:inherit;
+}
+#day-details-dialog .dl-flow .timeline-elapsed{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-height:20px;margin:0;font-size:11px;line-height:1.2;color:var(--soft);
+}
+#day-details-dialog .dl-flow a.timeline-clock{min-height:40px;touch-action:manipulation}
+#day-details-dialog .dl-flow a .timeline-elapsed{
+  min-width:4.3em;padding:2px 5px;gap:4px;
+  background:var(--warm);color:var(--accent);font-weight:740;border-radius:6px;
+}
+#day-details-dialog .dl-flow a .timeline-elapsed::before{
+  content:"";width:0;height:0;flex:none;
+  border:3.5px solid transparent;border-right:0;border-left:5px solid currentColor;
+}
+#day-details-dialog .dl-flow a.timeline-clock:is(:hover,:focus-visible) .timeline-elapsed{
+  background:var(--yellow);color:#492d0f;
+}
+#day-details-dialog .dl-flow a.timeline-clock:is(:hover,:focus-visible) time{color:var(--accent)}
+#day-details-dialog .timeline-copy{min-width:0}
+#day-details-dialog .timeline-copy strong{font-size:14px;line-height:1.5;color:var(--ink);font-weight:670}
+#day-details-dialog .dl-flow .timeline-kind{
+  display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center;
+  font-size:11.5px;line-height:1.4;font-weight:710;margin:0 0 2px;
+}
+#day-details-dialog .dl-flow .timeline-kind>span{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+#day-details-dialog .dl-kind-content{color:var(--accent)}
+#day-details-dialog .dl-kind-title{color:var(--good)}
+#day-details-dialog .dl-title .timeline-node{border-color:var(--good)}
+#day-details-dialog .timeline-event-heading{align-items:center;gap:10px}
+#day-details-dialog .timeline-event-heading .content-image{opacity:1;min-height:0;position:static;object-fit:cover;width:36px;height:32px;flex:0 0 36px;margin:0}
+#day-details-dialog .dl-title .timeline-event-heading{align-items:flex-start}
+#day-details-dialog .timeline-original-title{font-size:13px;margin-top:5px;line-height:1.55}
+#day-details-dialog .dl-flow .timeline-content-context{margin-top:3px;color:var(--soft);font-size:11.5px}
+#day-details-dialog .dl-session :is(summary,a):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#day-details-dialog .dl-summaries{margin:12px 0 0;padding:0;display:grid;gap:8px;border:none}
+#day-details-dialog .dl-summaries>h3,#day-details-dialog .dl-report>.dl-same-title{display:none}
+#day-details-dialog .dl-report{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px;min-height:48px;padding:11px 14px;background:var(--paper);border:1px solid var(--border);border-radius:12px;color:var(--ink)}
+#day-details-dialog .dl-report .platform-badge{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:710;color:var(--ink)}
+#day-details-dialog .dl-cva{display:block;width:22px;height:22px;border-radius:6px}
+#day-details-dialog .dl-report>strong{grid-column:1/-1;grid-row:2;font-size:13px;font-weight:530;color:var(--soft);overflow-wrap:anywhere}
+#day-details-dialog .dl-report>span:last-child{font-size:13px;font-weight:660;color:var(--accent)}
+@container(max-width:430px){
+  #day-details-dialog .dl-session .related-link.enhanced-video{grid-template-columns:96px minmax(0,1fr) 12px;gap:9px 12px;padding:12px}
+  #day-details-dialog .dl-session .enhanced-video .related-link-copy{display:contents}
+  #day-details-dialog .dl-session .enhanced-video .related-link-source{grid-area:1/2;margin:0}
+  #day-details-dialog .dl-session .enhanced-video .related-link-arrow{grid-area:1/3}
+  #day-details-dialog .dl-session .related-link.enhanced-video .related-link-title{grid-row:2;grid-column:1/-1;font-size:13px;line-height:1.55}
+  #day-details-dialog .dl-flow{--flow-clock:63px;--flow-gap:4px;padding:0 10px 12px 5px}
+  #day-details-dialog .dl-flow .timeline-elapsed{font-size:10px}
+  #day-details-dialog .dl-flow a .timeline-elapsed{padding-inline:3px;gap:3px}
+  #day-details-dialog .dl-flow .timeline-kind{font-size:11px;column-gap:7px}
+  #day-details-dialog .dl-flow .timeline-kind>span{gap:3px}
+  #day-details-dialog .dl-flow .dl-symbol{width:13px;height:13px}
+  #day-details-dialog .dl-daybreak{font-size:11px;gap:4px}
+  #day-details-dialog .timeline-copy strong,#day-details-dialog .timeline-clock time{font-size:13px}
+  #day-details-dialog .timeline-event-heading{gap:7px}
+  #day-details-dialog .timeline-event-heading .content-image{width:29px;height:29px;flex-basis:29px}
+  #day-details-dialog .dl-title .timeline-event-heading img{display:none}
+  #day-details-dialog .timeline-original-title{font-size:12px}
+}

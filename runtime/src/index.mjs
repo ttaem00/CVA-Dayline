@@ -17,10 +17,18 @@ export {
   enrichYoutubeVideoPublicMetadata,
   ensureYtDlpBinary,
   getYtDlpAssetName,
+  parseClockDurationSeconds,
   parseSha256Sums,
   parseYoutubePlayerResponseHtml,
+  scanYoutubeChannelTabsDirectHtml,
   scanYoutubeChannelTabsKeyless,
 } from './ytdlp-bootstrap.mjs';
+export {
+  exportMissingYoutubeTargets,
+  importLlmCollectedYoutubeVideos,
+  runLlmYoutubeFallbackCollect,
+  verifyYoutubeVideoViaOembed,
+} from './youtube-llm-collect.mjs';
 export { kstClockFromChzzkSpace, parseExplicitOfficialReplayDate, parseExplicitOfficialReplayDates, pollChzzkLiveStatus, recoverDeletedChzzkBroadcastsFromOfficialReplays, sanitizeChzzkThumbnailUrl, syncChzzkChannel } from './chzzk-sync.mjs';
 export {
   computeAndSaveQuantitativeCurations,
@@ -42,7 +50,7 @@ export { SERVICE_PLATFORMS, generateServiceConfig } from './service-templates.mj
 export { buildScheduledGithubPagesWorkflow, ensurePublishGitignore, GITHUB_PAGES_WORKFLOW_YAML, publishPages, seedHydrateWorkspace } from './publish-pages.mjs';
 export { exportDaylineContentCards, extractAndSaveActivities, resolveRecordBroadcastKey, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
 export { applyCuratedActivities, exportCurationCorpus } from './curate.mjs';
-export { AUTO_CURATE_PROVIDERS, buildAutoCurationPrompt, extractJsonFromLlmText, runAutoCurate } from './auto-curate.mjs';
+export { AUTO_CURATE_PROVIDERS, buildAutoCurationPrompt, extractJsonFromLlmText, invokeHeadlessLlm, resolveInstalledLlm, runAutoCurate } from './auto-curate.mjs';
 export { AUTOMATION_LLMS, generateAutomationConfigs, getAutomationOverview, maskUserHomePath, parseDailyTime } from './automation-templates.mjs';
 export { applyScoringProfile, exportScoringDiagnostics } from './score-profile.mjs';
 export {

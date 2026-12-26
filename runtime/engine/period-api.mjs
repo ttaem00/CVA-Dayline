@@ -2820,8 +2820,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     });
   }
 
-  // Build standalone/connected YouTube edits list (long-form) and optional Shorts list (excluded by default in DAYLINE templates).
-  const includeShorts = Boolean(options?.includeShorts ?? channelPack?.streamer?.includeShorts);
+  // Build standalone/connected YouTube edits list (long-form) and Shorts list (included by default unless opted out).
+  const includeShorts = (options?.includeShorts ?? channelPack?.streamer?.includeShorts) !== false;
   const editCandidates = [];
   const shortCandidates = [];
   for (const v of videosByKey.values()) {

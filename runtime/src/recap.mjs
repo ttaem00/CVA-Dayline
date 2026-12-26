@@ -4,6 +4,7 @@ import { join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { computeAndSaveQuantitativeCurations, extractYoutubeBroadcastClues, runVodMatchLite } from './vodmatch-lite.mjs';
 import { extractAndSaveActivities } from './activity-extractor.mjs';
+import { runAutoCurate } from './auto-curate.mjs';
 import { parseExplicitOfficialReplayDates, recoverDeletedChzzkBroadcastsFromOfficialReplays, recoverPublicHistoryReplayLinks, toKstDate } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { initWorkspace, resolveChzzkChannelIdentity, resolveYoutubeChannelIdentity, syncWorkspaceViewerAssets } from './init.mjs';
@@ -15,7 +16,8 @@ import { preparePublicHistory, supplementPublicHistory } from './public-history.
 import { replayDescriptionHeading, runRecapCaptions, youtubePauseUntil } from './vodmatch-vtt.mjs';
 import { catalogRestrictions, readProgress, retryDelay, youtubeChannelKey } from './youtube-retry.mjs';
 import { installedYtDlp } from './youtube-archive.mjs';
-import { scanYoutubeChannelTabsKeyless, workspaceYtDlp } from './ytdlp-bootstrap.mjs';
+import { scanYoutubeChannelTabsDirectHtml, scanYoutubeChannelTabsKeyless, workspaceYtDlp } from './ytdlp-bootstrap.mjs';
+import { runLlmYoutubeFallbackCollect } from './youtube-llm-collect.mjs';
 import { runSyncOnce } from './sync.mjs';
 
 export function replayDateCoverage(uploads, range) {
@@ -120,11 +122,14 @@ function nextYoutubeStep({ youtube, captions, videos }, flags, workspace, { save
 }
 
 export function validateRecapRequest(flags) {
-  const allowed = ['workspace', 'chzzk', 'name', 'youtube', 'youtube-vod', 'year', 'records', 'existing', 'history', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'youtube-mode', 'include-shorts', 'gcp-project', 'create-gcp-project', 'consent-gcp-actions'];
+  const allowed = ['workspace', 'chzzk', 'name', 'youtube', 'youtube-vod', 'year', 'records', 'existing', 'history', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'youtube-mode', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'llm', 'gcp-project', 'create-gcp-project', 'consent-gcp-actions', 'no-youtube-prompt', 'no-llm-collect'];
   for (const [key, value] of Object.entries(flags)) {
-    if (!allowed.includes(key) || (['existing', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'include-shorts', 'create-gcp-project'].includes(key) ? value !== true : typeof value !== 'string' || !value.trim())) {
+    if (!allowed.includes(key) || (['existing', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'create-gcp-project', 'no-youtube-prompt', 'no-llm-collect'].includes(key) ? value !== true : typeof value !== 'string' || !value.trim())) {
       throw new Error(`RECAP_INVALID_OPTION: --${key}`);
     }
+  }
+  if (flags.llm !== undefined && !['auto', 'codex', 'claude', 'gemini'].includes(String(flags.llm).trim().toLowerCase())) {
+    throw new Error(`RECAP_INVALID_OPTION: --llm=${flags.llm}`);
   }
   if (flags['youtube-mode'] !== undefined && !['auto', 'login', 'api', 'public', 'fast', 'instant', 'trickle'].includes(flags['youtube-mode'])) {
     throw new Error(`RECAP_INVALID_OPTION: --youtube-mode=${flags['youtube-mode']}`);
@@ -188,9 +193,11 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
   const buildSyncOptions = (envMap) => {
     const localApiKey = String(envMap.YOUTUBE_API_KEY || '').trim();
     const useApiMode = Boolean(localApiKey && ['auto', 'login', 'api'].includes(ytMode));
-    const useFastKeyless = !useApiMode && ytMode === 'fast';
+    const useFastKeyless = !useApiMode && (ytMode === 'fast' || ytMode === 'auto');
     const useInstantKeyless = !useApiMode && ytMode === 'instant';
-    const desiredIncludeShorts = Boolean(flags['include-shorts'] ?? knownCfg?.streamer?.includeShorts ?? false);
+    const desiredIncludeShorts = flags['no-shorts']
+      ? false
+      : Boolean(flags['include-shorts'] ?? knownCfg?.streamer?.includeShorts ?? true);
     const knownStreamer = knownCfg?.streamer || {};
     const cursorChannels = [knownStreamer.channelId || '', knownStreamer.youtubeChannelId, knownStreamer.youtubeVodChannelId].filter((v, idx) => idx === 0 || Boolean(v)).join('/');
     const cursorMatchesScope = Boolean(
@@ -230,7 +237,7 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
             ? { enrichDelayMs: 250, maxPlaylistItems: 800 }
             : { skipWatchEnrich: true, allowApproxPublishedAt: true, maxPlaylistItems: 800 })
         : {}),
-      ...(flags['include-shorts'] ? { includeShorts: true } : {}),
+      ...(desiredIncludeShorts ? { includeShorts: true } : {}),
       ...(flags['no-tool-downloads'] ? { noToolDownloads: true } : {}),
       skipLiveStatsSync: true,
       ...(Number.isFinite(enrichDelayMs) ? { enrichDelayMs } : {}),
@@ -334,38 +341,186 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     sources.history = counts;
     warnings.push(...notes);
   }
-  if (syncVideos && ytMode === 'login' && !options.youtubeApiKey && (streamer.youtubeChannelId || streamer.youtubeVodChannelId)) {
-    const { checkGcloudStatus, inspectGoogleCloudSetup, runSetupYoutubeKey, spawnGcloudBrowserLogin } = await import('./youtube-key-setup.mjs');
+  if (syncVideos && !options.youtubeApiKey && (streamer.youtubeChannelId || streamer.youtubeVodChannelId) && ['auto', 'login', 'api'].includes(ytMode)) {
+    const {
+      checkGcloudStatus,
+      inspectGoogleCloudSetup,
+      persistYoutubeApiKeyToWorkspace,
+      runSetupYoutubeKey,
+      spawnGcloudBrowserLogin,
+    } = await import('./youtube-key-setup.mjs');
     const hasConsentFlag = Object.hasOwn(flags, 'consent-gcp-actions');
     const rawActions = typeof flags['consent-gcp-actions'] === 'string'
       ? flags['consent-gcp-actions'].split(',').map((s) => s.trim()).filter(Boolean)
       : [];
     const gcpProject = String(flags['gcp-project'] || '').trim();
     const createGcpProject = Boolean(flags['create-gcp-project']);
-    const st = await checkGcloudStatus();
-    let didFreshCliLogin = false;
-    if (st.installed && !st.hasActiveAccount && rawActions.includes('google_login')) {
-      await spawnGcloudBrowserLogin().done;
-      didFreshCliLogin = true;
-      await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir });
+    const shouldInspectCloud = ytMode === 'login' || hasConsentFlag || Boolean(gcpProject) || createGcpProject || (fetchFn === globalThis.fetch && !flags['no-youtube-prompt']);
+    let inspected = null;
+    if (shouldInspectCloud) {
+      inspected = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => null);
     }
-    const consent = (hasConsentFlag && !didFreshCliLogin)
-      ? { projectId: gcpProject, createNewProject: createGcpProject, approvedActions: rawActions }
-      : null;
-    const setupRes = await runSetupYoutubeKey(paths.root, {
-      rootDir,
-      fetchFn,
-      projectId: gcpProject,
-      createNewProject: createGcpProject,
-      consent,
-    });
-    if (setupRes?.ok) {
-      envLocal = await readEnvLocalFile(paths.envLocalPath).catch(() => ({}));
-      options = buildSyncOptions(envLocal);
-      sources.youtubeKeySetup = { ok: true, projectId: setupRes.projectId, reusedExistingKey: Boolean(setupRes.reusedExistingKey), consentReused: Boolean(setupRes.consentReused) };
-    } else if (setupRes) {
-      sources.youtubeKeySetup = setupRes;
-      warnings.push(setupRes.message || 'Google Cloud 프로젝트·API 작업 동의가 완료되지 않아 공개 자료 수집으로 진행합니다.');
+    const savedActs = Array.isArray(inspected?.savedConsent?.approvedActions) ? inspected.savedConsent.approvedActions : [];
+    const canAutoReuseSavedConsent = Boolean(
+      inspected?.savedConsent
+      && inspected?.activeAccountFingerprint
+      && inspected.savedConsent.accountFingerprint === inspected.activeAccountFingerprint
+      && inspected.savedConsent.projectId
+      && !inspected.savedConsent.createNewProject
+      && savedActs.includes('select_existing_project')
+      && savedActs.includes('enable_youtube_api')
+      && savedActs.includes('reuse_existing_key'),
+    );
+
+    if (ytMode === 'login' || hasConsentFlag || gcpProject || createGcpProject || canAutoReuseSavedConsent) {
+      const st = await checkGcloudStatus().catch(() => ({ installed: false, hasActiveAccount: false }));
+      let didFreshCliLogin = false;
+      if (st.installed && !st.hasActiveAccount && rawActions.includes('google_login')) {
+        await spawnGcloudBrowserLogin().done;
+        didFreshCliLogin = true;
+        inspected = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => inspected);
+      }
+      const consent = (hasConsentFlag && !didFreshCliLogin)
+        ? { projectId: gcpProject, createNewProject: createGcpProject, approvedActions: rawActions }
+        : (canAutoReuseSavedConsent
+            ? {
+                projectId: inspected.savedConsent.projectId,
+                createNewProject: false,
+                approvedActions: savedActs,
+                accountFingerprint: inspected.activeAccountFingerprint,
+                expectedAccountFingerprint: inspected.activeAccountFingerprint,
+              }
+            : null);
+      const setupRes = await runSetupYoutubeKey(paths.root, {
+        rootDir,
+        fetchFn,
+        projectId: consent?.projectId || gcpProject,
+        createNewProject: Boolean(consent?.createNewProject ?? createGcpProject),
+        consent,
+      });
+      if (setupRes?.ok) {
+        envLocal = await readEnvLocalFile(paths.envLocalPath).catch(() => ({}));
+        options = buildSyncOptions(envLocal);
+        sources.youtubeKeySetup = { ok: true, projectId: setupRes.projectId, reusedExistingKey: Boolean(setupRes.reusedExistingKey), consentReused: Boolean(setupRes.consentReused) };
+      } else if (setupRes) {
+        sources.youtubeKeySetup = setupRes;
+        warnings.push(setupRes.message || 'Google Cloud 프로젝트·API 작업 동의가 완료되지 않아 자동 폴백(yt-dlp → 직접 스크립트 → RSS)으로 진행합니다.');
+      }
+    }
+
+    if (!options.youtubeApiKey && ytMode === 'auto' && Boolean(process.stdin?.isTTY && process.stdout?.isTTY) && !automatic && !flags['no-youtube-prompt'] && fetchFn === globalThis.fetch) {
+      const readline = await import('node:readline/promises');
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const acctInfo = inspected?.hasActiveAccount
+          ? `감지된 Google 계정: ${inspected.activeAccountMasked}`
+          : (inspected?.installed ? 'gcloud 설치됨(로그인 필요)' : 'gcloud 미설치');
+        console.log(`\n[CVA-Dayline] 유튜브 채널이 감지되었습니다 (${acctInfo}).`);
+        console.log('1) Google 로그인으로 원클릭 연결 (기본 권장 · 기존 프로젝트 보호 · 800편+ 고속 전수 수집)');
+        console.log('2) 이미 발급받은 YouTube API 키(AIza...) 직접 입력');
+        console.log('3) 무로그인 다단계 자동 폴백으로 계속 (yt-dlp → 직접 스크립트 → RSS → AI 직접 보강)');
+        const choice = String(await rl.question('선택 [1/2/3, Enter=3]: ')).trim();
+        if (choice === '1') {
+          let activeInfo = inspected;
+          if (!activeInfo?.installed) {
+            console.log('Google Cloud CLI가 없어 콘솔 키 발급 페이지에서 발급 후 [2]를 선택해 주세요:', activeInfo?.consoleUrls?.credentials || 'https://console.cloud.google.com/apis/credentials');
+          } else {
+            if (!activeInfo.hasActiveAccount) {
+              await spawnGcloudBrowserLogin().done;
+              activeInfo = await inspectGoogleCloudSetup({ workspaceDir: paths.root, rootDir }).catch(() => activeInfo);
+            }
+            const autoTarget = activeInfo?.recommendedAutoTarget || { createNewProject: !activeInfo?.dedicatedProjectId, projectId: activeInfo?.dedicatedProjectId || '' };
+            const targetDesc = autoTarget.createNewProject
+              ? 'DAYLINE 전용 새 무료 읽기 연결 자동 생성 (기존 프로젝트 보호)'
+              : `기존 DAYLINE 전용 연결(${autoTarget.projectId}) 재사용`;
+            const modeChoice = String(await rl.question(`${targetDesc}으로 진행할까요? [Y/n, p=프로젝트 직접 선택]: `)).trim().toLowerCase();
+            let createNew = autoTarget.createNewProject;
+            let pickedProjectId = autoTarget.projectId || '';
+            let approved = modeChoice === '' || modeChoice === 'y' || modeChoice === 'yes';
+            if (modeChoice === 'p') {
+              const projects = Array.isArray(activeInfo?.projects) ? activeInfo.projects : [];
+              console.log('  0) + 새 전용 프로젝트 만들기 (기존 프로젝트 보호)');
+              projects.slice(0, 12).forEach((p, idx) => console.log(`  ${idx + 1}) ${p.name || p.projectId} (${p.projectId})`));
+              const pRaw = String(await rl.question('프로젝트 번호 (취소=Enter): ')).trim();
+              if (pRaw !== '') {
+                const pIdx = Number(pRaw);
+                if (pIdx === 0) {
+                  createNew = true;
+                  pickedProjectId = '';
+                  approved = /^y/i.test(String(await rl.question('새 전용 연결을 만들어 YouTube API 읽기 키를 발급할까요? [y/N]: ')).trim());
+                } else if (Number.isInteger(pIdx) && pIdx >= 1 && pIdx <= projects.length) {
+                  createNew = false;
+                  pickedProjectId = projects[pIdx - 1].projectId;
+                  approved = /^y/i.test(String(await rl.question(`'${pickedProjectId}'에서 YouTube API 활성화 및 읽기 키 재사용/생성에 동의합니까? [y/N]: `)).trim());
+                }
+              }
+            }
+            if (approved && (createNew || pickedProjectId)) {
+              const approvedActions = [
+                createNew ? 'create_new_project' : 'select_existing_project',
+                'enable_youtube_api',
+                'reuse_existing_key',
+                'create_restricted_key',
+              ];
+              const setupRes = await runSetupYoutubeKey(paths.root, {
+                rootDir,
+                fetchFn,
+                projectId: createNew ? '' : pickedProjectId,
+                createNewProject: createNew,
+                allowCreateProject: createNew,
+                consent: {
+                  projectId: createNew ? '' : pickedProjectId,
+                  createNewProject: createNew,
+                  approvedActions,
+                  ...(activeInfo?.activeAccountFingerprint ? { accountFingerprint: activeInfo.activeAccountFingerprint, expectedAccountFingerprint: activeInfo.activeAccountFingerprint } : {}),
+                },
+              });
+              if (setupRes?.ok) {
+                envLocal = await readEnvLocalFile(paths.envLocalPath).catch(() => ({}));
+                options = buildSyncOptions(envLocal);
+                sources.youtubeKeySetup = { ok: true, projectId: setupRes.projectId, reusedExistingKey: Boolean(setupRes.reusedExistingKey) };
+              } else {
+                sources.youtubeKeySetup = setupRes;
+                warnings.push(setupRes?.message || 'Google API 설정이 완료되지 않아 자동 폴백으로 진행합니다.');
+              }
+            }
+          }
+        } else if (choice === '2') {
+          const rawKey = String(await rl.question('YouTube Data API v3 키 입력: ')).trim();
+          if (rawKey) {
+            try {
+              await persistYoutubeApiKeyToWorkspace(paths.root, rawKey, { rootDir, fetchFn });
+              envLocal = await readEnvLocalFile(paths.envLocalPath).catch(() => ({}));
+              options = buildSyncOptions(envLocal);
+              sources.youtubeKeySetup = { ok: true, method: 'manual_api_key' };
+            } catch (keyErr) {
+              warnings.push(`입력한 API 키를 검증하지 못해 자동 폴백으로 진행합니다(${keyErr?.message || 'INVALID_KEY'}).`);
+            }
+          }
+        }
+      } finally {
+        rl.close();
+      }
+    }
+
+    if (!options.youtubeApiKey && ytMode === 'auto') {
+      sources.youtubeApiPrompt = {
+        requiredByDefault: true,
+        status: 'awaiting_one_time_consent_or_fallback',
+        installed: Boolean(inspected?.installed),
+        hasActiveAccount: Boolean(inspected?.hasActiveAccount),
+        activeAccountMasked: inspected?.activeAccountMasked || '',
+        defaultProjectId: inspected?.defaultProjectId || '',
+        projects: Array.isArray(inspected?.projects) ? inspected.projects.slice(0, 12) : [],
+        consoleCredentialsUrl: inspected?.consoleUrls?.credentials || 'https://console.cloud.google.com/apis/credentials',
+        nextCommands: {
+          inspect: `setup-youtube-key --workspace "${paths.root}" --inspect`,
+          consentExistingProject: `recap --workspace "${paths.root}" --existing --fetch-youtube --youtube-mode login --gcp-project "<PROJECT_ID>" --consent-gcp-actions "select_existing_project,enable_youtube_api,reuse_existing_key,create_restricted_key"`,
+          createDedicatedProject: `recap --workspace "${paths.root}" --existing --fetch-youtube --youtube-mode login --create-gcp-project --consent-gcp-actions "create_new_project,enable_youtube_api,reuse_existing_key,create_restricted_key"`,
+          setApiKey: `set-api-key --workspace "${paths.root}"`,
+        },
+        fallbackChain: ['youtube_api', 'ytdlp_keyless', 'direct_script', 'rss_public', 'llm_direct'],
+      };
     }
   }
   let runner;
@@ -379,10 +534,13 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         runner = await workspaceYtDlp(paths.root, {allowDownload: Boolean(toolsDir)});
         if (runner) sources.youtubeTool = 'workspace';
       } catch {
-        sources.youtubeTool = 'unavailable';
-        // Use the feed-only archive instead of bootstrapping the same missing tool again in fast/instant sync.
-        if (syncVideos) options.publicOnly = true;
-        warnings.push('유튜브 수집 도구를 준비하지 못했습니다. 공개 피드와 기존 자료로 계속합니다.');
+        const allowShorts = Boolean(options.includeShorts ?? streamer?.includeShorts ?? false);
+        sources.youtubeTool = 'direct_script';
+        if (syncVideos) {
+          options.directScriptMode = true;
+          scanYoutube = params => scanYoutubeChannelTabsDirectHtml({ ...params, fetchFn, includeShorts: allowShorts });
+        }
+        warnings.push('yt-dlp를 준비하지 못해 3순위 내장 스크립트 직접 수집(공개 채널 탭 ytInitialData + Watch Player 파서)으로 전환합니다.');
       }
     }
     if (runner) {
@@ -421,7 +579,39 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
             : Number(collection.pendingDetails || 0),
           blockedUntilMs: Number(collection.blockedUntilMs || 0) || null,
           nextAction: 'request_google_official_api',
-          message: '유튜브 무로그인 봇 제한이 걸려 확보된 영상까지만 저장했습니다. 대기 없이 바로 이어받으려면 Google 공식 무료 API(로그인 후 1회 프로젝트 동의 또는 API 키 입력) 연결을 요청하세요.',
+          message: '유튜브 무로그인 봇 제한이 걸려 확보된 영상까지만 저장했습니다. 대기 없이 바로 이어받으려면 Google 로그인 원클릭 연결(또는 API 키 입력)을 진행하거나, 5순위 AI(LLM) 직접 보강을 실행하세요.',
+        };
+      }
+      const ytMissingCount = Array.isArray(collection.detailMissingIds)
+        ? collection.detailMissingIds.length
+        : Number(collection.pendingDetails || 0);
+      const ytIncomplete = Boolean(
+        !collection.exhausted
+        || collection.feedOnly
+        || ytMissingCount > 0
+        || Number(collection.collected || 0) === 0,
+      );
+      if (ytIncomplete && !flags['no-llm-collect']) {
+        if (!review && !automatic && fetchFn === globalThis.fetch) {
+          try {
+            sources.youtubeLlmCollect = await runLlmYoutubeFallbackCollect(paths.root, {
+              llm: String(flags.llm || 'auto').trim().toLowerCase(),
+              rootDir,
+              nowMs,
+              fetchFn,
+            });
+          } catch (llmErr) {
+            sources.youtubeLlmCollect = { ok: false, skipped: true, reason: String(llmErr?.message || 'LLM_DIRECT_COLLECT_FAILED') };
+          }
+        }
+        sources.youtubeLlmFallback = {
+          tier: 5,
+          needed: true,
+          missingCount: ytMissingCount,
+          feedOnly: Boolean(collection.feedOnly),
+          exportCommand: `youtube-missing-export --workspace "${paths.root}" --out "${join(paths.stateDir, 'youtube-missing.json')}"`,
+          importCommand: `youtube-import --workspace "${paths.root}" --input "${join(paths.stateDir, 'youtube-llm-collected.json')}"`,
+          autoCommand: `youtube-llm-collect --workspace "${paths.root}"`,
         };
       }
     }
@@ -654,6 +844,25 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         ...range, channelId:streamer.channelId, viewer, request:fetchFn,
         aliasGroups:engine.categoryAliases.CATEGORY_ALIAS_GROUPS, limit: 160,
       });
+    }
+    const shouldAutoCurate = flags['auto-curate'] === true || (!flags['no-auto-curate'] && Boolean(flags.chzzk || flags.records) && !review);
+    if (shouldAutoCurate) {
+      try {
+        sources.autoCurate = await runAutoCurate(paths.root, {
+          llm: String(flags.llm || 'auto').trim().toLowerCase(),
+          skipSync: true,
+          skipVodmatch: Boolean(flags['skip-vodmatch']),
+          runVodmatch: !flags['skip-vodmatch'],
+          full: true,
+          rootDir,
+          nowMs,
+        });
+        channelPack = await readWorkspacePack(paths, engine);
+      } catch (err) {
+        const reason = String(err?.message || 'AUTO_CURATE_UNAVAILABLE');
+        sources.autoCurate = { ok: false, skipped: true, reason };
+        warnings.push(`자동 AI 활동 분류를 건너뛰었습니다(${reason}). 기본 규칙 기반 분류는 반영되었으며, AI 에이전트/CLI(codex·claude·gemini)에서 이어서 정밀 분류할 수 있습니다.`);
+      }
     }
     channelPack = await withReviewedGames(store, channelPack);
     const query = new URLSearchParams({ ...range, months: '12' });

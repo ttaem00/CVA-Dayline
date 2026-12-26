@@ -989,6 +989,16 @@ function renderAutomationPanel() {
     } catch {
       setStatus('수집을 마쳤습니다. 목록을 새로고침해 반영을 확인해 주세요.', true);
     }
+  }), action('✨ AI 활동·스토리 자동 분류', async () => {
+    setStatus('대회·서버·합방·같이보기·스토리 활동을 분류하고 있습니다.');
+    const result = await studioClient.mutate('automation/run-now', { target: 'auto-curate', llm: 'auto' });
+    if (result.actionResult?.ok === false) {
+      throw new Error(toKoreanStudioError(result.actionResult.reason, 'AI 활동 자동 분류를 실행하지 못했습니다.'));
+    }
+    await curationTabs.refreshOverview().catch(() => {});
+    setStatus(result.actionResult?.skipped
+      ? '새로 분류할 활동 후보가 없습니다.'
+      : `AI 활동·스토리 자동 분류를 완료했습니다. (기간 탐색 이벤트 맵 갱신)`);
   }), action(live.cloudPollerGenerated ? '수집 템플릿 다시 만들기' : '클라우드 수집 템플릿 만들기', async (button) => {
     await studioClient.mutate('automation/run-now', { target: 'poller' });
     button.textContent = '수집 템플릿 다시 만들기';

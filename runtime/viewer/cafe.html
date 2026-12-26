@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ko" data-theme="light" data-theme-key="cva-dayline-theme">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffb44b">
+  <meta name="description" content="방송 일정표. 확정 일정과 미확정 일정을 구분해 확인하세요.">
+  <title>카페 대문 · Creator 방송 달력 · CVA DAYLINE</title>
+  <link rel="icon" href="./assets/cva-micro.svg" type="image/svg+xml">
+  <meta name="referrer" content="no-referrer">
+  <link id="dayline-fonts-css" rel="stylesheet" href="./assets/fonts/fonts.css?v=7e406e2de8" media="print">
+  <link rel="stylesheet" href="./skin.css?v=30600eb353">
+  <link rel="stylesheet" href="./cells.css?v=f276542309">
+  <link rel="stylesheet" href="./flow.css?v=ba5378ddd0">
+  <link rel="stylesheet" href="./gate.css?v=0e242a01f0">
+  <link rel="stylesheet" href="./shelf.css?v=18b473f711">
+  <script src="./theme.js?v=f200022514" data-calendar-shell></script>
+  <script src="./channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
+  <script src="./cafe.bundle.min.js?v=e4ad738928" type="module"></script>
+</head>
+<body class="cafe">
+  <div class="cafe-shell">
+    <header id="header" class="mast cafe"></header>
+    <main id="main" class="calendar-stage">
+      <div class="mast cafe schedule-bill">
+        <section class="poster is-default-skin" aria-labelledby="hero-title">
+          <div class="sky" aria-hidden="true">
+            <div class="sun"></div><div class="waves"></div><div class="clouds"></div>
+            <span class="spark"></span><span class="spark"></span><span class="spark"></span><span class="spark"></span>
+            <span class="spark"></span><span class="spark"></span><span class="spark"></span><span class="spark"></span>
+            <i>♪</i><i>♫</i><i>♪</i><i>♫</i>
+          </div>
+          <div class="bill">
+            <div class="hero-copy">
+              <p class="hero-eyebrow">CVA DAYLINE</p>
+              <h1 id="hero-title" class="hero-heading">Creator<span>방송 달력</span></h1>
+              <p class="hero-desc">확정 일정과 미확정 일정, 방송 기록을 한눈에 확인하세요.</p>
+            </div>
+          </div>
+          <div class="ticket"><button id="today" type="button" aria-label="오늘 일정 자세히 보기"></button></div>
+        </section>
+        <section id="week" aria-label="일정과 기록">
+          <div class="bar">
+            <div class="view-modes" role="group" aria-label="일정 보기">
+              <button type="button" data-mode="week" aria-pressed="true" aria-controls="week-grid"><span data-icon="week"></span>주간 일정</button>
+              <button type="button" data-mode="month" aria-pressed="false" aria-controls="gate-month">월간 달력</button>
+              <button type="button" data-mode="find" aria-pressed="false" aria-controls="gate-find"><span data-icon="search"></span>기록 찾기</button>
+            </div>
+            <div id="week-controls" class="switch-date">
+              <button class="icon" type="button" aria-label="이전 주" data-week="-1" data-icon="prev"></button>
+              <b id="week-range" aria-live="polite"></b>
+              <button class="icon" type="button" aria-label="다음 주" data-week="1" data-icon="next"></button>
+              <button class="small" type="button" data-week="0">이번 주</button>
+            </div>
+            <div class="cal-tools" id="gate-controls" hidden>
+              <div class="period-switch">
+                <button id="previous-month" type="button" aria-label="이전 달" data-icon="prev">‹</button>
+                <label class="month-picker" title="월 선택"><b id="month-title" aria-live="polite"></b><span data-icon="down" aria-hidden="true"></span><input type="month" min="2000-01" max="2099-12" id="month" aria-label="월 선택"></label>
+                <button id="next-month" type="button" aria-label="다음 달" data-icon="next">›</button>
+                <button id="today-month" type="button">이번 달</button>
+              </div>
+              <div class="cal-options">
+                <button type="button" id="contents-toggle" role="switch" aria-checked="false">콘텐츠 펼치기<span class="toggle-track" aria-hidden="true"></span></button>
+                <div class="view-choice" role="group" aria-label="월간 일정 표시 방식"><button type="button" data-day-view="grid" aria-pressed="true">달력</button><button type="button" data-day-view="list" aria-pressed="false">목록</button></div>
+              </div>
+            </div>
+          </div>
+          <div id="week-grid"></div>
+          <div id="gate-month" hidden>
+            <div id="calendar" class="calendar-wrap" aria-labelledby="month-title"></div>
+            <p id="gate-month-status" role="status"></p>
+          </div>
+          <div id="gate-find" hidden>
+            <form class="gate-query" role="search">
+              <span data-icon="search"></span>
+              <input type="search" placeholder="게임 이름이나 방송 일정으로 검색" aria-label="게임 이름이나 방송 일정 검색" autocomplete="off">
+              <button type="submit">검색</button>
+            </form>
+            <div class="gate-result-info"><span role="status"></span><a href="./index.html?view=search" target="_blank" rel="noopener">전체 기록에서 찾기 <span data-icon="go"></span></a></div>
+            <div class="gate-results"></div>
+          </div>
+        </section>
+        <div class="gate-extra">
+          <div class="gate-pair">
+            <section class="featured" hidden>
+              <div class="gate-heading"><h2><span data-icon="cup"></span><span id="feature-caption"></span></h2><div class="turns" id="event-turn"></div></div>
+              <div id="feature-info"></div>
+            </section>
+            <section class="goods" hidden>
+              <div class="gate-heading">
+                <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h18v4H3zm2 4v8h14v-8M12 9v12m0-12Q4 9 5 5t7 4q8 0 7-4t-7 4"/></svg>지난 굿즈</h2>
+                <div class="turns" id="merch-turn"></div>
+              </div>
+              <div id="merch-item"></div>
+            </section>
+          </div>
+          <section class="screening" hidden>
+            <div class="gate-heading">
+              <div class="view-modes" role="group" aria-label="영상 채널">
+                <button type="button" data-channel="edited" aria-pressed="true"><img src="./assets/youtube-icon.png" alt="">편집 영상</button>
+                <button type="button" data-channel="replays" aria-pressed="false">풀 다시보기</button>
+                <button type="button" data-channel="chzzk" aria-pressed="false"><img src="./assets/chzzk-icon.png" alt="">치지직</button>
+              </div>
+              <div class="turns" id="film-turn"></div>
+            </div>
+            <div id="films"></div>
+          </section>
+          <section class="game-log" hidden>
+            <div class="gate-heading"><h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h8c3 0 4 1 5 5l1 5c.5 3-2 4-4 2l-3-3H9l-3 3c-2 2-4.5 1-4-2l1-5c1-4 2-5 5-5ZM6 11h4M8 9v4m7-1h.1m2-2h.1"/></svg>게임 기록</h2><a href="./index.html?view=search" target="_blank" rel="noopener">전체 기록 <span data-icon="go"></span></a></div>
+            <div id="recents"></div>
+          </section>
+        </div>
+      </div>
+      <aside id="live-now-banner" class="live-now-banner" hidden role="status"></aside>
+    </main>
+    <footer id="cva-dayline-attribution" class="mast cafe cva-dayline-attribution" aria-label="TTaem CVA 출처">
+      <a class="gate-brand cva-attribution-home" href="https://ttaem.com" target="_blank" rel="noopener noreferrer"><img src="./assets/cva-logo.svg" width="20" height="20" alt="" aria-hidden="true"><span>Powered by TTaem CVA · ttaem.com</span></a>
+      <nav class="cva-attribution-links sr-only" aria-label="CVA 프로젝트 링크">
+        <a href="https://github.com/ttaem00/CVA-Dayline" rel="noopener noreferrer">CVA-Dayline</a>
+        <a href="https://github.com/ttaem00/CVA-Loki" rel="noopener noreferrer">CVA-Loki</a>
+      </nav>
+      <a class="cafe-archive" href="./index.html#calendar-section" target="_blank" rel="noopener noreferrer">월간 달력과 방송 기록</a>
+    </footer>
+  </div>
+</body>
+</html>

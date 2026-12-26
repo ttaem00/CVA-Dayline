@@ -1,0 +1,301 @@
+import { boardMonth, isCompetition } from './board-data.js';
+import { kstDate } from './plan-view.js';
+
+const $ = selector => document.querySelector(selector);
+const cafe = document.body.classList.contains('cafe');
+const pack = globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
+const isLoopbackHost = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+const isLocalStudioMode = (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'local-api';
+const isViewerOnly = Boolean(document.querySelector('meta[name="dayline-viewer-only"][content="true"]'))
+  || (typeof location !== 'undefined' && new URLSearchParams(location.search).get('viewer') === '1');
+const isWidgetMode = document.documentElement?.dataset?.widget === '1';
+
+let today = kstDate();
+window.daylineCompetition = isCompetition;
+
+const dow = ['일', '월', '화', '수', '목', '금', '토'];
+const dateOf = d => new Date(d + 'T00:00:00Z');
+const offset = (d, n) => new Date(+dateOf(d) + n * 86400000).toISOString().slice(0, 10);
+const num = d => Number(d.slice(8, 10));
+const weekday = d => dow[dateOf(d).getUTCDay()];
+const label = d => `${Number(d.slice(5, 7))}월 ${num(d)}일 ${weekday(d)}요일`;
+const format = d => d.slice(5).replace('-', '.');
+const text = s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+
+const glyphs = {
+  prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7',
+  arrow: 'M4 12h16m-7-7 7 7-7 7', go: 'M6 18 18 6M6 6h12v12',
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5',
+  calendar: 'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM3 10h18M8 3v4m8-4v4M9 15h6m-3-2v4',
+  week: 'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM3 10h18M8 3v4m8-4v4M7.8 15h.1m4 0h.1m4 0h.1',
+  check: 'M5 12l4.5 4.5L19 7', close: 'M6 6l12 12M6 18 18 6',
+  moon: 'M21 13A9 9 0 1 1 11 3a7.5 7.5 0 0 0 10 10Z',
+  sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 2v1M12 21v1M2 12h1m18 0h1M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2',
+  cup: 'M6 3h12v5a6 6 0 0 1-12 0ZM6 5H2q0 7 5 7m11-7h4q0 7-5 7M12 14v6m-5 1h10',
+  play: 'M9 6l9 6-9 6Z', video: 'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM10.5 9l4 3-4 3Z',
+  coffee: 'M3 8h14v5a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6ZM17 9h2a3 3 0 0 1 0 6h-2M7 3v1m4-1v1m4-1v1M3 21h15',
+  info: 'M21.4 12a9.4 9.4 0 1 1-18.8 0 9.4 9.4 0 1 1 18.8 0ZM12 11v5m0-9v.3',
+  bell: 'M6 10a6 6 0 1 1 12 0c0 4 2 5 2 7H4c0-2 2-3 2-7ZM10 20a2.4 2.4 0 0 0 4 0M12 2v2',
+  archive: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+  sliders: 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
+  star: 'M12 3l2.9 5.8 6.4.9-4.7 4.6 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.7-4.6 6.4-.9Z',
+  scene: 'M4 4h16v16H4zM4 9h16M8 4l-2 5M14 4l-2 5M20 4l-2 5',
+  chart: 'M4 19V9m5 10V4m6 15v-6m5 6V7',
+  pulse: 'M3 12h4l3-8 4 16 3-8h4',
+  sound: 'M3 10v4M8 6v12M13 3v18M18 7v10M23 10v4',
+  top: 'M5 14l7-7 7 7M12 7v14'
+};
+const icon = id => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${glyphs[id] || glyphs.info}"/></svg>`;
+const blank = 'target="_blank" rel="noopener noreferrer"';
+
+function safeUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''), location.href);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function safeImageSrc(raw) {
+  const s = String(raw || '').trim();
+  if (/^\.\/(?:assets|images)\/[\w./-]+$/i.test(s) && !s.includes('..')) return s;
+  return '';
+}
+
+const linksCfg = pack.links || {};
+const chzzkLiveUrl = safeUrl(linksCfg.chzzkUrl) ||
+  (pack.channelId && /^[0-9a-f]{32}$/i.test(pack.channelId) ? `https://chzzk.naver.com/live/${pack.channelId}` : '');
+const youtubeUrl = safeUrl(linksCfg.youtubeUrl);
+const youtubeLabel = linksCfg.youtubeLabel || 'YouTube';
+const replayUrl = safeUrl(linksCfg.replayUrl);
+const replayLabel = linksCfg.replayLabel || '다시보기';
+const cafeUrl = safeUrl(linksCfg.cafeUrl);
+const cafeLabel = linksCfg.cafeLabel || '팬카페';
+
+const channelItems = [];
+const channelPill = (ariaLabel, href, body) =>
+  cafe
+    ? `<a aria-label="${text(ariaLabel)}" href="${text(href)}" ${blank}>${body}${text(ariaLabel)}</a>`
+    : `<a class="channel-icon-pill" aria-label="${text(ariaLabel)}" title="${text(ariaLabel)}" href="${text(href)}" ${blank}>${body}<span class="sr-only">${text(ariaLabel)}</span></a>`;
+if (chzzkLiveUrl) {
+  channelItems.push(channelPill('치지직', chzzkLiveUrl, '<img src="./assets/chzzk-icon.png" alt="">'));
+}
+if (youtubeUrl) {
+  channelItems.push(channelPill(youtubeLabel, youtubeUrl, '<img src="./assets/youtube-icon.png" alt="">'));
+}
+if (replayUrl) {
+  channelItems.push(channelPill(replayLabel, replayUrl, icon('video')));
+}
+if (!cafe && cafeUrl) {
+  channelItems.push(channelPill(cafeLabel, cafeUrl, icon('coffee')));
+}
+const channelName = pack.name || 'DAYLINE';
+const channels = channelItems.length
+  ? `<nav class="channels" aria-label="${text(channelName)} 채널">${channelItems.join('')}</nav>`
+  : '';
+
+const avatarSrc = safeImageSrc(pack.brandAvatar) || './assets/dayline-symbol.svg';
+const brand = `<a class="brand" href="./" ${cafe ? blank : ''}><img src="${text(avatarSrc)}" alt=""><span>CVA <b>DAYLINE</b></span></a>`;
+const nav = `<nav class="nav" aria-label="DAYLINE 탐색"><button class="current" id="preview-calendar-nav" aria-pressed="true">방송 달력</button><button id="preview-archive-nav" aria-pressed="false">기록 찾기</button><a id="preview-period-nav" href="./period/" title="기간 탐색" aria-label="기간 탐색">기간 탐색</a><a id="preview-timeline-nav" href="./timeline/" title="타임라인" aria-label="타임라인">타임라인</a></nav>`;
+const studioBtn = (!cafe && isLoopbackHost && isLocalStudioMode && !isViewerOnly && !isWidgetMode)
+  ? `<a id="preview-studio-link" class="small studio-jump" href="./studio/">✏️ 편집 화면</a>`
+  : '';
+
+const headerEl = $('#header');
+if (headerEl) {
+  if (cafe) {
+    headerEl.innerHTML = brand + `${channels}<a class="open-home" href="./index.html" ${blank}>전체 달력 열기 ${icon('go')}</a>`;
+  } else if (headerEl.querySelector('#preview-calendar-nav')) {
+    const existingBrand = headerEl.querySelector('.brand');
+    const brandImg = existingBrand?.querySelector('img');
+    if (brandImg) {
+      brandImg.src = avatarSrc;
+      if (avatarSrc !== './assets/dayline-symbol.svg') {
+        brandImg.addEventListener('error', () => { brandImg.src = './assets/dayline-symbol.svg'; }, { once: true });
+      }
+    }
+    const navEl = headerEl.querySelector('.nav');
+    if (channels && !headerEl.querySelector('.channels')) {
+      navEl?.insertAdjacentHTML('afterend', channels);
+    }
+    const themeBtn = headerEl.querySelector('#theme');
+    if (studioBtn && !headerEl.querySelector('#preview-studio-link')) {
+      themeBtn?.insertAdjacentHTML('beforebegin', studioBtn);
+    }
+    if (themeBtn && !themeBtn.querySelector('svg')) {
+      themeBtn.innerHTML = icon('moon');
+    }
+  } else {
+    headerEl.innerHTML = brand + `${nav}${channels}${studioBtn}<button class="icon" id="theme" data-theme-toggle aria-label="다크 모드로 전환">${icon('moon')}</button>`;
+  }
+}
+
+const billEl = document.querySelector('.poster .bill');
+if (billEl) {
+  const heroSkin = pack.heroSkin || {};
+  const isIllustrated = heroSkin.variant === 'illustrated' && safeImageSrc(heroSkin.titleImage);
+  const posterEl = document.querySelector('.poster');
+  if (posterEl) posterEl.classList.toggle('is-default-skin', !isIllustrated);
+  if (isIllustrated) {
+    const titleAlt = `${channelName} 방송 달력`;
+    const actors = Array.isArray(heroSkin.actors)
+      ? heroSkin.actors
+          .map(a => ({ ...a, src: safeImageSrc(a?.src) }))
+          .filter(a => a.src)
+          .map(a => `<img src="${text(a.src)}" class="${text(a.className || '')}" alt="${text(a.alt || '')}">`)
+          .join('')
+      : '';
+    billEl.innerHTML = `<h1 id="hero-title"><img src="${text(safeImageSrc(heroSkin.titleImage))}" alt="${text(titleAlt)}"></h1>${actors ? `<div class="actors" aria-hidden="true">${actors}</div>` : ''}`;
+  } else {
+    const desc = (pack.description || '확정 일정과 미확정 일정, 방송 기록을 한눈에 확인하세요.').trim();
+    const rawSticker = safeImageSrc(pack.heroSticker);
+    const sticker = rawSticker && !rawSticker.endsWith('/cva-logo.svg') ? rawSticker : '';
+    billEl.innerHTML = `<div class="hero-copy"><p class="hero-eyebrow">CVA DAYLINE</p><h1 id="hero-title" class="hero-heading">${text(channelName)}<span>방송 달력</span></h1><p class="hero-desc">${text(desc)}</p></div>${sticker ? `<img class="hero-sticker" src="${text(sticker)}" alt="${text(pack.heroAlt || '')}">` : ''}`;
+  }
+}
+
+const cafeFooter = $('#cva-dayline-attribution') || $('#cafe-footer');
+if (cafe && cafeFooter) {
+  const attr = pack.attribution || {};
+  const homeUrl = safeUrl(attr.homeUrl || pack.cvaHomeUrl) || 'https://ttaem.com';
+  const poweredLabel = attr.poweredByLabel || 'Powered by TTaem CVA';
+  const daylineRepoUrl = safeUrl(attr.daylineRepoUrl || pack.daylineRepoUrl) || 'https://github.com/ttaem00/CVA-Dayline';
+  const lokiRepoUrl = safeUrl(attr.lokiRepoUrl || pack.lokiRepoUrl) || 'https://github.com/ttaem00/CVA-Loki';
+  cafeFooter.innerHTML = `<a class="gate-brand cva-attribution-home" href="${text(homeUrl)}" ${blank}><img src="./assets/cva-logo.svg" width="20" height="20" alt="" aria-hidden="true"><span>${text(poweredLabel)}</span></a><nav class="cva-attribution-links sr-only" aria-label="CVA 프로젝트 링크"><a href="${text(daylineRepoUrl)}" rel="noopener noreferrer">CVA-Dayline</a><a href="${text(lokiRepoUrl)}" rel="noopener noreferrer">CVA-Loki</a></nav><a class="cafe-archive" href="./index.html#calendar-section" ${blank}>월간 달력과 방송 기록 ${icon('go')}</a>`;
+}
+
+document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
+const subOpenBtn = !cafe && $('#calendar-subscribe-open');
+if (subOpenBtn && !subOpenBtn.querySelector('svg')) {
+  subOpenBtn.insertAdjacentHTML('afterbegin', icon('calendar'));
+}
+window.daylineIcon = icon;
+
+function syncThemeIcon() {
+  const btn = $('#theme');
+  if (!btn) return;
+  const dark = document.documentElement.dataset.theme === 'dark';
+  btn.innerHTML = icon(dark ? 'sun' : 'moon');
+  btn.setAttribute('aria-label', dark ? '라이트 모드로 전환' : '다크 모드로 전환');
+  btn.title = dark ? '라이트 모드로 전환' : '다크 모드로 전환';
+}
+syncThemeIcon();
+document.addEventListener('DOMContentLoaded', () => {
+  syncThemeIcon();
+  new MutationObserver(syncThemeIcon).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+});
+
+const startOfWeek = d => offset(d, -((dateOf(d).getUTCDay() + 6) % 7));
+const month = d => d.slice(0, 7);
+const planned = r => r?.status === 'confirmed' || r?.status === 'tentative';
+const names = r => r?.games?.length > 1 ? ` 외 ${r.games.length - 1}종` : '';
+const mainTitle = r => {
+  if (!r) return '확인 중';
+  if (r.status === 'empty') return '일정 미정';
+  if (r.status === 'unknown') return '기록 미확인';
+  if (r.status === 'broadcast') {
+    const linked = r.plans.find(p => p.isCompetition && p.status === 'confirmed');
+    return (linked?.title || r.title || '방송 기록').replace('리그 오브 레전드', 'LoL') + names(r);
+  }
+  return r.title;
+};
+
+let monday = startOfWeek(today), airState = null, request = 0;
+export let activeWeek = null;
+export { icon, text, format, weekday, offset, mainTitle, month };
+let days = {};
+
+function ticket() {
+  const btn = $('#today');
+  if (!btn) return;
+  const r = days[today];
+  const done = r?.status === 'broadcast', off = r?.status === 'off', match = planned(r) && r.isCompetition;
+  const badge = airState ? '방송 중' : done ? '완료' : planned(r) ? (r.status === 'confirmed' ? '확정' : '미확정') : '';
+  const title = airState ? '치지직 생방송' : mainTitle(r);
+  const time = airState ? (airState.startDate && airState.startDate < today ? '전날부터' : airState.startTime)
+    : done ? r.start : planned(r) ? r.eventTime : '';
+  const kind = airState ? (time === '전날부터' ? '진행 중' : '방송 시작') : match ? '대회 시작' : done ? '방송 시작' : '일정 시작';
+  const detail = airState ? '방송 중인 채널은 치지직에서 볼 수 있어요.'
+    : match ? '개인 방송 시간은 당일 공지를 확인해 주세요.'
+      : done ? '방송 흐름과 다시보기를 확인해 보세요.'
+        : off ? '오늘은 방송을 쉬어요.'
+          : planned(r) ? (r.plans.length > 1 ? `오늘 일정과 공지 ${r.plans.length}건 보기` : '자세한 내용은 당일 공지에서 확인해 주세요.')
+            : r?.status === 'unknown' ? '일정 자료를 확인하지 못했어요.' : '새 일정은 공지가 올라오면 표시됩니다.';
+  btn.dataset.day = today;
+  btn.setAttribute('aria-label', `${label(today)} 오늘 일정 자세히 보기 · ${title} ${badge} ${time} ${time ? kind : ''}`);
+  btn.innerHTML = `<span class="pins" aria-hidden="true"></span>
+    <span class="ticket-head"><b>${icon('sound')}오늘 일정</b><time datetime="${today}">${label(today)}</time></span>
+    <span class="event"><span class="event-title" title="${text(title)}">${text(title)}</span>${badge ? `<em class="${airState ? 'hot' : ''}">${badge}</em>` : ''}</span>
+    ${time ? `<span class="event-time">${icon('clock')}<b>${text(time)}</b> ${kind}</span>` : planned(r) ? `<span class="event-time">${icon('clock')} 시간 미정</span>` : ''}
+    <span class="note">${text(detail)}</span><span class="ticket-arrow">${icon('next')}</span>`;
+}
+
+function drawWeek() {
+  const rangeEl = $('#week-range');
+  const gridEl = $('#week-grid');
+  if (!rangeEl || !gridEl) return;
+  rangeEl.textContent = `${format(monday)} – ${format(offset(monday, 6))}`;
+  gridEl.innerHTML = Array.from({ length: 7 }, (_, i) => {
+    const d = offset(monday, i), r = days[d], current = d === today;
+    const airing = airState && current, done = r?.status === 'broadcast';
+    const badge = current ? '<em>오늘</em>' : done ? `<span class="complete" aria-label="방송 완료">${icon('check')}</span>`
+      : planned(r) ? `<em>${r.status === 'confirmed' ? '확정' : '미확정'}</em>` : '';
+    const time = done ? r.start : planned(r) ? r.eventTime : '';
+    const event = planned(r) && r.isCompetition;
+    const when = airing?.startDate && airing.startDate < today ? '전날부터' : airing?.startTime ? airing.startTime + ' 시작' : '';
+    const title = airing ? when : mainTitle(r);
+    const start = airing ? '<span class="on-air">방송 중</span>' : time ? text(time) + (event ? '<small>대회</small>' : '') : r?.status === 'off' ? icon('moon') : planned(r) ? '시간 미정' : '–';
+    return `<button class="wday ${current ? 'now' : ''} ${event ? 'match' : ''}" data-day="${d}" ${current ? 'aria-current="date"' : ''} title="${text(title)}">
+      <span class="wdate"><span class="d${i}">${weekday(d)} <b>${num(d)}</b></span>${badge}</span>
+      <strong>${start}</strong><span class="what">${text(title)}</span></button>`;
+  }).join('');
+}
+
+async function loadWeek(refresh = false) {
+  const token = ++request;
+  const months = [...new Set([month(today), month(monday), month(offset(monday, 6))])];
+  const results = await Promise.all(months.map(m => boardMonth(m, { today, refresh })));
+  if (token !== request) return;
+  const next = Object.assign({}, ...results.map(r => r.days));
+  const changed = JSON.stringify(next) !== JSON.stringify(days);
+  days = next;
+
+  if (changed || !refresh) { ticket(); drawWeek(); }
+  $('#week-grid')?.removeAttribute('aria-busy');
+  activeWeek = { days, monday, today, refresh };
+  if (refresh && !results[0].failures.includes('schedule')) {
+    document.dispatchEvent(new CustomEvent('dayline-schedule', { detail: results[0].schedule }));
+  }
+  document.dispatchEvent(new CustomEvent('dayline-week', { detail: activeWeek }));
+}
+
+document.querySelectorAll('[data-week]').forEach(btn => {
+  btn.onclick = () => {
+    const step = Number(btn.dataset.week);
+    monday = step ? offset(monday, step * 7) : startOfWeek(today);
+    loadWeek();
+  };
+});
+
+document.addEventListener('click', e => {
+  const btn = e.target.closest?.('button[data-day]');
+  if (btn && window.openScheduleDate) window.openScheduleDate(btn.dataset.day, btn);
+});
+
+window.refreshWeekStatus = nextAir => {
+  airState = nextAir;
+  ticket();
+  drawWeek();
+};
+
+loadWeek();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && kstDate() !== today) {
+    today = kstDate();
+    monday = startOfWeek(today);
+    loadWeek(true);
+  }
+});
+setInterval(() => { if (!document.hidden) loadWeek(true); }, 60000);

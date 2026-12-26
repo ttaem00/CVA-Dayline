@@ -93,6 +93,39 @@ export function createEmptyChannelPack(overrides = {}) {
       lokiRepoUrl: String(streamerIn.lokiRepoUrl || 'https://github.com/ttaem00/CVA-Loki').trim(),
       heroSticker: String(streamerIn.heroSticker || '').trim(),
       heroAlt: String(streamerIn.heroAlt || '').trim(),
+      brandAvatar: String(streamerIn.brandAvatar || '').trim(),
+      links: {
+        chzzkUrl: String(streamerIn.links?.chzzkUrl || '').trim(),
+        youtubeUrl: String(streamerIn.links?.youtubeUrl || '').trim(),
+        youtubeLabel: String(streamerIn.links?.youtubeLabel || 'YouTube').trim() || 'YouTube',
+        replayUrl: String(streamerIn.links?.replayUrl || '').trim(),
+        replayLabel: String(streamerIn.links?.replayLabel || '다시보기').trim() || '다시보기',
+        cafeUrl: String(streamerIn.links?.cafeUrl || '').trim(),
+        cafeLabel: String(streamerIn.links?.cafeLabel || '팬카페').trim() || '팬카페',
+      },
+      heroSkin: {
+        variant: streamerIn.heroSkin?.variant === 'illustrated' ? 'illustrated' : 'default',
+        titleImage: String(streamerIn.heroSkin?.titleImage || '').trim(),
+        actors: Array.isArray(streamerIn.heroSkin?.actors)
+          ? streamerIn.heroSkin.actors
+              .filter((a) => a && typeof a === 'object' && typeof a.src === 'string' && a.src.trim())
+              .slice(0, 6)
+              .map((a) => ({
+                src: String(a.src).trim(),
+                className: String(a.className || '').trim(),
+                alt: String(a.alt || '').trim(),
+              }))
+          : [],
+      },
+      cafe: {
+        showGoods: Boolean(streamerIn.cafe?.showGoods),
+        merchUrl: String(streamerIn.cafe?.merchUrl || '').trim(),
+        videoTabLabels: {
+          edited: String(streamerIn.cafe?.videoTabLabels?.edited || '편집 영상').trim() || '편집 영상',
+          replays: String(streamerIn.cafe?.videoTabLabels?.replays || '풀 다시보기').trim() || '풀 다시보기',
+          chzzk: String(streamerIn.cafe?.videoTabLabels?.chzzk || '치지직').trim() || '치지직',
+        },
+      },
       description: String(streamerIn.description || '방송 일정과 다시보기 탐색 뷰어.').trim(),
       fixtureSubjectName: String(streamerIn.fixtureSubjectName || streamerIn.name || '스트리머').trim(),
       searchHintExamples: Array.isArray(streamerIn.searchHintExamples) ? [...streamerIn.searchHintExamples] : [],

@@ -8,7 +8,8 @@
       const saved = localStorage.getItem(key);
       if (saved === 'light' || saved === 'dark') return saved;
     } catch {}
-    return widgetAppearance?.matches ? 'light' : 'dark';
+    if (isWidget) return widgetAppearance?.matches ? 'light' : 'dark';
+    return 'light';
   }
   let theme = preferredTheme();
   if (isWidget) {
@@ -25,11 +26,16 @@
   const apply = () => {
     document.documentElement.dataset.theme = theme;
     document.querySelectorAll('[data-theme-toggle]').forEach(button => {
-      button.textContent = theme === 'dark' ? '라이트 모드' : '다크 모드';
+      const isIconBtn = button.id === 'theme' || button.classList.contains('icon');
+      if (isIconBtn && typeof window !== 'undefined' && window.daylineIcon) {
+        button.innerHTML = window.daylineIcon(theme === 'dark' ? 'sun' : 'moon');
+      } else if (!isIconBtn) {
+        button.textContent = theme === 'dark' ? '라이트 모드' : '다크 모드';
+      }
       button.setAttribute('aria-label', theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환');
       button.title = theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환';
     });
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#16191f' : '#fcf8f1');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#15181e' : '#ffb44b');
   };
   apply();
   if (widgetAppearance) {
@@ -67,7 +73,7 @@
           transition = next;
           next.ready.catch(() => {});
           const settle = () => { if (transition === next) transition = null; };
-          next.finished.then(settle,settle);
+          next.finished.then(settle, settle);
         } catch { update(); }
       }
       try { localStorage.setItem(key, theme); } catch {}

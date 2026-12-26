@@ -23,6 +23,7 @@ import { applyVodMatchLinks, exportVodMatchCandidates, planLocalSttVodMatch, run
 import { reserveYoutubeBatch, runVodMatchVtt, youtubePauseUntil } from '../src/vodmatch-vtt.mjs';
 import { scaffoldCloudflareLivePoller } from '../src/cloud-poller-template.mjs';
 import { inspectGoogleCloudSetup, redactSecrets, runSetApiKey, runSetupYoutubeKey } from '../src/youtube-key-setup.mjs';
+import { exportMissingYoutubeTargets, importLlmCollectedYoutubeVideos, runLlmYoutubeFallbackCollect } from '../src/youtube-llm-collect.mjs';
 
 const REPEATABLE_FLAGS = new Set(['peer']);
 
@@ -76,12 +77,15 @@ function usage() {
   cva-dayline discover-channels --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>]
   cva-dayline setup-youtube-key --workspace <dir> [--inspect] [--project <gcp-project>] [--create-project] [--account-fingerprint <hash>] [--consent-actions <google_login,select_existing_project,create_new_project,enable_youtube_api,reuse_existing_key,create_restricted_key,force_create_restricted_key>] [--display-name <label>] [--skip-verify]
   cva-dayline set-api-key --workspace <dir> [--open-browser] [--skip-verify]
-  cva-dayline recap --workspace <dir> [--serve] [--auto-resume | --no-auto-resume] [--youtube-mode auto|login|api|public|fast|instant|trickle] [--include-shorts] [--gcp-project <id>] [--create-gcp-project] [--consent-gcp-actions <csv>] (--chzzk <id|url> [--youtube <handle|url>] [--youtube-vod <handle|url>] [--history <chhez|off|csv-path|json-path>] [--name <streamer>] | --records <json> --name <streamer> | --existing [--history <chhez|csv-path|json-path>] [--match-captions | --fetch-captions] [--fetch-artwork]) [--year YYYY] [--no-tool-downloads] [--review]
+  cva-dayline recap --workspace <dir> [--serve] [--auto-resume | --no-auto-resume] [--auto-curate | --no-auto-curate] [--llm auto|codex|claude|gemini] [--youtube-mode auto|login|api|public|fast|instant|trickle] [--no-youtube-prompt] [--no-llm-collect] [--include-shorts | --no-shorts] [--gcp-project <id>] [--create-gcp-project] [--consent-gcp-actions <csv>] (--chzzk <id|url> [--youtube <handle|url>] [--youtube-vod <handle|url>] [--history <chhez|off|csv-path|json-path>] [--name <streamer>] | --records <json> --name <streamer> | --existing [--history <chhez|csv-path|json-path>] [--match-captions | --fetch-captions] [--fetch-artwork]) [--year YYYY] [--no-tool-downloads] [--review]
+  cva-dayline youtube-missing-export --workspace <dir> [--limit 200] [--out <missing.json>]
+  cva-dayline youtube-import --workspace <dir> --input <videos.json> [--skip-verify] [--no-recompute]
+  cva-dayline youtube-llm-collect --workspace <dir> [--llm auto|codex|claude|gemini] [--max-items 60]
   cva-dayline recap --workspace <dir> --existing --fetch-youtube [--year YYYY] [--no-tool-downloads] [--review] [--serve]
   cva-dayline recap --workspace <dir> --existing --apply-review <json> [--year YYYY] [--serve]
-  cva-dayline setup --workspace <dir> --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--youtube-api-key-file <path>] [--no-serve] [--out <dist-dir>] [--base-path /repo]
-  cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--api-key <key>] [--youtube-api-key-file <path>] [--ytdlp-slow-enrich]
-  cva-dayline sync --workspace <dir> [--loki-dir <dir>] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--youtube-api-key-file <path>] [--full-backfill] [--skip-live-stats]
+  cva-dayline setup --workspace <dir> --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--auto-curate | --no-auto-curate] [--no-youtube-prompt] [--no-llm-collect] [--no-shorts] [--no-ytdlp-enrich] [--history <chhez|off|csv-path|json-path>] [--llm auto|codex|claude|gemini] [--api-key <key>] [--youtube-api-key-file <path>] [--no-serve] [--out <dist-dir>] [--base-path /repo]
+  cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--no-shorts] [--no-ytdlp-enrich] [--api-key <key>] [--youtube-api-key-file <path>]
+  cva-dayline sync --workspace <dir> [--loki-dir <dir>] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--youtube-api-key-file <path>] [--incremental-only] [--skip-live-stats]
   cva-dayline sync-live-stats --workspace <dir>
   cva-dayline seed-hydrate --workspace <dir> [--seed <public-seed.json.gz>] [--if-empty]
   cva-dayline serve --workspace <dir> [--port 18791] [--public]
@@ -90,7 +94,7 @@ function usage() {
   cva-dayline automation-config --workspace <dir> [--llm all|codex|claude|antigravity|gemini] [--time 12:00] [--timezone Asia/Seoul] [--platform windows|macos|linux] [--export-out <dir>] [--write] [--install|--uninstall] [--out <dir>]
     --install/--uninstall: --llm codex|claude|gemini 중 한 가지 필수. ZIP 이동 후 같은 도구로 --install을 다시 실행하세요.
   cva-dayline automation-status --workspace <dir>
-  cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--skip-vodmatch] [--full] [--max-broadcasts 25] [--max-edits 30] [--youtube-api-key-file <path>] [--export-out <dir>] [--base-path /repo]
+  cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--skip-vodmatch] [--incremental-only] [--max-broadcasts 25] [--max-edits 30] [--youtube-api-key-file <path>] [--export-out <dir>] [--base-path /repo]
   cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink]
   cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
   cva-dayline curate-export --workspace <dir> [--incremental | --pack-overview-only] [--after <previous-corpus.json>] [--from YYYY-MM-DD --to YYYY-MM-DD] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
@@ -386,7 +390,14 @@ async function main() {
       vodmatchMode: flags['vodmatch-mode'] || 'auto',
       youtubeApiKey: flags['api-key'],
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
-      ytdlpSlowEnrich: Boolean(flags['ytdlp-slow-enrich']),
+      ytdlpSlowEnrich: !flags['no-ytdlp-enrich'],
+      includeShorts: !flags['no-shorts'],
+      noYoutubePrompt: Boolean(flags['no-youtube-prompt']),
+      noLlmCollect: Boolean(flags['no-llm-collect']),
+      history: flags.history,
+      skipVodmatch: Boolean(flags['skip-vodmatch']),
+      autoCurate: !flags['no-auto-curate'],
+      llm: flags.llm || 'auto',
       lokiReportsDir: flags['loki-dir'] || '',
       serve: !flags['no-serve'],
       port: flags.port !== undefined ? Number(flags.port) : 18791,
@@ -421,7 +432,10 @@ async function main() {
       vodmatchMode: flags['vodmatch-mode'] || 'auto',
       youtubeApiKey: flags['api-key'],
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
-      ytdlpSlowEnrich: Boolean(flags['ytdlp-slow-enrich']),
+      ytdlpSlowEnrich: !flags['no-ytdlp-enrich'],
+      includeShorts: !flags['no-shorts'],
+      autoCurate: !flags['no-auto-curate'],
+      llm: flags.llm || 'auto',
       lokiReportsDir: flags['loki-dir'] || '',
     });
     console.log(JSON.stringify(res, null, 2));
@@ -433,7 +447,7 @@ async function main() {
       lokiReportsDir: flags['loki-dir'],
       vodmatchMode: flags['vodmatch-mode'],
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
-      fullBackfill: Boolean(flags['full-backfill']),
+      fullBackfill: flags['incremental-only'] ? false : (flags['full-backfill'] !== false),
       skipLiveStatsSync: Boolean(flags['skip-live-stats']),
     });
     console.log(JSON.stringify(res, null, 2));
@@ -530,6 +544,36 @@ async function main() {
     return;
   }
 
+  if (command === 'youtube-missing-export') {
+    const outPath = flags.out || flags.outPath || '';
+    const res = await exportMissingYoutubeTargets(workspace, {
+      limit: flags.limit !== undefined ? Number(flags.limit) : 200,
+      outPath,
+    });
+    console.log(JSON.stringify(outPath ? { ok: true, outPath, telemetrySummary: res.telemetrySummary, needsChannelDiscovery: res.needsChannelDiscovery, knownMissingCount: res.knownMissingVideos.length } : res, null, 2));
+    return;
+  }
+
+  if (command === 'youtube-import') {
+    const inputPath = String(flags.input || flags.in || '').trim();
+    if (!inputPath) throw new Error('YOUTUBE_IMPORT_INPUT_REQUIRED');
+    const res = await importLlmCollectedYoutubeVideos(workspace, inputPath, {
+      verifyUnknownIds: !flags['skip-verify'],
+      recompute: !flags['no-recompute'],
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'youtube-llm-collect') {
+    const res = await runLlmYoutubeFallbackCollect(workspace, {
+      llm: String(flags.llm || 'auto').trim().toLowerCase(),
+      maxItems: flags['max-items'] !== undefined ? Number(flags['max-items']) : 60,
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
   if (command === 'curate-export') {
     const outPath = flags.out || flags.outPath || '';
     const res = await exportCurationCorpus(workspace, {
@@ -566,7 +610,7 @@ async function main() {
       llm: String(flags.llm || 'auto'),
       skipSync: Boolean(flags['skip-sync']),
       skipVodmatch: Boolean(flags['skip-vodmatch']),
-      full: Boolean(flags.full),
+      full: flags['incremental-only'] ? false : true,
       lokiReportsDir: flags['loki-dir'] || '',
       vodmatchMode: flags['vodmatch-mode'] || '',
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',

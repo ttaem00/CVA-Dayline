@@ -1,4 +1,5 @@
 import './dayline-data-source.mjs';
+import './mast.js';
 import { renderSchedule, closeDayPanel, openDay } from "./render.js";
 import { projectBroadcastRecords } from './records.js';
 import { enrichRecordWithDayPlan, loadPublishedGameArtwork, setScheduleEventArtwork, visualFor } from './content.js';
@@ -119,12 +120,13 @@ if (isWidgetMode) {
 }
 
 if (canSwitchViewerMode) {
-  const tools = document.querySelector('.preview-header-tools');
+  const tools = document.querySelector('.preview-header-tools') || document.querySelector('#header');
+  const themeBtn = tools?.querySelector('#theme') || null;
   if (tools && !document.querySelector('#preview-viewer-toggle')) {
     const toggleUrl = new URL(location.href);
     const toggleLink = document.createElement('a');
     toggleLink.id = 'preview-viewer-toggle';
-    toggleLink.className = 'home-link';
+    toggleLink.className = 'small';
     if (isViewerPreviewQuery) {
       toggleUrl.searchParams.delete('viewer');
       toggleLink.textContent = '편집 화면으로';
@@ -133,15 +135,17 @@ if (canSwitchViewerMode) {
       toggleLink.textContent = '시청자 화면';
     }
     toggleLink.href = toggleUrl.pathname + toggleUrl.search + toggleUrl.hash;
-    tools.prepend(toggleLink);
+    if (themeBtn) tools.insertBefore(toggleLink, themeBtn);
+    else tools.prepend(toggleLink);
   }
   if (!isViewerOnly && tools && !document.querySelector('#preview-studio-link')) {
     const studioLink = document.createElement('a');
     studioLink.id = 'preview-studio-link';
-    studioLink.className = 'home-link';
+    studioLink.className = 'small studio-jump';
     studioLink.href = './studio/';
-    studioLink.textContent = 'Studio 편집';
-    tools.prepend(studioLink);
+    studioLink.textContent = '✏️ 편집 화면';
+    if (themeBtn) tools.insertBefore(studioLink, themeBtn);
+    else tools.prepend(studioLink);
   }
   if (isViewerPreviewQuery) {
     for (const sel of ['.preview-brand', '#preview-period-nav', '#preview-timeline-nav', '#calendar-period-link', '.archive-open-period']) {
@@ -167,8 +171,10 @@ if ((localEditing || isStaticMode) && !isWidgetMode) {
   link.rel = 'noopener noreferrer';
   link.setAttribute('aria-label', 'DAYLINE 합방 열기 (새 창)');
   link.textContent = '합방 ↗';
-  const tools = document.querySelector('.preview-header-tools');
-  tools?.insertBefore(link, tools.querySelector('.theme-toggle'));
+  const tools = document.querySelector('.preview-header-tools') || document.querySelector('#header');
+  const before = tools?.querySelector('.theme-toggle, #theme') || null;
+  if (tools && before) tools.insertBefore(link, before);
+  else tools?.append(link);
   const share = document.querySelector('#calendar-subscribe-dialog .subscribe-share-heading');
   if (share) {
     const open = link.cloneNode(false);
@@ -186,43 +192,65 @@ if (isWidgetMode && widgetTopbar && !widgetShell) {
   }
 }
 
+const notificationGuide = document.querySelector('#notification-guide');
+document.querySelector('.alert-info')?.addEventListener('click', () => notificationGuide?.showModal());
 const subscribeOpenBtn = document.querySelector('#calendar-subscribe-open');
 const subscribeDialog = document.querySelector('#calendar-subscribe-dialog');
 if (subscribeOpenBtn && subscribeDialog) {
   const pageBaseUrl = new URL('./', location.href.split('#')[0].split('?')[0]).href;
-  const icsUrl = new URL('schedule.ics', pageBaseUrl).href;
-  const feedUrl = new URL('public-schedule.json', pageBaseUrl).href;
-  const webcalLink = document.querySelector('#subscribe-webcal-link');
-  const subStatus = document.querySelector('#calendar-subscribe-status');
-  document.querySelector('#subscribe-download-ics').href = icsUrl;
-  webcalLink.href = icsUrl.replace(/^https?:\/\//i, 'webcal://');
-  if (isLoopbackHost) {
-    subscribeOpenBtn.textContent = '일정 내보내기';
-    document.querySelector('#calendar-subscribe-title').textContent = '방송 일정 내보내기';
-    document.querySelector('#subscribe-loopback-note').hidden = false;
-    for (const id of ['subscribe-webcal-link', 'subscribe-copy-ics', 'subscribe-google-link', 'subscribe-copy-feed']) {
-      document.getElementById(id).hidden = true;
-    }
-    document.querySelector('#subscribe-download-ics').classList.replace('secondary', 'primary');
+  const rawPublicBase = typeof pack.publicUrl === 'string' && pack.publicUrl.trim()
+    ? pack.publicUrl.trim()
+    : (typeof pack.siteUrl === 'string' ? pack.siteUrl.trim() : '');
+  let externalBaseUrl = pageBaseUrl;
+  if (rawPublicBase) {
+    try {
+      const parsed = new URL(rawPublicBase);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:')
+        && !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
+        externalBaseUrl = parsed.href.endsWith('/') ? parsed.href : parsed.href + '/';
+      }
+    } catch {}
   }
+  const hasPublicOrigin = !isLoopbackHost || externalBaseUrl !== pageBaseUrl;
+  const icsUrl = new URL('schedule.ics', externalBaseUrl).href;
+  const localIcsUrl = new URL('schedule.ics', pageBaseUrl).href;
+  const localFeedUrl = new URL(isStaticMode ? 'public-schedule.json' : 'api/public-schedule', pageBaseUrl).href;
+  const feedUrl = externalBaseUrl !== pageBaseUrl
+    ? new URL('public-schedule.json', externalBaseUrl).href
+    : localFeedUrl;
+  const webcalLink = document.querySelector('#subscribe-webcal-link');
+  const dlIcsLink = document.querySelector('#subscribe-download-ics');
+  const dlFeedLink = document.querySelector('#subscribe-download-feed');
+  const feedUrlInput = document.querySelector('#subscribe-feed-url');
+  const loopbackNote = document.querySelector('#subscribe-loopback-note');
+  const subStatus = document.querySelector('#calendar-subscribe-status');
+
+  if (dlIcsLink) dlIcsLink.href = localIcsUrl;
+  if (dlFeedLink) dlFeedLink.href = localFeedUrl;
+  if (feedUrlInput) feedUrlInput.value = feedUrl;
+  if (webcalLink) {
+    webcalLink.href = icsUrl.replace(/^https?:\/\//i, 'webcal://');
+    webcalLink.removeAttribute('download');
+  }
+  if (loopbackNote) loopbackNote.hidden = hasPublicOrigin;
 
   subscribeOpenBtn.addEventListener('click', () => {
     if (subStatus) subStatus.textContent = '';
     subscribeDialog.showModal();
   });
   document.querySelector('#calendar-subscribe-close')?.addEventListener('click', () => subscribeDialog.close());
-  function bindCopy(id, url) {
-    document.getElementById(id).addEventListener('click', async () => {
+  function bindCopy(id, url, okMessage) {
+    document.getElementById(id)?.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(url);
-        subStatus.textContent = '주소를 복사했습니다.';
+        await navigator.clipboard?.writeText?.(url);
+        if (subStatus) subStatus.textContent = okMessage;
       } catch {
-        subStatus.textContent = url;
+        if (subStatus) subStatus.textContent = url;
       }
     });
   }
-  bindCopy('subscribe-copy-ics', icsUrl);
-  bindCopy('subscribe-copy-feed', feedUrl);
+  bindCopy('subscribe-copy-ics', icsUrl, 'Google 캘린더 구독용 .ics 주소를 복사했습니다.');
+  bindCopy('subscribe-copy-feed', feedUrl, '합방 조율용 공개 일정 URL을 복사했습니다.');
 }
 const monthInput = document.querySelector("#month");
 const calendar = document.querySelector("#calendar");
@@ -292,8 +320,10 @@ const calendarRange = localEditing && globalThis.DaylineDataSource?.calendarWind
 let nextEvent=null,openingNext=false;
 function updateNextBroadcast(){
   nextEvent=nextBroadcast(currentSchedule?.events || []);
+  if(!nextButton)return;
   nextButton.disabled=!nextEvent || openingNext;
   const meta=document.querySelector('#next-broadcast-meta'),title=document.querySelector('#next-broadcast-title');
+  if(!meta||!title)return;
   if (!nextEvent && !scheduleFailed && archiveLink) {
     meta.textContent = calendarRange
       ? calendarRange.from.replaceAll('-', '.') + ' – ' + calendarRange.to.replaceAll('-', '.')
@@ -317,7 +347,7 @@ async function openCalendarDateWithFeedback(date) {
   scheduleError.textContent = '이 날짜를 불러오지 못했습니다. 달을 다시 선택해 주세요.';
 }
 
-nextButton.addEventListener('click',async()=>{
+if(nextButton) nextButton.addEventListener('click',async()=>{
   if (!nextEvent && !scheduleFailed && archiveLink) {
     const target = calendarRange
       ? `./period/?from=${calendarRange.from}&end=${calendarRange.to}&to=${calendarRange.to}`
@@ -635,6 +665,7 @@ async function render(direction = 0, focusOnDate = null) {
     if(live && !calendarLiveState(latest)){
       live=null;
       updateLiveNowBanner(null);
+      window.refreshWeekStatus?.(null);
       if(recordsSettled)queuePaint();
     }
     loading=true;
@@ -656,6 +687,7 @@ async function render(direction = 0, focusOnDate = null) {
       observationsReady=true;
     }
     updateLiveNowBanner(live);
+    window.refreshWeekStatus?.(live);
     if(ended && month===currentKstMonth()){
       monthRecordsCache.delete(month);
       void render();
@@ -958,7 +990,49 @@ void loadMonthRecords(monthInput.value).then(() => {
   });
 }).catch(()=>{});
 void loadMonthObservations(monthInput.value).catch(()=>{});
-void loadSchedule();
+window.openScheduleDate = async (date, origin = null) => {
+  if (!/^20\d{2}-\d{2}-\d{2}$/.test(date || '')) return false;
+  const month = date.slice(0, 7);
+  if (monthInput.value !== month) {
+    selectCalendarMonth(month);
+    await render();
+  }
+  const [recordsRes, obsSnap] = await Promise.all([
+    loadMonthRecords(month).catch(() => ({ records: [], complete: false })),
+    loadMonthObservations(month).catch(() => null),
+  ]);
+  const monthRecords = recordsRes.records || [];
+  const archiveReady = await loadCalendarArchive(month, currentSchedule, monthRecords);
+  const dayRecords = monthRecords.filter(r => r.date === date);
+  const dayEvents = (currentSchedule?.events || []).filter(e => e.date === date);
+  const dayLinks = calendarArchiveLinks(currentSchedule?.linksByDate || {}, month)[date] || [];
+  const outcomes = obsSnap?.outcomes;
+  const observed = date === kstDate() ? observedOutlookIds(dayEvents, dayRecords, outcomes?.[date], dayLinks) : null;
+  const liveState = date === kstDate() && obsSnap ? calendarLiveState(obsSnap) : null;
+  const outcome = liveState
+    ? { status: 'live', label: '방송 중', details: liveState.startDate === date ? liveState.startTime + ' 시작' : '전날부터', startedToday: liveState.startDate === date }
+    : projectDayOutcome(dayEvents, dayRecords, date, monthRecords, outcomes?.[date], {
+        links: dayLinks,
+        restReady: Boolean(!scheduleFailed && currentSchedule && recordsRes.complete && outcomes && archiveReady),
+        restRange: observedDateRange(outcomes),
+        observedOutlooks: observed,
+        inferredRestMode: currentSchedule?.inferredRestMode === 'likely_rest' ? 'likely_rest' : 'rest',
+      });
+  openDay(date, dayEvents, dayRecords, dayLinks, origin || document.activeElement, outcome, null, observed);
+  return true;
+};
+function openHashDay() {
+  const hashDate = location.hash.match(/^#day-(20\d{2}-\d{2}-\d{2})$/)?.[1];
+  if (hashDate) void window.openScheduleDate(hashDate);
+}
+window.addEventListener('hashchange', openHashDay);
+document.addEventListener('dayline-schedule', event => {
+  if (event?.detail) {
+    currentSchedule = event.detail;
+    updateNextBroadcast();
+  }
+});
+void loadSchedule().then(() => openHashDay());
 // Only the hosted API can register and deliver push notifications.
 if (isStaticMode || dataSource?.mode === 'local-api') {
   notificationForm.closest('.notification-panel').remove();

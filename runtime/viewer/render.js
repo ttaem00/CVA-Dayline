@@ -2,6 +2,8 @@ import { CONTENT, visualFor, recordContents, recordHistoryFor, recordOverview, r
 import { kstDate, partitionPlans, dayPlanView, eventKind, observedOutlookIds, outlookLabel, projectDayOutcome, carryoverEnd } from './plan-view.js';
 import { enhanceVideoLink, groupRecordLinks, decorateDayPanel, requestCalendarDate, calendarArchiveLinks, appendPublicSummaries, archiveDayPreview, archiveUploadPreview, archiveRecordThumbnail, videoSource, cancelCalendarDateOpening } from './dayline.js';
 import { setYouTubeThumbnailSources } from './archive-client.js';
+import { skinCalendar } from './cells.js';
+import { linkSummary } from './flow.js';
 const dateFormat = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "long"
 });
@@ -477,6 +479,7 @@ export function openDay(date, events, records, links=[], origin=document.activeE
   const noticeUrls=new Set(notices.flatMap(event=>(event.links || []).filter(link=>link.kind==='cafe').map(link=>link.url)));
   appendLinks(content,links.filter(link=>link.kind!=='cafe' || !noticeUrls.has(link.url)),{dateDetail:true});
   appendPublicSummaries(content,date);
+  linkSummary(content, null);
   if(announcements.length){
     if(!records.length && !outcome)content.append(el('p','empty-state','지난 날짜의 공지입니다. 실제 방송기록은 아직 확인되지 않았어요.'));
     const archive=el('details','past-announcements');archive.append(el('summary','','당시 일정 공지 · '+announcements.length+'개'));
@@ -933,6 +936,9 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
     const compactLayout = globalThis.matchMedia?.('(max-width: 760px)').matches;
     const cover = compactLayout ? '.mobile-record-content > img' : '.calendar-event > img.content-image';
     prioritizeArtwork(grid.querySelector('.calendar-day:nth-child(-n+21) ' + cover));
+  }
+  if (calendarTarget.id === 'calendar') {
+    skinCalendar(grid, records, relevant, today, recordOverview, visualFor);
   }
   calendarTarget.append(grid);
   if(focusedDate) grid.querySelector('.mobile-date[data-date="'+focusedDate+'"]')?.focus({preventScroll:true});

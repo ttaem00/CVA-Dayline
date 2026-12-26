@@ -1425,13 +1425,14 @@
             durationSec: targetInfo.primary.durationSeconds || sb.durationSeconds
           });
         }
-        const additionalPlayableVods = (sb.links?.additionalVods || []).filter(av => av && av.url && av.playbackStatus === "playable");
-        if (verifiedVod?.playbackStatus === "playable") {
+        const additionalPlayableVods = (sb.links?.additionalVods || []).filter(av => av && av.url && (av.playbackStatus === "playable" || av.playbackStatus === "restricted"));
+        if (verifiedVod?.url && (verifiedVod.playbackStatus === "playable" || verifiedVod.playbackStatus === "restricted")) {
           const sbSc = V.representativeScene(sb, "");
+          const isRestrictedVod = verifiedVod.playbackStatus === "restricted";
           pushUniqueVod({
             target: verifiedVod,
             label: `${datePrefix}${additionalPlayableVods.length ? "1부 · " : ""}${stripChannelPrefix(verifiedVod.title || sb.title || sbTitle)}`,
-            sourceText: [additionalPlayableVods.length ? "치지직 다시보기 1부" : "치지직 다시보기", formatViews(sb.metrics?.vodViews?.value || sb.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
+            sourceText: [additionalPlayableVods.length ? "치지직 다시보기 1부" : "치지직 다시보기", isRestrictedVod ? "로그인·연령 확인" : "", formatViews(sb.metrics?.vodViews?.value || sb.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
             iconName: "chzzk",
             cls: "is-chzzk",
             thumbObj: displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail,
@@ -1442,10 +1443,11 @@
         additionalPlayableVods.forEach((av, idx) => {
           const partLabel = av.partLabel || `${idx + 2}부`;
           const sbSc = V.representativeScene(sb, "");
+          const isRestrictedPart = av.playbackStatus === "restricted";
           pushUniqueVod({
             target: av,
             label: `${datePrefix}${partLabel} · ${stripChannelPrefix(av.title || sb.title || sbTitle)}`,
-            sourceText: [`치지직 다시보기 ${partLabel}`, formatViews(av.metrics?.vodViews?.value || av.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
+            sourceText: [`치지직 다시보기 ${partLabel}`, isRestrictedPart ? "로그인·연령 확인" : "", formatViews(av.metrics?.vodViews?.value || av.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
             iconName: "chzzk",
             cls: "is-chzzk",
             thumbObj: displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail,
@@ -1658,9 +1660,14 @@
       }
 
       if (vodEntries.length) {
+        const originDateStr = station.isEditCard && sourceBroadcasts[0]?.broadcastDate
+          ? sourceBroadcasts[0].broadcastDate.replaceAll("-", ".")
+          : "";
         const group = el("div", "related-links");
         group.append(el("strong", "related-links-label", templateMode
-          ? totalReplaySources > 1 ? `원본 다시보기 · ${totalReplaySources}회차` : "원본 다시보기"
+          ? (totalReplaySources > 1
+              ? `원본 방송 · 다시보기 · ${totalReplaySources}회차`
+              : (originDateStr ? `원본 방송 · 다시보기 (${originDateStr})` : "원본 다시보기"))
           : totalReplaySources > 1 ? `원본 다시보기 VOD (${totalReplaySources}회차)` : "다시보기 VOD"));
         for (const v of vodEntries) {
           const anchor = buildVideoCardAnchor({
@@ -1676,6 +1683,26 @@
             ariaLabel: `${v.sourceText} ${v.label} (새 탭)`
           });
           if (anchor) group.append(anchor);
+        }
+        if (station.isEditCard && sourceBroadcasts[0]) {
+          const primarySb = sourceBroadcasts[0];
+          const jumpRow = el("div", "mt-origin-actions");
+          jumpRow.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;";
+          if (stationByKey.has(primarySb.id)) {
+            const jumpBtn = button("secondary-link mt-jump-origin-btn", `원방송 회차 카드로 이동 (${dateLabel(primarySb.time)})`, () => {
+              const targetSt = stationByKey.get(primarySb.id);
+              focusStation(primarySb.id, true);
+              openPopover(targetSt, ensureStationCardMounted(primarySb.id));
+            });
+            jumpRow.append(jumpBtn);
+          }
+          if (primarySb.broadcastDate) {
+            const calHref = `../?month=${primarySb.broadcastDate.slice(0, 7)}&date=${primarySb.broadcastDate}${isViewerPreviewQueryTl ? "&viewer=1" : ""}`;
+            const calLink = el("a", "secondary-link mt-origin-cal-link", "달력에서 이날 방송 보기 ↗");
+            calLink.href = calHref;
+            jumpRow.append(calLink);
+          }
+          if (jumpRow.children.length) group.append(jumpRow);
         }
         if (extraSourceCount > 0) {
           group.append(el("p", "mt-modal-extra-note", `외 ${extraSourceCount}개 원방송 회차가 연결되어 있습니다. 아래 기간 탐색 링크에서 전체 목록을 볼 수 있습니다.`));
@@ -1977,8 +2004,8 @@
             const hitTier = computeHitTier({ isEditCard: false, viewCount: bViews, broadcast: b, replayHitCut: replayHitWeight });
             if (kindFilter === "hit" && !hitTier) continue;
 
-            const partCount = templateMode ? (b.links?.additionalVods || []).filter(v => v.url && v.playbackStatus === "playable").length : 0;
-            const hasChzzkPlay = verifiedVod?.playbackStatus === "playable" || partCount > 0;
+            const partCount = templateMode ? (b.links?.additionalVods || []).filter(v => v.url && (v.playbackStatus === "playable" || v.playbackStatus === "restricted")).length : 0;
+            const hasChzzkPlay = Boolean(verifiedVod?.url && (verifiedVod?.playbackStatus === "playable" || verifiedVod?.playbackStatus === "restricted")) || partCount > 0;
             const hasYtReplay = Boolean(activeReplay && activeReplay.relationScope !== "same_day_shared");
             const primaryPlatform = hasChzzkPlay ? "chzzk" : (activeReplay ? "youtube_replay" : (linkedEdits.length ? "youtube" : "chzzk"));
             const preferWuwaLane = isWutheringStory && (!state.event || !evId || state.event !== evId);
@@ -1998,7 +2025,7 @@
               primaryPlatform,
               hasYtReplay,
               hasEdits: linkedEdits.length > 0,
-              vodParts: partCount + Number(verifiedVod?.playbackStatus === "playable"),
+              vodParts: partCount + Number(Boolean(verifiedVod?.url && (verifiedVod?.playbackStatus === "playable" || verifiedVod?.playbackStatus === "restricted"))),
               hasLoki: Boolean(b.links?.loki?.matchStatus === "verified"),
               kindLabel: hasChzzkPlay ? "치지직 다시보기" : (hasYtReplay ? "YouTube 풀 다시보기" : templateMode ? "방송 기록" : "다시보기"),
               durationSeconds: b.durationSeconds || activeReplay?.durationSeconds || 0,

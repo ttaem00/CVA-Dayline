@@ -2247,7 +2247,14 @@ body:not(.admin-body) .calendar-stage.is-searching > .hero { display:none; }
   justify-content:center;
   text-decoration:none;
 }
-.subscribe-share-heading { margin: 15px 0 4px; font-size: 16px; }
+.subscribe-url-field {
+  display:grid;
+  gap:6px;
+  font-size:13px;
+  font-weight:700;
+  margin-top:6px;
+}
+.subscribe-share-heading { margin: 8px 0 0; font-size: 13px; font-weight: 700; }
 .subscribe-share-heading:has(.dayline-meet-link) {
   display:flex;
   align-items:center;

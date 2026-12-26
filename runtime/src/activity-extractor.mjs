@@ -401,6 +401,7 @@ export async function extractAndSaveActivities(store, {
   channelId = '',
   rootDir = undefined,
   nowMs = Date.now(),
+  ignoreCuratedCutoff = false,
 } = {}) {
   return withActivityLock(workspaceDir, async () => {
     const nowIso = new Date(nowMs).toISOString();
@@ -431,7 +432,7 @@ export async function extractAndSaveActivities(store, {
         `SELECT activities_curated_through_date FROM cva_dayline_daemon_state WHERE id = 1`
       ).first().catch(() => null),
     ]);
-    const curatedThroughDate = String(daemonRow?.activities_curated_through_date || '').trim();
+    const curatedThroughDate = ignoreCuratedCutoff ? '' : String(daemonRow?.activities_curated_through_date || '').trim();
 
     const normActLabel = (v) => String(v || '').toLowerCase().replace(/\s+/g, '');
     const protectedIds = new Set();
@@ -506,7 +507,7 @@ export async function extractAndSaveActivities(store, {
   };
   const addBroadcastMember = (cluster, b, evidence = '') => {
     const role = cluster.type === 'story' ? 'actual_participation'
-      : SPECTATING_RE.test(b.title) ? 'spectating'
+      : (cluster.type === 'watchparty' || SPECTATING_RE.test(b.title)) ? 'spectating'
       : cluster.type === 'tournament' && PRACTICE_RE.test(b.title) ? 'practice' : 'actual_participation';
     const key = `${b.broadcastKey}|${b.date}`;
     if (!cluster.members.has(key)) {
@@ -554,13 +555,14 @@ export async function extractAndSaveActivities(store, {
       && entry.broadcasts.every((b) => /(?:본선|예선|결승|드래프트|토너먼트|대회)/.test(String(b.title || '').replace(/[\[【][^\]】]+[\]】]/g, '')))
     );
     const isServer = !isTourney && SERVER_RE.test(entry.tag);
-    const isCollabTag = !isTourney && !isServer && COLLAB_RE.test(entry.tag) && distinctDates >= 2;
-    if (!isTourney && !isServer && !isCollabTag) continue;
+    const isWatchpartyTag = !isTourney && !isServer && SPECTATING_RE.test(entry.tag) && distinctDates >= 2;
+    const isCollabTag = !isTourney && !isServer && !isWatchpartyTag && COLLAB_RE.test(entry.tag) && distinctDates >= 2;
+    if (!isTourney && !isServer && !isWatchpartyTag && !isCollabTag) continue;
     if (entry.broadcasts.length === 0) continue;
     if (!isTourney && distinctDates < 2) continue;
 
-    const type = isTourney ? 'tournament' : (isServer ? 'server' : 'collab');
-    const prefix = type === 'tournament' ? 'trn' : (type === 'server' ? 'srv' : 'col');
+    const type = isTourney ? 'tournament' : (isServer ? 'server' : (isWatchpartyTag ? 'watchparty' : 'collab'));
+    const prefix = type === 'tournament' ? 'trn' : (type === 'server' ? 'srv' : (type === 'watchparty' ? 'wp' : 'col'));
     const id = makeActivityId(prefix, `${prefix}:${normKey}`);
     const cluster = ensureCluster(id, entry.tag, type);
     entry.cluster = cluster;
@@ -584,6 +586,8 @@ export async function extractAndSaveActivities(store, {
     `([가-힣A-Za-z0-9]{2,12}\\s*(?:스트리머\\s*대회|멸망전|토너먼트|대회|리그|컵)(?:\\s*(?:시즌\\s*)?\\d+(?![0-9가-힣]))?)`,
     'gi',
   );
+  const pass2WatchpartyRe = /([가-힣A-Za-z0-9]{2,16}(?:\s+[가-힣A-Za-z0-9]{1,12})?\s*(?:같이\s*보기|입중계|중계|응원))/gi;
+  const watchpartyCategoryRe = /(?:FIFA|피파)?\s*(?:북중미\s*)?월드컵|동계\s*올림픽|하계\s*올림픽|올림픽|아시안\s*게임|더\s*게임\s*어워드|스테이트\s*오브\s*플레이/i;
   for (const b of broadcasts) {
     // A known bracket tag is one complete name. A shorter token inside it can lose the season.
     const plainTitle = b.title.replace(/[\[【]([^\]】]{2,36})[\]】]/g, (raw, tag) => {
@@ -598,11 +602,21 @@ export async function extractAndSaveActivities(store, {
     for (const m of plainTitle.matchAll(/([가-힣A-Za-z0-9]{2,12}\s*서버(?:\s*시즌\s*\d+)?)/g)) {
       collectNamedToken(m[1], 'server', b);
     }
+    for (const m of plainTitle.matchAll(pass2WatchpartyRe)) {
+      const rawWp = m[1].trim();
+      if (/이상형\s*월드컵|노래\s*월드컵/.test(rawWp)) continue;
+      collectNamedToken(rawWp, 'watchparty', b);
+    }
+    const catClean = String(b.category || '').trim();
+    if (catClean && watchpartyCategoryRe.test(catClean) && !/이상형\s*월드컵|노래\s*월드컵/.test(catClean)) {
+      const wpLabel = /(?:같이\s*보기|응원|중계)$/.test(catClean) ? catClean : `${catClean} 같이보기`;
+      collectNamedToken(wpLabel, 'watchparty', b);
+    }
   }
   for (const [normKey, entry] of namedTokenMap.entries()) {
     const distinctDates = new Set(entry.broadcasts.map((b) => b.date)).size;
     if (distinctDates < 2) continue;
-    const prefix = entry.type === 'tournament' ? 'trn' : 'srv';
+    const prefix = entry.type === 'tournament' ? 'trn' : (entry.type === 'watchparty' ? 'wp' : 'srv');
     const id = makeActivityId(prefix, normKey);
     const tagged = bracketStats.get(normActLabel(entry.title))?.cluster;
     // Different activities can appear in every one of the same broadcasts.
@@ -699,6 +713,67 @@ export async function extractAndSaveActivities(store, {
     }
   }
 
+  // Concentrated recurring game-series bursts: surface multi-day game arcs (>=3 distinct dates within 45d bursts, >21d gap splits).
+  const seriesByGame = new Map();
+  for (const b of broadcasts) {
+    const rawCats = [b.category, ...(b.changes || []).map((ch) => ch?.category)];
+    const seenGameKeys = new Set();
+    for (const rawCat of rawCats) {
+      const cat = String(rawCat || '').trim();
+      const gk = gameKey(cat);
+      if (!cat || !gk || NON_GAME_CATEGORIES.has(gk) || seenGameKeys.has(gk)) continue;
+      seenGameKeys.add(gk);
+      if (!seriesByGame.has(gk)) seriesByGame.set(gk, { label: cat, items: [] });
+      seriesByGame.get(gk).items.push(b);
+    }
+  }
+  const existingSeriesCoveredKeys = new Set();
+  for (const c of clusters.values()) {
+    for (const m of c.members.values()) existingSeriesCoveredKeys.add(m.broadcastKey);
+  }
+  for (const [gk, entry] of seriesByGame) {
+    const sorted = [...entry.items].sort((a, b) => a.date.localeCompare(b.date));
+    const allDates = [...new Set(sorted.map((b) => b.date))].sort();
+    if (allDates.length < 3) continue;
+    // Split into bursts whenever consecutive distinct play dates exceed 21 days.
+    const bursts = [];
+    let curDates = [allDates[0]];
+    for (let i = 1; i < allDates.length; i += 1) {
+      const prevMs = Date.parse(`${curDates.at(-1)}T00:00:00Z`);
+      const curMs = Date.parse(`${allDates[i]}T00:00:00Z`);
+      if ((curMs - prevMs) / 86_400_000 > 21) {
+        bursts.push(curDates);
+        curDates = [allDates[i]];
+      } else {
+        curDates.push(allDates[i]);
+      }
+    }
+    bursts.push(curDates);
+    const qualified = bursts.filter((dates) => {
+      if (dates.length < 3) return false;
+      const spanDays = (Date.parse(`${dates.at(-1)}T00:00:00Z`) - Date.parse(`${dates[0]}T00:00:00Z`)) / 86_400_000 + 1;
+      if (spanDays > 45) return false;
+      const annualShare = dates.length / Math.max(1, allDates.length);
+      return allDates.length <= 35 || (allDates.length <= 45 && annualShare >= 0.55);
+    });
+    for (let qIdx = 0; qIdx < qualified.length; qIdx += 1) {
+      const qDates = new Set(qualified[qIdx]);
+      const qBroadcasts = sorted.filter((b) => qDates.has(b.date));
+      const uniqueKeys = [...new Set(qBroadcasts.map((b) => b.broadcastKey))];
+      const coveredCount = uniqueKeys.filter((bk) => existingSeriesCoveredKeys.has(bk)).length;
+      if (uniqueKeys.length > 0 && coveredCount / uniqueKeys.length >= 0.5) continue;
+      // Also avoid duplicating protected tournament/server/collab/story clusters.
+      const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
+      if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
+      const seasonMonth = Number(qualified[qIdx][0].slice(5, 7));
+      const suffix = qualified.length > 1 ? `:${qualified[qIdx][0]}` : '';
+      const id = makeActivityId('story', `series:${gk}${suffix}`);
+      const title = qualified.length > 1 ? `${entry.label} (${seasonMonth}월)` : entry.label;
+      const cluster = ensureCluster(id, title, 'story', entry.label);
+      for (const b of qBroadcasts) addBroadcastMember(cluster, b, `${entry.label} 연속 진행`.slice(0, 120));
+    }
+  }
+
   // Split multi-season (>=90d gap) tournament/server clusters so distinct seasons (e.g. 2025 vs 2026) never form 200-364d bars.
   const splitGapDays = 90;
   const splitClusters = new Map();
@@ -780,7 +855,7 @@ export async function extractAndSaveActivities(store, {
     }
 
     for (const c of activeClusters) {
-      const dbType = c.type === 'story' ? 'event' : c.type;
+      const dbType = (c.type === 'story' || c.type === 'watchparty') ? 'event' : c.type;
       if (!VALID_ACTIVITY_TYPES.has(dbType)) continue;
 
       const dates = [...new Set([...c.members.values()].map((m) => m.date))].sort();
@@ -807,7 +882,7 @@ export async function extractAndSaveActivities(store, {
         '[]',
         JSON.stringify([...c.aliases]),
         summary,
-        JSON.stringify(c.type === 'story' ? ['auto_extracted', 'story'] : ['auto_extracted']),
+        JSON.stringify(c.type === 'story' ? ['auto_extracted', 'story'] : (c.type === 'watchparty' ? ['auto_extracted', 'watchparty'] : ['auto_extracted'])),
         nowIso,
       ));
 

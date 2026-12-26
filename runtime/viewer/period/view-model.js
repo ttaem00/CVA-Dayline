@@ -62,6 +62,9 @@
     if (Number.isFinite(end) && end > start && s >= end) s = Math.max(0, Math.floor(start));
     return Math.max(0, s);
   };
+  function hasPlayableChzzkVod(vod) {
+    return Boolean(vod?.url && (vod.playbackStatus === "playable" || vod.playbackStatus == null));
+  }
   function isUnplayableDeadVideo(v) {
     if (!v) return true;
     if (v.playbackStatus === "restricted") return true;
@@ -2194,14 +2197,14 @@
     let state = { selected:rawBroadcast || (!hasCustomScope && !rawVideo ? (data.defaultBroadcastId || "") : ""),
       explicitSelected:Boolean(rawBroadcast || rawVideo), focusedVideo:rawVideo, scene:p.get("scene") || "",
       event:p.get("event") || p.get("activity") || "", category, search:p.get("q") || "", sceneOnly:p.get("scenes")==="1",
-      library, allRecords:p.get("scope")==="all", videoKind:initialVideoKind, replayOnly, playableOnly:p.get("playable")==="1",
+      library, allRecords:p.has("scope") ? p.get("scope")==="all" : Boolean(library), videoKind:initialVideoKind, replayOnly, playableOnly:p.get("playable")==="1",
       replayWeight: p.has("rw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("rw"), DEFAULT_REPLAY_KEY_WEIGHT)) : DEFAULT_REPLAY_KEY_WEIGHT,
       customReplayWeight: p.has("rw"),
       youtubeWeight: p.has("yw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("yw"), DEFAULT_EDIT_KEY_WEIGHT)) : DEFAULT_EDIT_KEY_WEIGHT,
       customYoutubeWeight: p.has("yw"),
       archiveKind:p.get("kind")||"", sourceRev:p.get("rev")||"",
       monthScope:/^\d{4}-(?:0[1-9]|1[0-2])$/.test(p.get("month")||"")?p.get("month"):"",
-      sort:["date","score","signal","views"].includes(p.get("sort"))?p.get("sort"):"recommended", dataset:"report",
+      sort:["date","oldest","score","signal","views"].includes(p.get("sort"))?p.get("sort"):"recommended", dataset:"report",
       graphMetric:"reaction", scale:"compressed" };
     let view;
     if(explicit){
@@ -2264,7 +2267,8 @@
     const state = (maybeState && typeof maybeState === "object") ? maybeState : (stateOrData || {});
     const p=new URLSearchParams({viewStart:String(Math.round(state.viewStart)),viewEnd:String(Math.round(state.viewEnd))});
     for(const [key,value] of [["broadcast",state.selected],["video",state.focusedVideo],["scene",state.scene],["event",state.event],["category",state.category],["videoKind",state.videoKind],["q",state.search],["month",state.monthScope]])if(value)p.set(key,value);
-    if(state.allRecords)p.set("scope","all");
+    if(state.allRecords && !state.library)p.set("scope","all");
+    else if(!state.allRecords && state.library)p.set("scope","recommended");
     if(state.replayOnly && !state.videoKind)p.set("ver","replay");
     if(state.monthScope&&Number.isFinite(state.monthReturnStart)&&Number.isFinite(state.monthReturnEnd)){p.set("monthFrom",String(Math.round(state.monthReturnStart)));p.set("monthTo",String(Math.round(state.monthReturnEnd)));}
     if(state.sceneOnly)p.set("scenes","1");if(state.playableOnly)p.set("playable","1");if(hasCustomReplayWeight(state))p.set("rw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.replayWeight,DEFAULT_REPLAY_KEY_WEIGHT))));if(hasCustomEditWeight(state))p.set("yw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.youtubeWeight,DEFAULT_EDIT_KEY_WEIGHT))));if(state.archiveKind&&state.archiveKind!=="all")p.set("kind",state.archiveKind);if(state.sort!=="recommended")p.set("sort",state.sort);
@@ -2537,7 +2541,7 @@
     return candidates.filter(b=>hasCategory(b,state.category)&&(!state.event||b.eventIds.includes(state.event))&&(!state.monthScope||D.iso(b.time).slice(0,7)===state.monthScope)&&(!state.sceneOnly||scenes(b).length)
       &&broadcastHasVideoKind(b,state.videoKind)&&(!state.playableOnly||broadcastIsPlayable(b))
       &&(!q||searchableText(b,eventMap).includes(q)))
-      .sort(state.sort==="date"?(a,b)=>a.time-b.time||a.id.localeCompare(b.id):state.sort==="views"?(a,b)=>(broadcastPureViews(b)-broadcastPureViews(a))||(viewMax(b)-viewMax(a))||(b.time-a.time)||a.id.localeCompare(b.id):(a,b)=>(state.sort==="score"?(b.responseScore?.value??-1)-(a.responseScore?.value??-1):state.sort==="signal"?(b.discoveryScore?.value??-1)-(a.discoveryScore?.value??-1):0)||recommended(a,b));
+      .sort(state.sort==="oldest"?(a,b)=>a.time-b.time||a.id.localeCompare(b.id):state.sort==="date"?(a,b)=>b.time-a.time||a.id.localeCompare(b.id):state.sort==="views"?(a,b)=>(broadcastPureViews(b)-broadcastPureViews(a))||(viewMax(b)-viewMax(a))||(b.time-a.time)||a.id.localeCompare(b.id):(a,b)=>(state.sort==="score"?(b.responseScore?.value??-1)-(a.responseScore?.value??-1):state.sort==="signal"?(b.discoveryScore?.value??-1)-(a.discoveryScore?.value??-1):0)||recommended(a,b));
   }
   function mapContext(win,state,data,eventMap,options={}) {
     // When filters are active, focus the period map on the matching records while retaining win.keys as period context.
@@ -3088,6 +3092,120 @@
     ].filter(v => Number.isFinite(v) && v >= 0);
     return vals.length ? Math.max(...vals) : 0;
   }
+  function placeStaggeredLandmarkBubbles(entries, { safeWidth, bubbleWidth, gap, maxBubbles, rowCount = 2, period = null, isSelectedFn, standbyPenaltyFn, maxMemberDistancePx }) {
+    if (!entries.length) return [];
+    const rows = Math.max(1, Math.min(2, rowCount));
+    const maxCount = Math.max(1, maxBubbles);
+    const standbyPenalty = typeof standbyPenaltyFn === "function" ? standbyPenaltyFn : (() => 0);
+    const enriched = entries.map(c => ({
+      ...c,
+      _isSel: Boolean(isSelectedFn(c)),
+      _layoutScore: (isSelectedFn(c) ? 2000 : 0) + (Number(c._priorityBoost) || 0) + (Number(c._weight) || 0) - standbyPenalty(c),
+      _monthKey: Number.isFinite(c.plotTime ?? c.time) ? D.iso(c.plotTime ?? c.time).slice(0, 7) : ""
+    }));
+    const monthChampions = new Set();
+    if (period && period.days >= 120) {
+      const byMonth = new Map();
+      for (const item of enriched) {
+        if (!item._monthKey) continue;
+        const prev = byMonth.get(item._monthKey);
+        if (!prev || item._layoutScore > prev._layoutScore || (item._layoutScore === prev._layoutScore && (item.maxViews || 0) > (prev.maxViews || 0))) {
+          byMonth.set(item._monthKey, item);
+        }
+      }
+      for (const champ of byMonth.values()) monthChampions.add(champ);
+    }
+    const rowPlaced = Array.from({ length: rows }, () => []);
+    const fitsRow = (rIdx, left) => {
+      const end = left + bubbleWidth;
+      if (left < -0.5 || end > safeWidth + 0.5) return false;
+      return !rowPlaced[rIdx].some(p => !(end + gap <= p.left || p.end + gap <= left));
+    };
+    const tryPlaceInRow = (rIdx, cand) => {
+      const idealLeft = Math.max(0, Math.min(safeWidth - bubbleWidth, cand.x - bubbleWidth / 2));
+      if (fitsRow(rIdx, idealLeft)) return idealLeft;
+      const minElastic = Math.max(0, cand.x - bubbleWidth * 0.92);
+      const maxElastic = Math.min(safeWidth - bubbleWidth, cand.x - bubbleWidth * 0.08);
+      const tries = [idealLeft, minElastic, maxElastic];
+      for (const p of rowPlaced[rIdx]) tries.push(p.end + gap, p.left - gap - bubbleWidth);
+      let best = null, bestDist = Infinity;
+      for (const tl of tries) {
+        const cl = Math.max(0, Math.min(safeWidth - bubbleWidth, tl));
+        if (cl < minElastic - 0.5 || cl > maxElastic + 0.5) continue;
+        if (fitsRow(rIdx, cl)) {
+          const d = Math.abs(cl - idealLeft);
+          if (d < bestDist) { bestDist = d; best = cl; }
+        }
+      }
+      return best;
+    };
+    const used = new Set();
+    const placed = [];
+    const pickBestRow = (cand, preferRow = -1) => {
+      const order = preferRow >= 0 && preferRow < rows
+        ? [preferRow, ...Array.from({ length: rows }, (_, i) => i).filter(i => i !== preferRow)]
+        : [...Array.from({ length: rows }, (_, i) => i)].sort((a, b) => rowPlaced[a].length - rowPlaced[b].length);
+      let chosen = null, bestShift = Infinity;
+      for (const rIdx of order) {
+        const left = tryPlaceInRow(rIdx, cand);
+        if (left === null) continue;
+        const shift = Math.abs(left + bubbleWidth / 2 - cand.x) + (preferRow >= 0 && rIdx !== preferRow ? 18 : 0);
+        if (shift < bestShift) { bestShift = shift; chosen = { rIdx, left }; }
+        if (shift < 8 && (preferRow < 0 || rIdx === preferRow)) break;
+      }
+      return chosen;
+    };
+    const monthOrdered = [...enriched].filter(c => c._isSel || monthChampions.has(c))
+      .sort((a, b) => (Number(b._isSel) - Number(a._isSel)) || (a.x - b.x));
+    let monthTurn = 0;
+    for (const cand of monthOrdered) {
+      if (placed.length >= maxCount && !cand._isSel) continue;
+      if (used.has(cand)) continue;
+      const hit = pickBestRow(cand, monthTurn % rows);
+      if (hit) {
+        const slot = { featured: cand, members: [cand], left: hit.left, end: hit.left + bubbleWidth, row: hit.rIdx };
+        rowPlaced[hit.rIdx].push(slot);
+        placed.push(slot);
+        used.add(cand);
+        monthTurn += 1;
+      }
+    }
+    const rest = [...enriched].filter(c => !used.has(c)).sort((a, b) =>
+      (Number(b._priorityBoost || 0) - Number(a._priorityBoost || 0))
+      || (b._layoutScore - a._layoutScore)
+      || ((b.maxViews || 0) - (a.maxViews || 0))
+    );
+    for (const cand of rest) {
+      if (placed.length >= maxCount) break;
+      const hit = pickBestRow(cand, -1);
+      if (hit) {
+        const slot = { featured: cand, members: [cand], left: hit.left, end: hit.left + bubbleWidth, row: hit.rIdx };
+        rowPlaced[hit.rIdx].push(slot);
+        placed.push(slot);
+        used.add(cand);
+      }
+    }
+    if (rows === 2 && rowPlaced[0].length === 0 && rowPlaced[1].length > 0) {
+      for (const p of placed) p.row = 0;
+    }
+    placed.sort((a, b) => (a.row - b.row) || (a.left - b.left));
+    const chosenPrimary = new Set(placed.map(p => p.featured));
+    for (const cand of enriched) {
+      if (chosenPrimary.has(cand) || !placed.length) continue;
+      let bestP = null, bestDist = Infinity;
+      for (const p of placed) {
+        const withinRange = Number.isFinite(maxMemberDistancePx)
+          ? Math.abs(cand.x - p.featured.x) <= maxMemberDistancePx
+          : (cand.x >= p.left - 10 && cand.x <= p.end + 10);
+        if (cand._isSel || withinRange) {
+          const d = Math.abs(cand.x - p.featured.x);
+          if (d < bestDist) { bestDist = d; bestP = p; }
+        }
+      }
+      if (bestP) bestP.members.push(cand);
+    }
+    return placed;
+  }
   function placeLandmarkBubbles(entries, { safeWidth, bubbleWidth, gap, maxBubbles, isSelectedFn, standbyPenaltyFn, maxMemberDistancePx }) {
     if (!entries.length) return [];
     const maxCount = Math.max(1, maxBubbles);
@@ -3452,14 +3570,28 @@
     const { pvMed } = cohortReferenceMedians(null, candidates);
     const standbyCut = Math.max(1500, pvMed * 2.5);
     const isStandby = c => (c.maxViews || 0) < standbyCut && Boolean(c.thumbUrl && /_01\.jpg(?:\?|$)/i.test(c.thumbUrl));
-    const placed = placeLandmarkBubbles(drawable, {
-      safeWidth,
-      bubbleWidth,
-      gap,
-      maxBubbles: Math.min(maxBubbles, 11),
-      isSelectedFn: c => c.broadcast.id === selectedId,
-      standbyPenaltyFn: c => (isStandby(c) ? 7.5 : 0)
-    });
+    const useStagger = Boolean(imageContext?.staggerRows && safeWidth >= 700 && drawable.length >= 6);
+    const effMaxBubbles = useStagger ? Math.max(8, Math.min(12, Math.floor(safeWidth / 92))) : Math.min(maxBubbles, 11);
+    const effBubbleWidth = useStagger ? Math.max(92, Math.min(112, Math.floor(safeWidth / 10.6) || 100)) : bubbleWidth;
+    const placed = useStagger
+      ? placeStaggeredLandmarkBubbles(drawable, {
+        safeWidth,
+        bubbleWidth: effBubbleWidth,
+        gap: 8,
+        maxBubbles: effMaxBubbles,
+        rowCount: 2,
+        period,
+        isSelectedFn: c => c.broadcast.id === selectedId,
+        standbyPenaltyFn: c => (isStandby(c) ? 7.5 : 0)
+      })
+      : placeLandmarkBubbles(drawable, {
+        safeWidth,
+        bubbleWidth: effBubbleWidth,
+        gap,
+        maxBubbles: effMaxBubbles,
+        isSelectedFn: c => c.broadcast.id === selectedId,
+        standbyPenaltyFn: c => (isStandby(c) ? 7.5 : 0)
+      });
     const bubbles = placed.map(p => {
       const members = [...p.members].sort((a, b) => a.broadcast.time - b.broadcast.time || a.broadcast.id.localeCompare(b.broadcast.id));
       const effRec = item => (item?.hasUnifiedSignal && Number.isFinite(item?.unifiedRecommendationScore))
@@ -3482,8 +3614,9 @@
         lastX: members.at(-1).x,
         x: featured.x,
         left: p.left,
-        width: bubbleWidth,
+        width: effBubbleWidth,
         end: p.end,
+        row: p.row || 0,
         group: members.length > 1,
         selected: members.some(c => c.broadcast.id === selectedId),
         thumbnail: featured.thumbObj,
@@ -3493,11 +3626,14 @@
       };
     });
     const sceneCandidates = placed.map(p => p.featured);
-    const hasImages=bubbles.some(b=>b.thumbUrl||b.thumbnail),frameWidth=Math.max(68,bubbleWidth-6),imageHeight=Math.round(frameWidth*9/16),cardHeight=hasImages?imageHeight+36:34;
-    for(const bubble of bubbles){bubble.imageHeight=bubble.thumbUrl?imageHeight:0;bubble.frameWidth=frameWidth;bubble.cardHeight=cardHeight;}
+    const hasImages=bubbles.some(b=>b.thumbUrl||b.thumbnail),frameWidth=Math.max(68,effBubbleWidth-6),imageHeight=Math.round(frameWidth*9/16),cardHeight=hasImages?imageHeight+(useStagger?30:36):34;
+    const rowCount = bubbles.length ? (Math.max(...bubbles.map(b => b.row || 0)) + 1) : 0;
+    const rowGap = rowCount > 1 ? 6 : 0;
+    for(const bubble of bubbles){bubble.imageHeight=bubble.thumbUrl?imageHeight:0;bubble.frameWidth=frameWidth;bubble.cardHeight=cardHeight;bubble.top=(bubble.row||0)*(cardHeight+rowGap);}
+    const bubbleHeight = bubbles.length ? (rowCount * cardHeight + Math.max(0, rowCount - 1) * rowGap + 14) : 0;
     return {points:keyDateMarkers(candidates,period,safeWidth,false,imageContext.library),bubbles,sceneCandidates,
       sceneCount:sceneCandidates.reduce((n,c)=>n+scenes(c.broadcast).length,0),sceneOmitted:[],
-      bubbleHeight:bubbles.length?cardHeight+16:0,cardHeight,pointHeight:44,rows:bubbles.length?1:0,
+      bubbleHeight,cardHeight,pointHeight:44,rows:rowCount,
       candidateCount:primaryCandidates.length,mappedBroadcastIds:candidates.map(b=>b.id),unplaced:0,maxPointSpan:32};
   }
   function editBubbleLayout(edits, selectedVideoId, period, width, model, imageContext = {}) {
@@ -3558,14 +3694,28 @@
         ...c,
         x: position(c.plotTime ?? c.time, period, true) * safeWidth / 100
       }));
-    const placed = placeLandmarkBubbles(candidates, {
-      safeWidth,
-      bubbleWidth,
-      gap,
-      maxBubbles: Math.min(maxBubbles, 11),
-      isSelectedFn: c => Boolean(selectedVideoId && c.edit.videoId === selectedVideoId),
-      standbyPenaltyFn: () => 0
-    });
+    const useStagger = Boolean(imageContext?.staggerRows && safeWidth >= 700 && candidates.length >= 6);
+    const effMaxBubbles = useStagger ? Math.max(8, Math.min(12, Math.floor(safeWidth / 92))) : Math.min(maxBubbles, 11);
+    const effBubbleWidth = useStagger ? Math.max(92, Math.min(112, Math.floor(safeWidth / 10.6) || 100)) : bubbleWidth;
+    const placed = useStagger
+      ? placeStaggeredLandmarkBubbles(candidates, {
+        safeWidth,
+        bubbleWidth: effBubbleWidth,
+        gap: 8,
+        maxBubbles: effMaxBubbles,
+        rowCount: 2,
+        period,
+        isSelectedFn: c => Boolean(selectedVideoId && c.edit.videoId === selectedVideoId),
+        standbyPenaltyFn: () => 0
+      })
+      : placeLandmarkBubbles(candidates, {
+        safeWidth,
+        bubbleWidth: effBubbleWidth,
+        gap,
+        maxBubbles: effMaxBubbles,
+        isSelectedFn: c => Boolean(selectedVideoId && c.edit.videoId === selectedVideoId),
+        standbyPenaltyFn: () => 0
+      });
     const bubbles = placed.map(p => {
       const members = [...p.members].sort((a, b) => (a.plotTime - b.plotTime) || (a.time - b.time) || (b.maxViews - a.maxViews));
       const ordered = [...members].sort((a, b) =>
@@ -3584,8 +3734,9 @@
         lastX: members.at(-1).x,
         x: featured.x,
         left: p.left,
-        width: bubbleWidth,
+        width: effBubbleWidth,
         end: p.end,
+        row: p.row || 0,
         group: members.length > 1,
         selected: Boolean(selectedVideoId && members.some(c => c.edit.videoId === selectedVideoId)),
         thumbnail: null,
@@ -3593,12 +3744,16 @@
         anchors: members.map(c => ({ id: c.primaryBroadcast?.id || "", videoId: c.edit.videoId || "", x: c.x }))
       };
     });
-    const hasImages = bubbles.some(b => b.thumbUrl), frameWidth = Math.max(68, bubbleWidth - 6), imageHeight = Math.round(frameWidth * 9 / 16), cardHeight = hasImages ? imageHeight + 36 : 34;
+    const hasImages = bubbles.some(b => b.thumbUrl), frameWidth = Math.max(68, effBubbleWidth - 6), imageHeight = Math.round(frameWidth * 9 / 16), cardHeight = hasImages ? imageHeight + (useStagger ? 30 : 36) : 34;
+    const rowCount = bubbles.length ? (Math.max(...bubbles.map(b => b.row || 0)) + 1) : 0;
+    const rowGap = rowCount > 1 ? 6 : 0;
     for (const bubble of bubbles) {
       bubble.imageHeight = bubble.thumbUrl ? imageHeight : 0;
       bubble.frameWidth = frameWidth;
       bubble.cardHeight = cardHeight;
+      bubble.top = (bubble.row || 0) * (cardHeight + rowGap);
     }
+    const bubbleHeight = bubbles.length ? (rowCount * cardHeight + Math.max(0, rowCount - 1) * rowGap + 14) : 0;
     const points = binMarkersByTime(
       dated.map(c => ({ time: c.time, plotTime: c.plotTime, markerKey: c.markerKey, item: c })),
       period,
@@ -3609,10 +3764,10 @@
       points,
       bubbles,
       editCandidates: placed.map(p => p.featured),
-      bubbleHeight: bubbles.length ? cardHeight + 16 : 0,
+      bubbleHeight,
       cardHeight,
       pointHeight: 44,
-      rows: bubbles.length ? 1 : 0,
+      rows: rowCount,
       candidateCount: primaryCount,
       mappedBroadcastIds: dated.map(c => c.primaryBroadcast?.id).filter(Boolean)
     };
@@ -3751,15 +3906,29 @@
       ? Boolean(selectedVideoId && c.edit.videoId === selectedVideoId)
       : Boolean(!selectedVideoId && state?.explicitSelected && c.broadcast.id === selectedId);
 
-    const placed = placeLandmarkBubbles(combined, {
-      safeWidth,
-      bubbleWidth,
-      gap,
-      maxBubbles,
-      maxMemberDistancePx: Math.min(18, Math.round(bubbleWidth * 0.18)),
-      isSelectedFn: isItemSelected,
-      ensureEntryKinds: replayDrawable.length > 0 && editDrawable.length > 0 ? ["replay", "youtube"] : null
-    });
+    const useStagger = Boolean(imageContext?.staggerRows && safeWidth >= 700 && combined.length >= 6);
+    const effMaxBubbles = useStagger ? Math.max(8, Math.min(12, Math.floor(safeWidth / 92))) : maxBubbles;
+    const effBubbleWidth = useStagger ? Math.max(92, Math.min(112, Math.floor(safeWidth / 10.6) || 100)) : bubbleWidth;
+    const placed = useStagger
+      ? placeStaggeredLandmarkBubbles(combined, {
+        safeWidth,
+        bubbleWidth: effBubbleWidth,
+        gap: 8,
+        maxBubbles: effMaxBubbles,
+        rowCount: 2,
+        period,
+        maxMemberDistancePx: Math.min(18, Math.round(effBubbleWidth * 0.18)),
+        isSelectedFn: isItemSelected
+      })
+      : placeLandmarkBubbles(combined, {
+        safeWidth,
+        bubbleWidth: effBubbleWidth,
+        gap,
+        maxBubbles: effMaxBubbles,
+        maxMemberDistancePx: Math.min(18, Math.round(effBubbleWidth * 0.18)),
+        isSelectedFn: isItemSelected,
+        ensureEntryKinds: replayDrawable.length > 0 && editDrawable.length > 0 ? ["replay", "youtube"] : null
+      });
 
     const bubbles = placed.map(p => {
       const seenKeyOf = c => c.entryKind === "youtube" ? (c.primaryBroadcast?.id || "") : (c.broadcast?.id || "");
@@ -3790,8 +3959,9 @@
         lastX: members.at(-1).x,
         x: featured.x,
         left: p.left,
-        width: bubbleWidth,
+        width: effBubbleWidth,
         end: p.end,
+        row: p.row || 0,
         group: members.length > 1,
         selected: members.some(isItemSelected),
         thumbnail: featured.thumbObj || null,
@@ -3806,14 +3976,18 @@
     });
 
     const hasImages = bubbles.some(b => b.thumbUrl || b.thumbnail);
-    const frameWidth = Math.max(68, bubbleWidth - 6);
+    const frameWidth = Math.max(68, effBubbleWidth - 6);
     const imageHeight = Math.round(frameWidth * 9 / 16);
-    const cardHeight = hasImages ? imageHeight + 36 : 34;
+    const cardHeight = hasImages ? imageHeight + (useStagger ? 30 : 36) : 34;
+    const rowCount = bubbles.length ? (Math.max(...bubbles.map(b => b.row || 0)) + 1) : 0;
+    const rowGap = rowCount > 1 ? 6 : 0;
     for (const bubble of bubbles) {
       bubble.imageHeight = bubble.thumbUrl ? imageHeight : 0;
       bubble.frameWidth = frameWidth;
       bubble.cardHeight = cardHeight;
+      bubble.top = (bubble.row || 0) * (cardHeight + rowGap);
     }
+    const bubbleHeight = bubbles.length ? (rowCount * cardHeight + Math.max(0, rowCount - 1) * rowGap + 14) : 0;
 
     const editCoveredBroadcastIds = new Set(editDrawable.map(c => c.primaryBroadcast?.id).filter(Boolean));
     const filteredReplayPoints = broadcastCandidates.filter(b =>
@@ -3827,10 +4001,10 @@
     return {
       points,
       bubbles,
-      bubbleHeight: bubbles.length ? cardHeight + 16 : 0,
+      bubbleHeight,
       cardHeight,
       pointHeight: 44,
-      rows: bubbles.length ? 1 : 0,
+      rows: rowCount,
       candidateCount: totalCandidates,
       replayCount: primaryBroadcasts.length,
       editCount: primaryEditCount,
@@ -3888,11 +4062,10 @@
     return ticks;
   }
   function isWutheringStoryEvent(event, model = null) {
-    const storyIds = taxSet(model, "timelineStoryEventIds");
     const storyRules = taxObj(model, "storyActivityRules");
     const primary = Object.entries(storyRules).find(([, r]) => r?.isPrimaryStory)?.[0] || "";
     if (primary) return event?.id === primary;
-    return storyIds.has(event?.id || "") || Boolean(event?.isStory) || event?.activityType === "story";
+    return false;
   }
   function classifyTopicGroup(ev, model = null) {
     if (!ev) return "server_tournament";
@@ -4223,7 +4396,7 @@
   }
   const apiRef = { metricTypes, title, resolveBroadcastCardTitle, why, categoryLabel, categoryNames, hasCategory, categoryAliasesFor, categoryChapter, approvedPreviewOrigin, imagePath, thumbnailFor, scenes, knownMetric, metricForDisplay, metrics, normalize, stateFromQuery, queryFromState,
     withChannelPack,
-    seekSec, isUnplayableDeadVideo, youtubeThumbUrl, compactThumbUrl, cardThumbSrcset, youtubeThumbSrcset, resolveIntervalEditUrl, resolveIntervalSourceUrl, normalizeDisplayRole, isUsableWatchProse, conciseWatchContext, resolveTargetVideo,
+    seekSec, hasPlayableChzzkVod, isUnplayableDeadVideo, youtubeThumbUrl, compactThumbUrl, cardThumbSrcset, youtubeThumbSrcset, resolveIntervalEditUrl, resolveIntervalSourceUrl, normalizeDisplayRole, isUsableWatchProse, conciseWatchContext, resolveTargetVideo,
     collectEdits, collectShorts, collectReplays, replayUploadsInScope, computeConcaveAnnualKeyBudget, editBroadcastDates, describeEditDate, editInPeriod, editMatchesCategory, editMatchesScope, filterScopedEdits, categoryFacetCounts, emptyRecoveryOptions,
     DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, isEffectiveAllRecords, useAllReplaysInScope, useAllEditsInScope,
     resolveWatchpartyFlag, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, hasEditPopularitySignal, hasShortPopularitySignal, hasBroadcastPopularitySignal, isContentCuratedBroadcast, isContentCuratedEdit, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, resolveEditDisplayMap,

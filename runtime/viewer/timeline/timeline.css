@@ -2447,6 +2447,47 @@ dialog.mt-day-modal::backdrop {
   text-decoration: none;
 }
 .mt-pop-period-btn:hover { border-color: var(--accent); color: var(--accent); }
+.mt-origin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.mt-origin-actions .secondary-link,
+.mt-jump-origin-btn,
+.mt-origin-cal-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.mt-origin-actions .secondary-link:hover,
+.mt-jump-origin-btn:hover,
+.mt-origin-cal-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.mt-origin-actions .secondary-link:focus-visible,
+.mt-jump-origin-btn:focus-visible,
+.mt-origin-cal-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .mt-pop-period-btn.is-primary {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -2966,4 +3007,39 @@ dialog.mt-day-modal::backdrop {
     height: 14px;
     border-top-width: 3px;
   }
+}
+
+@media (min-width: 1120px) and (max-width: 1720px) {
+  .mt-header {
+    flex-wrap: nowrap;
+    gap: 6px 8px;
+    padding: 8px 12px;
+  }
+  .mt-header-left, .mt-header-center, .mt-header-actions {
+    flex-wrap: nowrap;
+    gap: 5px;
+    min-width: 0;
+  }
+  .mt-brand > strong { font-size: 16px; }
+  .mt-brand-by { display: none; }
+  .mt-nav-tab {
+    min-height: 30px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .mt-period-switch span {
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+  .mt-period-label { font-size: 10.5px; white-space: nowrap; }
+  .mt-cutoff-note {
+    display: none;
+  }
+  .mt-combo-trigger {
+    max-width: 110px;
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+  .mt-search-box input { width: 96px; }
+  .mt-header-actions { flex-shrink: 0; }
 }

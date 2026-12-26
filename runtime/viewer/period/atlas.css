@@ -282,3 +282,6 @@
   .time-atlas .atlas-missing-range { border: 1px dashed GrayText; }
   .time-atlas .heat-cell .response-bar { background: CanvasText; }
 }
+
+:root[data-theme='light'] .time-atlas .atlas-bubble-more { color: #ffd494; }
+:root[data-theme='light'] .time-atlas .atlas-bubble-more:hover { background: var(--accent); color: #fffdf8; border-color: var(--accent); }

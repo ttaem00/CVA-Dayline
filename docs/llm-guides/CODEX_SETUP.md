@@ -1,10 +1,10 @@
-# Codex에서 CVA-Dayline 1.0.3 시작하기
+# Codex에서 CVA-Dayline 1.1.0 시작하기
 
 ## 채널 주소로 1년 결산 열기
 
-> 이 폴더의 CVA-Dayline 1.0.3으로 최근 1년 방송 달력을 만들어 줘.
+> 이 폴더의 CVA-Dayline 1.1.0으로 최근 1년 방송 달력을 만들어 줘.
 > 치지직 [채널 주소], 유튜브 편집본 [채널 주소], 유튜브 다시보기 [있으면 채널 주소].
-> 지금 대화에서 자막을 받기 전에 편집본 제목과 설명을 1년치 전체 방송 제목·변경 이력과 비교해 줘. 근거가 뚜렷하면 추정으로 연결하고, 다른 모델이나 유료 API는 쓰지 마. 달력을 열어 준 다음 Windows 달력 설치와 자동 갱신 등록을 각각 물어봐.
+> 지금 대화에서 자막을 받기 전에 편집본 제목과 설명을 1년치 전체 방송 제목·변경 이력과 비교해 원방송을 연결하고, 대회·서버·합방·같이보기·스토리(`#map-events`) 분류까지 첫 회에 함께 정리해 줘. 다른 모델이나 유료 API는 쓰지 마. 달력·카페 대문·기간 탐색·타임라인과 달력 구독을 열어 준 다음 Windows 달력 설치와 자동 갱신 등록을 각각 물어봐.
 
 다시보기 전용 채널이 없다면 해당 주소를 생략하세요. 같은 채널 주소를 두 번 넣지 마세요. [수집 범위와 자막 연결 기준](../../README.md#quickstart)을 먼저 확인하세요. 첫 결과는 실제 방송 달력입니다. 기록 찾기·기간 탐색·타임라인에서도 같은 기간이 열려야 합니다.
 
@@ -12,7 +12,7 @@
 
 ## 플러그인 연결하기 (선택)
 
-처음이라면 [공식 배포본](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.0.3)을 준비하세요. 설치된 도구의 버전과 권한에 따라 명령이 달라질 수 있습니다. 플러그인 연결 없이도 아래 직접 실행 방법을 쓸 수 있습니다.
+처음이라면 [공식 배포본](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.1.0)을 준비하세요. 설치된 도구의 버전과 권한에 따라 명령이 달라질 수 있습니다. 플러그인 연결 없이도 아래 직접 실행 방법을 쓸 수 있습니다.
 
 Windows에서는 루트의 `.\dayline.ps1`로 무결성 검사와 실행 환경 준비를 함께 처리합니다. 다른 환경에서는 Node.js 22.13 이상과 npm, 검사에 사용할 Python 3.10 이상을 확인합니다. 달력을 만들 때는 플러그인 등록 없이도 [DAYLINE 실행 지침](../../skills/cva-dayline/SKILL.md)을 사용할 수 있습니다.
 
@@ -32,8 +32,10 @@ codex plugin add cva-dayline@cva-dayline
 `../my-channel`은 패키지 밖의 채널별 작업 폴더입니다. 채널마다 다른 폴더를 사용하세요. 다시보기 전용 채널이 없으면 `--youtube-vod`와 그 주소를 함께 빼세요. 특정 연도는 `--year 2025`처럼 지정합니다. 최근 90일이 포함되면 CHHEZ 이력도 확인합니다. 제외하려면 `--history off`를 붙이세요.
 
 ```sh
-node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --youtube-vod "다시보기채널주소" --youtube-mode fast --review --serve --auto-resume
+node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --youtube-vod "다시보기채널주소" --auto-curate --review --serve --auto-resume
 ```
+
+> 유튜브 채널이 있으면 기본값으로 **1순위 Google 로그인 원클릭 연결(전용 무료 읽기 연결 자동 준비·기존 프로젝트 보호)**을 먼저 안내해 800편+ 전수 수집을 보장합니다. 연결을 건너뛰거나 불가·할당량 초과·미수집 잔여 시 자동으로 **`2순위 yt-dlp` → `3순위 내장 스크립트 직접 수집` → `4순위 공개 RSS 피드` → `5순위 AI(LLM) 직접 수집(youtube-missing-export → youtube-import / youtube-llm-collect)`** 순으로 폴백합니다. (강제 무로그인 실행은 `--youtube-mode fast --no-youtube-prompt`.)
 
 `--serve`에서 처음으로 `ready`가 나오면 `links.calendar`의 전체 주소를 여세요. `no_records`에 `links.progress`가 있으면 그 주소에서 Studio의 수집 상태를 확인하세요. `statusUrl`은 같은 상태를 JSON으로 보여 줍니다. `youtubeResume`이 남아 있으면 명령을 중복 실행하지 말고 후속 결과를 기다리세요. `workspace`에 나온 **작업 폴더의 전체 경로**를 보관하세요. `links.search`, `links.period`, `links.timeline`은 같은 기간의 기록 찾기, 기간 탐색, 타임라인 주소입니다.
 

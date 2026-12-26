@@ -1395,3 +1395,469 @@ export async function enrichYoutubeVideoPublicMetadata(videoId, {
     ? { ...parsed, sourceId: parsed.sourceId || 'public_watch' }
     : { unavailable: false, videoId, playbackStatus: 'unverified' };
 }
+
+export function parseClockDurationSeconds(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s || /\b(?:LIVE|UPCOMING|SHORTS|PREMIERE)\b|라이브|예정|쇼츠/i.test(s)) return null;
+  const clock = s.match(/^(\d{1,3}):([0-5]\d)(?::([0-5]\d))?$/);
+  if (clock) {
+    if (clock[3] !== undefined) {
+      return Number(clock[1]) * 3600 + Number(clock[2]) * 60 + Number(clock[3]);
+    }
+    return Number(clock[1]) * 60 + Number(clock[2]);
+  }
+  return null;
+}
+
+function readTextRun(obj) {
+  if (!obj) return '';
+  if (typeof obj === 'string') return obj.trim();
+  if (typeof obj.simpleText === 'string') return obj.simpleText.trim();
+  if (typeof obj.content === 'string') return obj.content.trim();
+  if (Array.isArray(obj.runs)) {
+    return obj.runs.map((r) => String(r?.text || '')).join('').trim();
+  }
+  return '';
+}
+
+const DIRECT_CHALLENGE_HEAD_RE = /<form[^>]+(?:\/sorry\/|id=["']captcha-form)|<title>[^<]*(?:unusual traffic|before you continue to youtube)|class=["']g-recaptcha["']|비정상적인\s*트래픽|detected unusual traffic/i;
+
+export function extractYoutubeTabInitialData(html = '') {
+  const src = String(html || '');
+  const head = src.slice(0, 32_768);
+  if (DIRECT_CHALLENGE_HEAD_RE.test(head)) {
+    return { blocked: 'listing_restricted', data: null, innertubeApiKey: '', innertubeContext: null };
+  }
+  const data = extractBalancedJsonAfter(src, 'var ytInitialData = ')
+    || extractBalancedJsonAfter(src, 'ytInitialData = ')
+    || extractBalancedJsonAfter(src, '"ytInitialData":');
+  const keyMatch = src.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/);
+  const innertubeApiKey = keyMatch ? keyMatch[1] : '';
+  const innertubeContext = extractBalancedJsonAfter(src, '"INNERTUBE_CONTEXT":');
+  return {
+    blocked: null,
+    data: data && typeof data === 'object' ? data : null,
+    innertubeApiKey,
+    innertubeContext: innertubeContext && typeof innertubeContext === 'object' ? innertubeContext : null,
+  };
+}
+
+function readDurationFromVideoRenderer(vr) {
+  const direct = parseClockDurationSeconds(readTextRun(vr?.lengthText));
+  if (direct != null) return direct;
+  const overlays = Array.isArray(vr?.thumbnailOverlays) ? vr.thumbnailOverlays : [];
+  for (const ov of overlays) {
+    const t = readTextRun(ov?.thumbnailOverlayTimeStatusRenderer?.text);
+    const parsed = parseClockDurationSeconds(t);
+    if (parsed != null) return parsed;
+  }
+  const acc = String(vr?.lengthText?.accessibility?.accessibilityData?.label || '');
+  if (acc) {
+    const hr = Number(acc.match(/(\d+)\s*(?:시간|hours?|hr)/i)?.[1] || 0);
+    const mn = Number(acc.match(/(\d+)\s*(?:분|minutes?|min)/i)?.[1] || 0);
+    const sc = Number(acc.match(/(\d+)\s*(?:초|seconds?|sec)/i)?.[1] || 0);
+    if (hr || mn || sc) return hr * 3600 + mn * 60 + sc;
+  }
+  return null;
+}
+
+function hasLiveOrUpcomingBadge(vr) {
+  if (vr?.upcomingEventData) return 'is_upcoming';
+  const overlays = Array.isArray(vr?.thumbnailOverlays) ? vr.thumbnailOverlays : [];
+  for (const ov of overlays) {
+    const style = String(ov?.thumbnailOverlayTimeStatusRenderer?.style || '').toUpperCase();
+    if (style === 'LIVE') return 'is_live';
+    if (style === 'UPCOMING') return 'is_upcoming';
+  }
+  const badges = Array.isArray(vr?.badges) ? vr.badges : [];
+  for (const b of badges) {
+    const style = String(b?.metadataBadgeRenderer?.style || '').toUpperCase();
+    const label = String(b?.metadataBadgeRenderer?.label || '').toUpperCase();
+    if (style.includes('LIVE_NOW') || label === 'LIVE' || label === '실시간') return 'is_live';
+    if (style.includes('UPCOMING') || label === 'UPCOMING' || label === '공개 예정' || label === '최초 공개 예정') return 'is_upcoming';
+  }
+  return '';
+}
+
+export function collectEntriesFromYoutubeBrowsePayload(payload, {
+  channelId = '',
+  tabName = 'videos',
+  fromStreamsTab = false,
+  fromShortsTab = false,
+} = {}) {
+  const entries = [];
+  const excluded = [];
+  const continuations = [];
+  const seenIds = new Set();
+  const seenCont = new Set();
+
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+
+    const vr = node.videoRenderer || node.gridVideoRenderer;
+    if (vr && typeof vr === 'object') {
+      const videoId = String(vr.videoId || '').trim();
+      if (/^[A-Za-z0-9_-]{11}$/.test(videoId) && !seenIds.has(videoId)) {
+        seenIds.add(videoId);
+        const liveState = hasLiveOrUpcomingBadge(vr);
+        if (liveState) {
+          excluded.push({ videoId, bucket: 'live_or_upcoming', liveStatus: liveState });
+        } else {
+          const title = readTextRun(vr.title) || videoId;
+          const durationSeconds = readDurationFromVideoRenderer(vr);
+          const viewCount = parseObservedCount(readTextRun(vr.viewCountText) || readTextRun(vr.shortViewCountText), { allowZero: false });
+          const isShort = Boolean(fromShortsTab || /\/shorts\//i.test(String(vr.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url || '')));
+          entries.push({
+            videoId,
+            channelId,
+            title,
+            description: readTextRun(vr.descriptionSnippet),
+            url: isShort ? `https://www.youtube.com/shorts/${videoId}` : `https://www.youtube.com/watch?v=${videoId}`,
+            durationSeconds,
+            publishedAt: '',
+            publishedAtApproximate: false,
+            thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+            viewCount,
+            fromStreamsTab: Boolean(fromStreamsTab),
+            fromShortsTab: Boolean(fromShortsTab || isShort),
+            isShort,
+            liveStatus: fromStreamsTab ? 'was_live' : '',
+            actualStartTime: '',
+            sourceId: 'direct_script_backfill',
+          });
+        }
+      }
+    }
+
+    const reel = node.reelItemRenderer;
+    if (reel && typeof reel === 'object') {
+      const videoId = String(reel.videoId || '').trim();
+      if (/^[A-Za-z0-9_-]{11}$/.test(videoId) && !seenIds.has(videoId)) {
+        seenIds.add(videoId);
+        const title = readTextRun(reel.headline) || String(reel.accessibility?.accessibilityData?.label || '').trim() || videoId;
+        const viewCount = parseObservedCount(readTextRun(reel.viewCountText), { allowZero: false });
+        entries.push({
+          videoId,
+          channelId,
+          title,
+          description: '',
+          url: `https://www.youtube.com/shorts/${videoId}`,
+          durationSeconds: null,
+          publishedAt: '',
+          publishedAtApproximate: false,
+          thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          viewCount,
+          fromStreamsTab: false,
+          fromShortsTab: true,
+          isShort: true,
+          liveStatus: '',
+          actualStartTime: '',
+          sourceId: 'direct_script_backfill',
+        });
+      }
+    }
+
+    const slvm = node.shortsLockupViewModel;
+    if (slvm && typeof slvm === 'object') {
+      const rawId = String(
+        slvm.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId
+        || String(slvm.entityId || '').match(/shorts-shelf-item-([A-Za-z0-9_-]{11})/)?.[1]
+        || '',
+      ).trim();
+      if (/^[A-Za-z0-9_-]{11}$/.test(rawId) && !seenIds.has(rawId)) {
+        seenIds.add(rawId);
+        const title = readTextRun(slvm.overlayMetadata?.primaryText) || String(slvm.accessibilityText || '').trim() || rawId;
+        const viewCount = parseObservedCount(readTextRun(slvm.overlayMetadata?.secondaryText), { allowZero: false });
+        entries.push({
+          videoId: rawId,
+          channelId,
+          title,
+          description: '',
+          url: `https://www.youtube.com/shorts/${rawId}`,
+          durationSeconds: null,
+          publishedAt: '',
+          publishedAtApproximate: false,
+          thumbnailUrl: `https://i.ytimg.com/vi/${rawId}/hqdefault.jpg`,
+          viewCount,
+          fromStreamsTab: false,
+          fromShortsTab: true,
+          isShort: true,
+          liveStatus: '',
+          actualStartTime: '',
+          sourceId: 'direct_script_backfill',
+        });
+      }
+    }
+
+    const cont = node.continuationItemRenderer;
+    if (cont && typeof cont === 'object') {
+      const token = String(
+        cont.continuationEndpoint?.continuationCommand?.token
+        || cont.button?.buttonRenderer?.command?.continuationCommand?.token
+        || '',
+      ).trim();
+      if (token && !seenCont.has(token)) {
+        seenCont.add(token);
+        continuations.push(token);
+      }
+    }
+
+    for (const [key, val] of Object.entries(node)) {
+      if (key === 'videoRenderer' || key === 'gridVideoRenderer' || key === 'reelItemRenderer' || key === 'shortsLockupViewModel' || key === 'continuationItemRenderer') {
+        continue;
+      }
+      if (val && typeof val === 'object') walk(val);
+    }
+  };
+
+  walk(payload);
+  return { tabName, entries, excluded, continuations };
+}
+
+export async function scanYoutubeChannelTabsDirectHtml({
+  channelId,
+  cutoffMs,
+  maxPlaylistItems = 400,
+  annualScan = false,
+  includeShorts = true,
+  fetchFn = globalThis.fetch,
+  nowMs = Date.now(),
+  delayMs = 300,
+} = {}) {
+  if (!/^UC[A-Za-z0-9_-]{20,24}$/.test(String(channelId || ''))) {
+    throw new Error(`INVALID_YOUTUBE_CHANNEL_ID:${channelId}`);
+  }
+  const merged = new Map();
+  const excluded = new Set();
+  const temporary = new Set();
+  const excludedBuckets = new Map();
+  const excludedMeta = new Map();
+  const tabErrors = [];
+  const truncatedTabs = [];
+  const tabSlices = {};
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept-Language': 'ko-KR,ko;q=0.9',
+  };
+  const tabs = [
+    { name: 'videos', url: `https://www.youtube.com/channel/${channelId}/videos?hl=ko`, fromStreamsTab: false, fromShortsTab: false },
+    { name: 'streams', url: `https://www.youtube.com/channel/${channelId}/streams?hl=ko`, fromStreamsTab: true, fromShortsTab: false },
+    ...(includeShorts ? [{ name: 'shorts', url: `https://www.youtube.com/channel/${channelId}/shorts?hl=ko`, fromStreamsTab: false, fromShortsTab: true }] : []),
+  ];
+  const maxPages = Math.max(1, Math.ceil(Math.max(1, Number(maxPlaylistItems || 400)) / 30) + 2);
+  let haltedByBlock = false;
+
+  for (const tab of tabs) {
+    if (haltedByBlock) break;
+    const collectedTabIds = [];
+    const seenTabIds = new Set();
+    let truncated = false;
+    let missingTab = false;
+    try {
+      const res = await fetchFn(tab.url, {
+        headers,
+        credentials: 'omit',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(20_000),
+      });
+      const status = Number(res?.status || 0);
+      if (status === 404) {
+        await res.body?.cancel?.().catch(() => {});
+        missingTab = true;
+        tabSlices[tab.name] = {
+          start: 1,
+          end: 1,
+          nextStart: 1,
+          fetchedCount: 0,
+          processedCount: 0,
+          truncated: false,
+          done: true,
+          missingTab: true,
+          sliceIds: [],
+          firstEntryId: '',
+          lastEntryId: '',
+        };
+        continue;
+      }
+      if (status >= 300 && status < 400) {
+        const loc = String(res.headers?.get?.('location') || '');
+        await res.body?.cancel?.().catch(() => {});
+        if (/\/sorry\/|consent\.youtube\.com|accounts\.google\.com/i.test(loc)) {
+          tabErrors.push(listingBlock(tab.name, 'listing_restricted', nowMs, loc));
+          haltedByBlock = true;
+          break;
+        }
+        tabErrors.push({ tab: tab.name, error: `direct_http_${status}` });
+        continue;
+      }
+      if (status === 401 || status === 403 || status === 429) {
+        const retryHeader = res.headers?.get?.('retry-after');
+        const bodyHead = retryHeader ? `Retry-After: ${retryHeader}` : '';
+        await res.body?.cancel?.().catch(() => {});
+        tabErrors.push(listingBlock(tab.name, `listing_${status}`, nowMs, bodyHead));
+        haltedByBlock = true;
+        break;
+      }
+      if (!res?.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        tabErrors.push({ tab: tab.name, error: `direct_http_${status}` });
+        continue;
+      }
+      const html = await res.text();
+      const extracted = extractYoutubeTabInitialData(html);
+      if (extracted.blocked) {
+        tabErrors.push(listingBlock(tab.name, extracted.blocked, nowMs, 'challenge_detected'));
+        haltedByBlock = true;
+        break;
+      }
+      if (!extracted.data) {
+        tabErrors.push({ tab: tab.name, error: 'direct_missing_initial_data' });
+        continue;
+      }
+
+      const absorbPayload = (payload) => {
+        const parsed = collectEntriesFromYoutubeBrowsePayload(payload, {
+          channelId,
+          tabName: tab.name,
+          fromStreamsTab: tab.fromStreamsTab,
+          fromShortsTab: tab.fromShortsTab,
+        });
+        let added = 0;
+        for (const ex of parsed.excluded) {
+          excluded.add(ex.videoId);
+          temporary.add(ex.videoId);
+          excludedBuckets.set(ex.videoId, ex.bucket || 'live_or_upcoming');
+          excludedMeta.set(ex.videoId, {
+            channelId,
+            fromStreamsTab: Boolean(tab.fromStreamsTab),
+            fromShortsTab: Boolean(tab.fromShortsTab),
+          });
+          merged.delete(ex.videoId);
+        }
+        for (const entry of parsed.entries) {
+          if (excluded.has(entry.videoId)) continue;
+          if (!seenTabIds.has(entry.videoId)) {
+            seenTabIds.add(entry.videoId);
+            collectedTabIds.push(entry.videoId);
+            added += 1;
+          }
+          const existing = merged.get(entry.videoId);
+          const markedShort = Boolean(existing?.isShort || entry.isShort || tab.fromShortsTab);
+          merged.set(entry.videoId, {
+            ...existing,
+            ...entry,
+            durationSeconds: entry.durationSeconds ?? existing?.durationSeconds ?? null,
+            viewCount: entry.viewCount ?? existing?.viewCount ?? null,
+            fromStreamsTab: Boolean(existing?.fromStreamsTab || tab.fromStreamsTab),
+            fromShortsTab: Boolean(existing?.fromShortsTab || tab.fromShortsTab || markedShort),
+            isShort: markedShort,
+            sourceId: 'direct_script_backfill',
+          });
+        }
+        return { added, continuations: parsed.continuations };
+      };
+
+      const initialPage = absorbPayload(extracted.data);
+      let contQueue = [...initialPage.continuations];
+      let page = 1;
+      const canPaginate = Boolean(extracted.innertubeApiKey && extracted.innertubeContext);
+      while (canPaginate && contQueue.length > 0 && collectedTabIds.length < maxPlaylistItems && page < maxPages) {
+        const token = contQueue.shift();
+        await sleep(delayMs);
+        const browseRes = await fetchFn(
+          `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(extracted.innertubeApiKey)}`,
+          {
+            method: 'POST',
+            headers: {
+              ...headers,
+              'Content-Type': 'application/json',
+            },
+            credentials: 'omit',
+            redirect: 'manual',
+            body: JSON.stringify({
+              context: extracted.innertubeContext,
+              continuation: token,
+            }),
+            signal: AbortSignal.timeout(20_000),
+          },
+        );
+        const bStatus = Number(browseRes?.status || 0);
+        if (bStatus === 401 || bStatus === 403 || bStatus === 429) {
+          const retryHeader = browseRes.headers?.get?.('retry-after');
+          const bodyHead = retryHeader ? `Retry-After: ${retryHeader}` : '';
+          await browseRes.body?.cancel?.().catch(() => {});
+          tabErrors.push(listingBlock(tab.name, `listing_${bStatus}`, nowMs, bodyHead));
+          haltedByBlock = true;
+          break;
+        }
+        if (!browseRes?.ok) {
+          await browseRes.body?.cancel?.().catch(() => {});
+          break;
+        }
+        const bJson = await browseRes.json().catch(() => null);
+        if (!bJson || typeof bJson !== 'object') break;
+        const nextPage = absorbPayload(bJson);
+        page += 1;
+        if (nextPage.added === 0) break;
+        for (const t of nextPage.continuations) {
+          if (!contQueue.includes(t)) contQueue.push(t);
+        }
+      }
+
+      truncated = !haltedByBlock && contQueue.length > 0 && collectedTabIds.length >= maxPlaylistItems;
+      if (truncated) truncatedTabs.push(tab.name);
+      tabSlices[tab.name] = {
+        start: 1,
+        end: Math.max(1, collectedTabIds.length),
+        nextStart: Math.max(1, collectedTabIds.length + 1),
+        fetchedCount: collectedTabIds.length,
+        processedCount: collectedTabIds.length,
+        truncated,
+        done: !haltedByBlock && !truncated,
+        ...(missingTab ? { missingTab: true } : {}),
+        sliceIds: collectedTabIds,
+        firstEntryId: collectedTabIds[0] || '',
+        lastEntryId: collectedTabIds.at(-1) || '',
+      };
+    } catch (err) {
+      const error = err?.message || String(err);
+      const stopReason = youtubeListingStopReason(error);
+      tabSlices[tab.name] = {
+        start: 1,
+        end: 1,
+        nextStart: 1,
+        fetchedCount: collectedTabIds.length,
+        processedCount: 0,
+        truncated: false,
+        done: false,
+        errored: true,
+        blocked: Boolean(stopReason),
+        sliceIds: collectedTabIds,
+      };
+      tabErrors.push(stopReason ? listingBlock(tab.name, stopReason, nowMs, error) : { tab: tab.name, error });
+      if (stopReason) {
+        haltedByBlock = true;
+        break;
+      }
+    }
+  }
+
+  // Note: cutoffMs is respected later during watch metadata enrichment in sync.mjs since tab listings lack exact timestamps.
+  void cutoffMs;
+  void annualScan;
+
+  return {
+    entries: [...merged.values()],
+    ...(excluded.size ? { excludedVideoIds: [...excluded] } : {}),
+    ...(excludedBuckets.size ? { excludedBuckets: Object.fromEntries(excludedBuckets) } : {}),
+    ...(excludedMeta.size ? { excludedMeta: Object.fromEntries(excludedMeta) } : {}),
+    tabErrors,
+    truncatedTabs,
+    tabSlices,
+    sourceId: 'direct_script_backfill',
+  };
+}

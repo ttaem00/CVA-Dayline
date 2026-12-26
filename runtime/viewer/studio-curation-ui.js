@@ -2043,6 +2043,248 @@ export function mountStudioCurationTabs({
     }
     artCard.append(artGrid);
     artworkContainer.append(artCard);
+
+    if (mode === 'local-loopback') {
+      const brand = overview.channelBranding || {};
+      const brandCard = el('section', 'studio-section-card studio-branding-section');
+      const brandHead = el('div', 'studio-artwork-heading');
+      brandHead.append(el('h3', '', '채널 브랜딩 · 배너 · 카페 대문 꾸미기'));
+      const cafePreviewLink = el('a', 'secondary', '카페 대문 미리보기 ↗');
+      cafePreviewLink.href = '../cafe.html';
+      cafePreviewLink.target = '_blank';
+      cafePreviewLink.rel = 'noopener noreferrer';
+      brandHead.append(cafePreviewLink);
+      brandCard.append(brandHead);
+      brandCard.append(el('p', 'quiet', '치지직·유튜브에서 자동으로 가져온 프로필 아이콘과 채널 링크, 상단 배너 모양, 네이버 카페 대문 탭 이름을 여기서 바로 바꿀 수 있습니다.'));
+
+      const bForm = el('form', 'studio-dialog-fields');
+      const wrapB = (txt, node) => { const l = el('label', '', txt); l.append(node); return l; };
+
+      let draftAvatar = String(brand.brandAvatar || '');
+      let draftSticker = String(brand.heroSticker || '');
+      let draftTitleImg = String(brand.heroSkin?.titleImage || '');
+      let draftActorSrc = String(brand.heroSkin?.actors?.[0]?.src || '');
+
+      const avatarRow = el('div', 'studio-action-row');
+      avatarRow.style.justifyContent = 'flex-start';
+      avatarRow.style.borderTop = '0';
+      const avatarPrev = el('img', 'studio-artwork-preview');
+      avatarPrev.style.width = '56px';
+      avatarPrev.style.height = '56px';
+      avatarPrev.style.borderRadius = '14px';
+      avatarPrev.style.objectFit = 'cover';
+      avatarPrev.alt = '';
+      const syncAvatarPrev = () => {
+        if (draftAvatar && draftAvatar.startsWith('./images/')) avatarPrev.src = imageBase + draftAvatar.slice('./images/'.length);
+        else if (draftAvatar) avatarPrev.src = '../' + draftAvatar.replace(/^\.\//, '');
+        else avatarPrev.src = '../assets/dayline-symbol.svg';
+      };
+      syncAvatarPrev();
+      const avatarFile = el('input');
+      avatarFile.type = 'file';
+      avatarFile.accept = 'image/png,image/jpeg,image/webp';
+      avatarFile.addEventListener('change', async () => {
+        const f = avatarFile.files?.[0];
+        if (!f) return;
+        try {
+          onStatus('프로필 아이콘을 올리고 있습니다.');
+          const { imageId } = await uploadImageFn(f, 'channel-avatar');
+          draftAvatar = `./images/${imageId}`;
+          syncAvatarPrev();
+          onStatus('아이콘을 불러왔습니다. 아래 [브랜딩 저장 · 바로 반영]을 눌러 적용하세요.');
+        } catch (err) {
+          onStatus(toKoreanStudioError(err, '프로필 아이콘을 올리지 못했습니다.'), true);
+        }
+      });
+      const resetAvatarBtn = el('button', 'secondary', '기본 아이콘 사용');
+      resetAvatarBtn.type = 'button';
+      resetAvatarBtn.addEventListener('click', () => {
+        draftAvatar = '';
+        syncAvatarPrev();
+      });
+      avatarRow.append(avatarPrev, wrapB('프로필 아이콘 변경', avatarFile), resetAvatarBtn);
+
+      const descIn = el('input');
+      descIn.maxLength = 200;
+      descIn.value = String(brand.description || '');
+      descIn.placeholder = '예: 매일 저녁 7시 종합 게임 방송 일정과 다시보기';
+
+      const ytUrlIn = el('input');
+      ytUrlIn.type = 'url';
+      ytUrlIn.value = String(brand.links?.youtubeUrl || '');
+      ytUrlIn.placeholder = 'https://www.youtube.com/@handle';
+      const ytLblIn = el('input');
+      ytLblIn.maxLength = 32;
+      ytLblIn.value = String(brand.links?.youtubeLabel || 'YouTube');
+
+      const rpUrlIn = el('input');
+      rpUrlIn.type = 'url';
+      rpUrlIn.value = String(brand.links?.replayUrl || '');
+      rpUrlIn.placeholder = 'https://www.youtube.com/@replay';
+      const rpLblIn = el('input');
+      rpLblIn.maxLength = 32;
+      rpLblIn.value = String(brand.links?.replayLabel || '풀 다시보기');
+
+      const cfUrlIn = el('input');
+      cfUrlIn.type = 'url';
+      cfUrlIn.value = String(brand.links?.cafeUrl || '');
+      cfUrlIn.placeholder = 'https://cafe.naver.com/...';
+      const cfLblIn = el('input');
+      cfLblIn.maxLength = 32;
+      cfLblIn.value = String(brand.links?.cafeLabel || '팬카페');
+
+      const heroSel = el('select');
+      for (const [val, txt] of [
+        ['default', '기본 배너 (채널명 타이포 + 선택 스티커 이미지)'],
+        ['illustrated', '커스텀 일러스트 배너 (타이틀 이미지 + 캐릭터 이미지)'],
+      ]) {
+        const o = el('option', '', txt);
+        o.value = val;
+        heroSel.append(o);
+      }
+      heroSel.value = brand.heroSkin?.variant === 'illustrated' ? 'illustrated' : 'default';
+
+      const makeUploadHelper = (labelText, onDone, clearFn) => {
+        const row = el('div', 'studio-action-row');
+        row.style.justifyContent = 'flex-start';
+        row.style.borderTop = '0';
+        const inp = el('input');
+        inp.type = 'file';
+        inp.accept = 'image/png,image/jpeg,image/webp';
+        inp.addEventListener('change', async () => {
+          const f = inp.files?.[0];
+          if (!f) return;
+          try {
+            onStatus(`${labelText} 파일을 올리고 있습니다.`);
+            const { imageId } = await uploadImageFn(f, labelText);
+            onDone(`./images/${imageId}`);
+            onStatus(`${labelText} 이미지를 준비했습니다. 저장 버튼을 눌러 반영하세요.`);
+          } catch (err) {
+            onStatus(toKoreanStudioError(err, `${labelText} 업로드에 실패했습니다.`), true);
+          }
+        });
+        const clr = el('button', 'secondary', '지우기');
+        clr.type = 'button';
+        clr.addEventListener('click', () => { clearFn(); inp.value = ''; });
+        row.append(wrapB(labelText, inp), clr);
+        return row;
+      };
+
+      const defaultExtra = el('div', '');
+      defaultExtra.append(makeUploadHelper('배너 우측 스티커 PNG (선택)', (p) => { draftSticker = p; }, () => { draftSticker = ''; }));
+      const illExtra = el('div', '');
+      illExtra.append(
+        makeUploadHelper('커스텀 타이틀 이미지', (p) => { draftTitleImg = p; }, () => { draftTitleImg = ''; }),
+        makeUploadHelper('커스텀 캐릭터 이미지', (p) => { draftActorSrc = p; }, () => { draftActorSrc = ''; }),
+      );
+      const syncHeroFields = () => {
+        const isIll = heroSel.value === 'illustrated';
+        defaultExtra.hidden = isIll;
+        illExtra.hidden = !isIll;
+      };
+      heroSel.addEventListener('change', syncHeroFields);
+      syncHeroFields();
+
+      const tabEditIn = el('input');
+      tabEditIn.maxLength = 24;
+      tabEditIn.value = String(brand.cafe?.videoTabLabels?.edited || '편집 영상');
+      const tabReplayIn = el('input');
+      tabReplayIn.maxLength = 24;
+      tabReplayIn.value = String(brand.cafe?.videoTabLabels?.replays || '풀 다시보기');
+      const tabChzzkIn = el('input');
+      tabChzzkIn.maxLength = 24;
+      tabChzzkIn.value = String(brand.cafe?.videoTabLabels?.chzzk || '치지직');
+
+      const tabRow = el('div', 'studio-inline-form');
+      tabRow.append(
+        wrapB('카페 탭 1 (편집본)', tabEditIn),
+        wrapB('카페 탭 2 (풀 다시보기)', tabReplayIn),
+        wrapB('카페 탭 3 (치지직)', tabChzzkIn),
+      );
+
+      const bActions = el('div', 'studio-action-row');
+      const copyEmbedBtn = el('button', 'secondary', '카페 대문 삽입 주소 복사');
+      copyEmbedBtn.type = 'button';
+      copyEmbedBtn.addEventListener('click', async () => {
+        const pubBase = typeof getPublicBaseUrl === 'function' ? String(getPublicBaseUrl() || '').replace(/\/+$/, '') : '';
+        const cafeUrl = (pubBase || location.origin) + '/cafe.html';
+        try {
+          await navigator.clipboard?.writeText?.(cafeUrl);
+          onStatus(`카페 대문 주소를 복사했습니다: ${cafeUrl}`);
+        } catch {
+          onStatus(cafeUrl);
+        }
+      });
+      const saveBrandBtn = el('button', 'primary', '브랜딩 저장 · 바로 반영');
+      saveBrandBtn.type = 'submit';
+      bActions.append(copyEmbedBtn, saveBrandBtn);
+
+      bForm.append(
+        avatarRow,
+        wrapB('채널 한 줄 소개', descIn),
+        el('div', 'studio-inline-form'),
+      );
+      const linksRow1 = el('div', 'studio-inline-form');
+      linksRow1.append(wrapB('상단 유튜브 링크', ytUrlIn), wrapB('유튜브 버튼 이름', ytLblIn));
+      const linksRow2 = el('div', 'studio-inline-form');
+      linksRow2.append(wrapB('다시보기 채널 링크', rpUrlIn), wrapB('다시보기 버튼 이름', rpLblIn));
+      const linksRow3 = el('div', 'studio-inline-form');
+      linksRow3.append(wrapB('네이버 팬카페 링크', cfUrlIn), wrapB('팬카페 버튼 이름', cfLblIn));
+      bForm.append(
+        linksRow1,
+        linksRow2,
+        linksRow3,
+        wrapB('상단 배너 스타일', heroSel),
+        defaultExtra,
+        illExtra,
+        tabRow,
+        bActions,
+      );
+
+      bForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        saveBrandBtn.disabled = true;
+        try {
+          onStatus('채널 브랜딩 설정을 저장하고 있습니다.');
+          await postAction('studio/channel-branding', {
+            description: descIn.value.trim(),
+            brandAvatar: draftAvatar,
+            heroSticker: draftSticker,
+            links: {
+              youtubeUrl: ytUrlIn.value.trim(),
+              youtubeLabel: ytLblIn.value.trim() || 'YouTube',
+              replayUrl: rpUrlIn.value.trim(),
+              replayLabel: rpLblIn.value.trim() || '풀 다시보기',
+              cafeUrl: cfUrlIn.value.trim(),
+              cafeLabel: cfLblIn.value.trim() || '팬카페',
+            },
+            heroSkin: {
+              variant: heroSel.value,
+              titleImage: draftTitleImg,
+              actors: draftActorSrc ? [{ src: draftActorSrc, className: 'ttaem', alt: '' }] : [],
+            },
+            cafe: {
+              videoTabLabels: {
+                edited: tabEditIn.value.trim() || '편집 영상',
+                replays: tabReplayIn.value.trim() || '풀 다시보기',
+                chzzk: tabChzzkIn.value.trim() || '치지직',
+              },
+            },
+          });
+          await onMutated();
+          await refreshOverview();
+          onStatus('채널 브랜딩과 카페 대문 설정을 저장했습니다. 방송 달력을 새로고침해 확인하세요.');
+        } catch (err) {
+          onStatus(toKoreanStudioError(err, '브랜딩 설정 저장에 실패했습니다.'), true);
+        } finally {
+          saveBrandBtn.disabled = false;
+        }
+      });
+
+      brandCard.append(bForm);
+      artworkContainer.append(brandCard);
+    }
+
     if (typeof onOpenScheduleMeta === 'function') {
       const pageLook = el('section', 'studio-artwork-tools');
       const title = el('h3', '', '달력 모양');

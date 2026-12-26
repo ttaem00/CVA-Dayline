@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.0.3 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·Dayline Studio·합방 조율·바탕화면 위젯 도구" />
+  <img src="docs/assets/readme-hero.svg" width="1200" alt="CVA-Dayline 1.1.0 — 방송 일정과 다시보기를 한눈에 정리하는 스트리머 전용 달력·Dayline Studio·합방 조율·바탕화면 위젯 도구" />
 </p>
 
-<h1 align="center">CVA-Dayline 1.0.3</h1>
-<p align="center"><a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.0.3/CVA-Dayline-1.0.3.zip"><strong>1.0.3 다운로드</strong></a> · <a href="#quickstart">채널 주소로 시작하기</a> · <a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.0.3/SHA256SUMS.txt">SHA-256</a> · <a href="CHANGELOG.md">변경 내용</a></p>
-<p align="center"><strong>채널 주소를 알려주면 지난 1년의 방송이 DAYLINE 달력에 모입니다. 날짜별로 방송을 열고 기록을 찾거나 기간 탐색과 타임라인에서 한 해를 돌아보세요.</strong></p>
+<h1 align="center">CVA-Dayline 1.1.0</h1>
+<p align="center"><a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.1.0/CVA-Dayline-1.1.0.zip"><strong>1.1.0 다운로드</strong></a> · <a href="#quickstart">채널 주소로 시작하기</a> · <a href="https://github.com/ttaem00/CVA-Dayline/releases/download/v1.1.0/SHA256SUMS.txt">SHA-256</a> · <a href="CHANGELOG.md">변경 내용</a></p>
+<p align="center"><strong>채널 주소를 알려주면 프로필·링크 자동 브랜딩, 게임 대표 이미지, 대회·서버·합방·같이보기·스토리 자동 분류(<code>#map-events</code>)까지 한 번에 적용되어 DAYLINE 달력·카페 대문(<code>cafe.html</code>)이 완성됩니다.</strong></p>
 
 <p align="center">
   <a href="https://ttaem.com"><img src="docs/assets/cva-logo.svg" width="220" alt="TTaem CVA 원본 로고" /></a><br />
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="plugin.json"><img alt="버전-1.0.3" src="https://img.shields.io/badge/버전-1.0.3-EF9638?style=flat-square" /></a>
+  <a href="plugin.json"><img alt="버전-1.1.0" src="https://img.shields.io/badge/버전-1.1.0-EF9638?style=flat-square" /></a>
   <a href="#requirements"><img alt="Node.js 22.13+" src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square" /></a>
   <a href="#quickstart"><img alt="내장 SQLite 사용" src="https://img.shields.io/badge/저장소-내장%20SQLite-2563EB?style=flat-square" /></a>
   <a href="#cli-plugins"><img alt="AI 도구별 연결 안내" src="https://img.shields.io/badge/AI%20CLI-Codex%20·%20Claude%20·%20Antigravity%20·%20Gemini-8B5CF6?style=flat-square" /></a>
@@ -104,7 +104,10 @@
 
 | 화면 / 기능 | 제공 내용 |
 | --- | --- |
-| **방송 달력 · 검색 (`/`)** | 날짜별 예정 일정, 실시간 생방송 배너(`tags`·동접 추적), 종료 방송 카드, 유튜브 편집본·쇼츠 통합 조회 |
+| **방송 달력 · 검색 (`/`)** | 날짜별 예정 일정, 주간 일정·오늘 티켓, 실시간 생방송 배너(`tags`·동접 추적), 종료 방송 카드, 유튜브 편집본·쇼츠 통합 조회, 상단 채널 아이콘 버튼 |
+| **달력 구독 (`.ics` · JSON 피드)** | Google·Apple·Windows 기본 캘린더 자동 구독(`webcal://`·`.ics` 내려받기·URL 복사)과 합방 빈 시간 탐색용 `public-schedule.json` URL 복사·파일 내려받기 |
+| **네이버 카페 대문 (`/cafe.html`)** | 네이버 카페 임베드(`frame-ancestors` 허용)에 바로 넣을 수 있는 주간 일정·오늘 티켓·다시보기/편집본 전용 대문 화면 |
+| **채널 자동 브랜딩 & AI 활동 분류** | 치지직·유튜브 프로필/링크/소개 자동 구성, 게임 대표 이미지 자동 수집, `--auto-curate` 및 Studio 원클릭으로 대회·서버·합방·같이보기·스토리(`#map-events`)와 편집본 원방송 연결 자동 분류 |
 | **기간 탐색 (`/period/`)** | 채널 맞춤 수확체감 추천 점수(`scoring-profile`), 핵심 방송 캐러셀, 다시보기·편집 영상 양방향 비율 슬라이더 |
 | **연간 타임라인 (`/timeline/`)** | 1년 방송·서버·합방·대회·스토리 다중 레인 탐색, 전체 조망 미니 카드 실루엣 & FLIP 확대 전환 |
 | **자막으로 원방송 찾기** | 공개 자막이나 직접 보관한 VTT·SRT를 대조해 편집본의 원방송과 일치하는 장면을 찾습니다. |
@@ -123,7 +126,7 @@
 - **Windows**에서는 `.\dayline.ps1`이 패키지 파일을 검사하고 필요할 때 채널 폴더 옆에 Node.js를 준비합니다. 관리자 권한이나 전역 설정 변경은 필요 없습니다.
 - **그 외 환경**에서는 Node.js 22.13 이상과 npm을 사용합니다. `verify_release.py`로 검사하려면 Python 3.10 이상이 필요합니다.
 - 첫 실행에는 공개 채널과 도구 제공 사이트에 연결할 수 있어야 합니다. 도구를 내려받지 않으려면 `--no-tool-downloads`를 붙이세요. 이때 Windows에서는 Node.js 22.13 이상이 설치돼 있거나 채널 폴더 옆 `.dayline-tools`에 검증 가능한 휴대용 Node.js ZIP이 있어야 합니다. yt-dlp를 준비할 수 없으면 치지직 기록과 유튜브의 최근 공개 피드로 달력을 엽니다. 이 경우 유튜브의 연간 수집은 미완료로 남습니다.
-- 공개 자료로 1년 결산을 만들 때는 YouTube API 키가 필요 없습니다. YouTube Data API v3를 사용할 경우에만 별도로 준비하세요.
+- 유튜브 채널이 포함되면 **1순위(기본 권장) Google 로그인 원클릭 연결**(승인 시 기존 다른 프로젝트를 건드리지 않고 `cva-dayline-*` 전용 무료 Google Cloud 프로젝트 1개와 제한된 YouTube Data API v3 읽기 키를 자동 생성·재사용)로 봇 차단 없이 800편+ 1년 전수를 수 초 내에 수집합니다. `gcloud` 미설치·ToS 미동의·프로젝트 한도 초과·할당량 소진·미수집 잔여 시에는 자동으로 **`2순위 yt-dlp` → `3순위 내장 스크립트 직접 수집(공개 채널 탭 ytInitialData + Watch Player 파서)` → `4순위 공개 RSS 피드 + 자동 재개` → `5순위 AI(LLM) 직접 수집(youtube-missing-export → youtube-import / Studio 버튼)`** 순서로 폴백합니다. (CAPTCHA·`/sorry/` 우회·쿠키 읽기 금지, `oEmbed`·목록 실존 검증 통과 건만 반영.)
 - AI 검토에는 로컬 파일과 터미널을 사용할 수 있는 도구가 필요합니다. 공개 기록 수집과 달력 열기는 직접 실행할 수 있습니다.
 
 ---
@@ -135,9 +138,9 @@
 
 처음이라면 파일과 터미널을 쓸 수 있는 AI 도구에 아래 요청을 보내세요. 검증한 패키지를 이미 풀었다면 저장소 주소 대신 그 폴더를 지정하세요. 에이전트는 [실행 지침](skills/cva-dayline/SKILL.md)을 따라 별도 폴더에 달력을 만듭니다. 채팅만 가능한 환경에서는 로컬 실행이 지원되지 않습니다.
 
-> https://github.com/ttaem00/CVA-Dayline 의 1.0.3 패키지로 최근 1년 방송 달력을 만들어 줘.
+> https://github.com/ttaem00/CVA-Dayline 의 1.1.0 패키지로 최근 1년 방송 달력을 만들어 줘.
 > 치지직 [채널 주소], 유튜브 편집본 [채널 주소], 유튜브 다시보기 [있으면 채널 주소].
-> 원방송과 영상은 근거가 있을 때 연결하고, 달력을 열어 준 다음 Windows 달력 설치와 자동 갱신 등록을 각각 물어봐.
+> 별도 유료 API 없이 원방송-유튜브 다시보기·편집본 연결과 대회·서버·합방·같이보기·스토리(`#map-events`) 분류까지 첫 회에 같이 정리해 주고, 달력·카페 대문·기간 탐색·타임라인과 달력 구독을 열어 준 다음 Windows 달력 설치와 자동 갱신 등록을 각각 물어봐.
 
 다시보기 채널이 없으면 그 항목을 빼세요. 한 유튜브 채널에 두 종류의 영상이 섞여 있으면 편집본 주소 한 번만 적으세요. 채널이 제공하는 방송 이력 파일도 함께 줄 수 있습니다. 공개 채널을 찾을 수 없는 플랫폼은 직접 보관한 방송 기록 파일이 필요합니다.
 
@@ -160,8 +163,10 @@
 이미 달력이 열렸다면 같은 작업을 다시 시작하지 마세요. 압축을 푼 폴더에서 아래 명령을 실행합니다. Windows PowerShell에서 스크립트 실행이 허용되면 `node runtime/bin/cva-dayline.mjs` 부분을 `.\dayline.ps1`로 바꾸세요. 서명된 스크립트만 허용하는 등 실행 정책으로 제한된다면 정책을 유지하세요. 이 경우 [검증한 로컬 패키지](#verification)와 [공식 Node.js](https://nodejs.org/en/download) 22.13 이상을 사용해 아래 명령을 그대로 실행할 수 있습니다. `../my-channel`은 패키지 밖의 채널별 작업 폴더입니다. 다른 채널을 만들 때는 새 폴더를 지정하세요. 다시보기 전용 채널이 없다면 `--youtube-vod`와 그 주소를 함께 빼세요.
 
 ```sh
-node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --youtube-vod "다시보기채널주소" --youtube-mode fast --review --serve --auto-resume
+node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --youtube-vod "다시보기채널주소" --youtube-mode fast --auto-curate --review --serve --auto-resume
 ```
+
+`--auto-curate`를 붙이면 PC에 설치된 `codex`/`claude`/`gemini` CLI로 활동·스토리(`#map-events`)와 편집본 원방송 연결까지 한 번에 정리합니다(도구가 없으면 기본 규칙 기반 분류로 시작하며, 나중에 AI 대화나 Studio `자동화` 탭의 **✨ AI 활동·스토리 자동 분류** 버튼으로 실행할 수 있습니다).
 
 `--serve`에서 처음으로 `ready`가 나오면 **`links.calendar`의 전체 주소를 여세요.** 방송이 있는 마지막 달이 보입니다. `no_records`에 `links.progress`가 있으면 그 주소에서 Studio의 수집 상태를 확인하세요. `statusUrl`은 같은 상태를 JSON으로 보여 줍니다. `youtubeResume`이 남아 있으면 명령을 중복 실행하지 말고 후속 결과를 기다리세요.
 
@@ -206,7 +211,7 @@ CHHEZ의 CSV 요약과 같은 채널의 공개 시각별 이력을 대조합니�
 
 다시보기는 이번 기간에 게시돼도 원방송이 더 오래됐을 수 있습니다. `sources.replayDates.outsideRangeUnlinked`는 원방송 날짜가 모두 집계 시작일보다 이른 미연결 영상 수입니다. `pending`은 날짜가 없거나 이번 기간에 추가 확인할 영상 수입니다. 제목이나 게시 날짜만으로 휴방이나 원방송을 확정하지 않습니다.
 
-`--serve`로 온라인 수집(`--chzzk`, `--fetch-youtube`, `--fetch-captions`)을 실행하면 `--auto-resume`가 기본 활성화되며(단일 실행은 `--no-auto-resume`, 수집 경로는 `--youtube-mode <fast|instant|public|login|api|auto>` 및 호환 별칭 `trickle` 지정 가능), 방송 기록이 처음 확인되는 시점에 달력을 볼 수 있습니다. 첫 수집이 비었어도 자동 대기가 남아 있으면 수집 창을 유지하세요. 이후 기록이 복원되면 `--serve`가 달력 주소를 출력합니다. 수집 창을 열어 두면 첫날로 고정한 1년 범위에서 공개 영상과 라이브 목록을 계속 확인합니다. 쇼츠는 기본 수집에서 제외됩니다. 쇼츠도 원하면 처음 명령에 `--include-shorts`를 붙이세요. 최근 RSS 영상 수로 1년 수집을 마치지 않습니다. 비공개·회원 전용 영상은 대상에서 제외합니다. 영상 수에 따라 수일이 걸릴 수 있습니다.
+`--serve`로 온라인 수집(`--chzzk`, `--fetch-youtube`, `--fetch-captions`)을 실행하면 `--auto-resume`가 기본 활성화되며(단일 실행은 `--no-auto-resume`, 수집 경로는 `--youtube-mode <fast|instant|public|login|api|auto>` 및 호환 별칭 `trickle` 지정 가능), 방송 기록이 처음 확인되는 시점에 달력을 볼 수 있습니다. 첫 수집이 비었어도 자동 대기가 남아 있으면 수집 창을 유지하세요. 이후 기록이 복원되면 `--serve`가 달력 주소를 출력합니다. 수집 창을 열어 두면 첫날로 고정한 1년 범위에서 공개 영상과 라이브 목록을 계속 확인합니다. 원터치 실행 시 1년 전수 수집(`fast`), 쇼츠 포함(`--include-shorts` 기본 활성, 제외는 `--no-shorts`), CHHEZ 이력 보강, 게임 대표 이미지, AI 활동·스토리 분류 및 원방송 연결(`--auto-curate --full` 기본 활성)이 모두 기본값으로 켜집니다. 기간 탐색(`/period/`)과 타임라인(`/timeline/`)도 기본 `기간 전체 영상`으로 열리며 `추천 선별`로 전환할 수 있습니다. 최근 RSS 영상 수로 1년 수집을 마치지 않습니다. 비공개·회원 전용 영상은 대상에서 제외합니다. 영상 수에 따라 수일이 걸릴 수 있습니다.
 
 - 사용자 선택은 **공개 자료로 시작하기**(권장 기본 `--youtube-mode fast` 또는 빠른 목록 미리보기 `--youtube-mode instant`), **Google 계정 연결하기**(`--youtube-mode login`), **기존 API 키 사용하기**(`set-api-key` + `--youtube-mode api`)로 나뉩니다.
 - `--youtube-mode fast`: 슬라이스당 최대 800편씩 커서를 전진시키며 무키 상세정보를 약 250ms 간격으로 연속 보강합니다. 다음 슬라이스·재개 대기는 최소 30분, 요청 제한 시 최소 6시간과 서버가 지정한 시간 중 더 긴 시간을 기다립니다.
@@ -307,8 +312,8 @@ node runtime/bin/cva-dayline.mjs widget --workspace ../my-channel --build --port
 <a id="verification"></a>
 
 - 2026년 12월 16일에 버전 번호를 1.0.0으로 다시 시작했습니다. 이전 버전을 사용했다면 기존 채널 폴더를 백업하고 새 ZIP을 다른 폴더에 풀어 주세요. 기존 채널은 `node runtime/bin/cva-dayline.mjs recap --workspace "채널 폴더" --existing --serve`로 엽니다.
-- [릴리스 페이지](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.0.3)에서 ZIP과 SHA256SUMS.txt를 받으세요. Windows에서는 `Get-FileHash .\CVA-Dayline-1.0.3.zip`의 결과를 대조한 뒤 새 폴더에 압축을 푸세요.
-- `python verify_release.py`를 실행하면 파일 목록과 SHA-256, 버전(`1.0.3`), 출처 푸터와 일부 비밀키 패턴을 확인합니다. 공개하기 전에는 개인 정보나 비공개 자료가 없는지 별도로 확인하세요.
+- [릴리스 페이지](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.1.0)에서 ZIP과 SHA256SUMS.txt를 받으세요. Windows에서는 `Get-FileHash .\CVA-Dayline-1.1.0.zip`의 결과를 대조한 뒤 새 폴더에 압축을 푸세요.
+- `python verify_release.py`를 실행하면 파일 목록과 SHA-256, 버전(`1.1.0`), 출처 푸터와 일부 비밀키 패턴을 확인합니다. 공개하기 전에는 개인 정보나 비공개 자료가 없는지 별도로 확인하세요.
 - **웹 루트 격리**: `.env.local`(YouTube API 키), `.tools/`(`yt-dlp`), `state/dayline.sqlite`는 모두 웹 루트(`web/`) 밖에 저장되며 `.gitignore`로 Git 커밋이 차단됩니다.
 - **루프백 전용 바인딩 및 Studio 4-레이어 보호**: 로컬 HTTP 서버는 `127.0.0.1`에만 바인딩되고 `/studio/` · `/api/studio/*` 쓰기 요청은 루프백 소켓·`Host`·`Origin`/`Sec-Fetch-Site`·세션별 CSPRNG CSRF 토큰(`X-Dayline-Studio-Token`)을 모두 검증합니다. 정적 빌드(`export-static`)에는 Studio 파일이 0건입니다.
 - **위젯 유령 락 차단 & 네이버 카페 비접근 원칙**: Windows 위젯은 실제 인터랙티브 데스크톱(`WinSta0\Default`)에서만 단일 인스턴스 락을 점유하며, 네이버 카페 감시는 브라우저 쿠키와 스토리지에 절대 접근하지 않습니다.

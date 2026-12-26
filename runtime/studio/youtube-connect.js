@@ -54,7 +54,7 @@ async function initYoutubeConnectUi() {
     return n;
   }
 
-  // Header trigger button only (never auto-open login/modals on page entry)
+  // Header trigger button (mount cleanly on /period/, /timeline/, /studio/, or .cal-options on main / without squashing #header)
   const triggerBtn = el(
     'button',
     'yt-connect-btn',
@@ -62,10 +62,12 @@ async function initYoutubeConnectUi() {
       ? '유튜브 봇 제한 · API로 이어받기'
       : (initialStatus.phase === 'partial'
         ? '수집 일부 완료 · 상태 보기'
-        : (initialStatus.needsFullCollection ? '유튜브 연결 · 수집 상태' : '유튜브 수집 상태')),
+        : (!initialStatus.hasApiKey
+          ? '유튜브 API 연결 (권장)'
+          : (initialStatus.needsFullCollection ? '유튜브 연결 · 수집 상태' : '유튜브 수집 상태'))),
   );
   triggerBtn.type = 'button';
-  if (!initialStatus.needsFullCollection && initialStatus.phase !== 'partial') {
+  if (initialStatus.hasApiKey && !initialStatus.needsFullCollection && initialStatus.phase !== 'partial') {
     triggerBtn.classList.add('is-complete');
   }
 
@@ -75,7 +77,34 @@ async function initYoutubeConnectUi() {
     document.querySelector('.header-actions') ||
     document.querySelector('.preview-header-tools') ||
     document.querySelector('.studio-workbench-head');
+  const calOptionsTarget = !mountTarget ? document.querySelector('.cal-options') : null;
   if (mountTarget) mountTarget.prepend(triggerBtn);
+  else if (calOptionsTarget) calOptionsTarget.append(triggerBtn);
+
+  // Main / local-admin banner above .schedule-bill so 1-time API consent is immediately discoverable
+  let homeBar = null;
+  let homeBarText = null;
+  let homeBarPrimary = null;
+  let homeBarSecondary = null;
+  const isMainCalendarPage = document.body?.classList?.contains('dayline-calendar');
+  const scheduleBill = isMainCalendarPage ? document.querySelector('.calendar-stage .schedule-bill') : null;
+  if (isMainCalendarPage && scheduleBill?.parentNode) {
+    homeBar = el('aside', 'yt-connect-home-bar');
+    homeBar.setAttribute('aria-label', '유튜브 공식 API 연결 안내');
+    homeBar.hidden = true;
+    const copyWrap = el('div', 'yt-connect-home-copy');
+    const titleSpan = el('strong', 'yt-connect-home-title', '유튜브 전수 수집 연결');
+    homeBarText = el('span', 'yt-connect-home-desc', '');
+    copyWrap.append(titleSpan, homeBarText);
+    const btnWrap = el('div', 'yt-connect-home-actions');
+    homeBarPrimary = el('button', 'yt-action-primary yt-home-cta', 'Google 로그인으로 바로 연결');
+    homeBarPrimary.type = 'button';
+    homeBarSecondary = el('button', 'yt-action-secondary yt-home-cta', '수집 현황 · 자동 폴백 보기');
+    homeBarSecondary.type = 'button';
+    btnWrap.append(homeBarPrimary, homeBarSecondary);
+    homeBar.append(copyWrap, btnWrap);
+    scheduleBill.parentNode.insertBefore(homeBar, scheduleBill);
+  }
 
   // Build explicit modal dialog
   const dialog = el('dialog', 'yt-connect-dialog');
@@ -102,80 +131,65 @@ async function initYoutubeConnectUi() {
   const stagesList = el('ul', 'yt-stages-list');
   stagesSection.append(stagesList);
 
-  // Consent preview box before mutating GCP project / creating API key
+  // 1-click Google Account approval box (advanced project selection collapsed by default)
   const consentBox = el('section', 'yt-consent-box');
   consentBox.hidden = true;
-  const consentTitle = el('h3', 'yt-consent-title', 'Google Cloud 설정 전 확인 및 동의');
+  const consentTitle = el('h3', 'yt-consent-title', 'Google 계정 원클릭 연결 확인');
   const consentAccount = el('p', 'yt-consent-account', '');
+  const consentSummary = el('p', 'yt-consent-summary', '');
+  const consentAdvanced = el('details', 'yt-consent-advanced');
+  consentAdvanced.append(el('summary', '', '고급 설정 (사용할 프로젝트 직접 변경 · 세부 권한 보기)'));
   const consentSelect = el('select', 'yt-key-input');
   consentSelect.setAttribute('aria-label', '사용할 Google Cloud 프로젝트 선택');
   const consentActionsList = el('ul', 'yt-consent-actions-list');
+  consentAdvanced.append(consentSelect, consentActionsList);
   const consentBtnRow = el('div', 'yt-option-actions');
-  const btnConsentApprove = el('button', 'yt-action-primary', '동의하고 프로젝트 설정·수집 시작');
+  const btnConsentApprove = el('button', 'yt-action-primary', '승인하고 800편+ 전수 수집 시작');
   btnConsentApprove.type = 'button';
   const btnConsentCancel = el('button', 'yt-action-secondary', '취소');
   btnConsentCancel.type = 'button';
   consentBtnRow.append(btnConsentApprove, btnConsentCancel);
-  consentBox.append(consentTitle, consentAccount, consentSelect, consentActionsList, consentBtnRow);
+  consentBox.append(consentTitle, consentAccount, consentSummary, consentBtnRow, consentAdvanced);
 
   const optionsWrap = el('div', 'yt-connect-options');
 
-  const initialPreferApi = Boolean(initialStatus.hasApiKey || initialStatus.botLimited);
-  const initialBotTakeover = Boolean(initialStatus.botLimited && !initialStatus.hasApiKey);
-
-  // Card 1 (Default Recommended): 0-login 1-touch public collection
-  const cardB = el('section', 'yt-option-card' + (initialPreferApi ? '' : ' is-recommended'));
-  const headB = el('div', 'yt-option-head');
-  const badgeB = el('span', 'yt-option-badge', initialStatus.botLimited ? '일시 봇 제한 대기 중' : '권장 · 바로 시작');
-  headB.append(el('h3', 'yt-option-title', '1. 원터치 공개 자료 수집 (로그인 · API 키 불필요)'), badgeB);
-  const descB = el(
-    'p',
-    'yt-option-desc',
-    'Google 로그인, Cloud 프로젝트, API 키 설정 없이 버튼 한 번으로 최근 1년 공개 영상을 수집합니다. 요청 제한 시 중단 지점을 자동 저장해 이어서 수집하며, 로그인 없이도 모든 기록을 열람할 수 있습니다.',
-  );
-  const actionsB = el('div', 'yt-option-actions');
-  const btnOptB = el('button', initialBotTakeover ? 'yt-action-secondary' : 'yt-action-primary', '원터치로 1년 전체 수집');
-  btnOptB.type = 'button';
-  const btnOptC = el('button', 'yt-action-secondary', '빠른 목록 먼저 열기 (25초)');
-  btnOptC.type = 'button';
-  actionsB.append(btnOptB, btnOptC);
-  cardB.append(headB, descB, actionsB);
-
-  // Card 2 (Optional): Official YouTube Data API v3 / saved key fast-track
-  const cardA = el('section', 'yt-option-card' + (initialPreferApi ? ' is-recommended' : ''));
+  // Card 1 (Default Recommended — 1-Click Google Login Auto-Connect): Official YouTube Data API v3 / saved key
+  const cardA = el('section', 'yt-option-card is-recommended');
   const headA = el('div', 'yt-option-head');
   const badgeA = el(
     'span',
     'yt-option-badge',
-    initialStatus.hasApiKey ? '연결됨 · 원클릭 재수집' : (initialStatus.botLimited ? '봇 제한 즉시 해제 · 권장 전환' : '선택 사항 · 1회 프로젝트 동의'),
+    initialStatus.hasApiKey
+      ? '연결됨 · 원클릭 전수 수집'
+      : (initialStatus.botLimited ? '봇 제한 즉시 해제 · 권장' : '기본 권장 · 원클릭 로그인'),
   );
-  headA.append(el('h3', 'yt-option-title', '2. Google 공식 무료 API 연결 (선택 · 대용량 고속)'), badgeA);
+  headA.append(el('h3', 'yt-option-title', '1. Google 로그인으로 원클릭 전수 수집 (기본 권장 · 800편+ 고속)'), badgeA);
   const descA = el(
     'p',
     'yt-option-desc',
-    '공식 YouTube Data API v3 무료 할당량으로 더 빠르게 수집할 때만 선택하세요. 이미 있는 API 키를 붙여넣거나, Google Cloud CLI가 있는 PC에서는 사용할 프로젝트와 작업을 최초 1회 확인·동의해 연결합니다(저장 후에는 원클릭 재사용).',
+    'Google 계정으로 한 번만 승인하면 기존 프로젝트를 건드리지 않고 DAYLINE 전용 무료 YouTube 읽기 연결을 자동 준비해 800편+ 전수를 수 초 내에 수집합니다. 이미 발급받은 API 키를 바로 붙여넣을 수도 있습니다.',
   );
   const actionsA = el('div', 'yt-option-actions');
-  const btnReuseSavedKey = el('button', 'yt-action-primary', '저장된 API 키로 바로 수집');
+  const btnReuseSavedKey = el('button', 'yt-action-primary', '저장된 연결로 바로 수집');
   btnReuseSavedKey.type = 'button';
   btnReuseSavedKey.hidden = !initialStatus.hasApiKey;
-  const btnShowKey = el('button', 'yt-action-secondary', 'API 키 직접 입력');
-  btnShowKey.type = 'button';
   const btnOptA = el(
     'button',
-    initialBotTakeover ? 'yt-action-primary' : 'yt-action-secondary',
+    initialStatus.hasApiKey ? 'yt-action-secondary' : 'yt-action-primary',
     initialStatus.hasApiKey
-      ? 'Google 프로젝트 다시 선택 · 변경'
-      : (initialStatus.botLimited ? 'Google 로그인 · 공식 API로 이어받기 (1회 동의)' : 'Google Cloud 프로젝트 연동 (1회 동의)'),
+      ? '연결 계정 · 프로젝트 변경'
+      : 'Google 로그인으로 바로 연결',
   );
   btnOptA.type = 'button';
+  const btnShowKey = el('button', 'yt-action-secondary', 'API 키 직접 입력');
+  btnShowKey.type = 'button';
   const btnRelogin = el('button', 'yt-action-secondary', '다른 Google 계정 로그인');
   btnRelogin.type = 'button';
-  actionsA.append(btnReuseSavedKey, btnShowKey, btnOptA, btnRelogin);
+  actionsA.append(btnReuseSavedKey, btnOptA, btnShowKey, btnRelogin);
 
   const keyBox = el('div', 'yt-key-box');
   keyBox.hidden = true;
-  const keyHint = el('p', 'yt-option-desc', '이미 발급받은 YouTube Data API v3 키가 있으면 Google Cloud 설정 없이 바로 입력해 수집할 수 있습니다.');
+  const keyHint = el('p', 'yt-option-desc', '이미 발급받은 YouTube Data API v3 키가 있으면 Google 로그인 없이 바로 입력해 수집할 수 있습니다.');
   const keyInput = el('input', 'yt-key-input');
   keyInput.type = 'password';
   keyInput.placeholder = 'YouTube Data API v3 키 (AIza...) 붙여넣기';
@@ -189,7 +203,27 @@ async function initYoutubeConnectUi() {
   keyBox.append(keyHint, keyInput, btnSaveKey, consoleLink);
   cardA.append(headA, descA, actionsA, keyBox, consentBox);
 
-  optionsWrap.append(cardB, cardA);
+  // Card 2 (Automatic Multi-Tier Fallback + Tier 5 LLM Direct Collect)
+  const cardB = el('section', 'yt-option-card');
+  const headB = el('div', 'yt-option-head');
+  const badgeB = el('span', 'yt-option-badge', initialStatus.botLimited ? '일시 봇 제한 대기 중' : '자동 폴백 · 무로그인');
+  headB.append(el('h3', 'yt-option-title', '2. 무로그인 다단계 자동 폴백 + AI(LLM) 직접 보강'), badgeB);
+  const descB = el(
+    'p',
+    'yt-option-desc',
+    '로그인 없이 yt-dlp → 내장 스크립트 직접 수집 → 공개 RSS → AI(LLM) 미수집 직접 보강 순으로 자동 수집합니다. 요청 제한 시 중단 지점을 저장해 이어받습니다.',
+  );
+  const actionsB = el('div', 'yt-option-actions');
+  const btnOptB = el('button', 'yt-action-secondary', '무로그인 폴백으로 1년 수집');
+  btnOptB.type = 'button';
+  const btnOptC = el('button', 'yt-action-secondary', '빠른 목록 먼저 열기 (25초)');
+  btnOptC.type = 'button';
+  const btnOptD = el('button', 'yt-action-secondary', '✨ AI(LLM)로 미수집 영상 보강');
+  btnOptD.type = 'button';
+  actionsB.append(btnOptB, btnOptC, btnOptD);
+  cardB.append(headB, descB, actionsB);
+
+  optionsWrap.append(cardA, cardB);
   dialog.append(head, statusBanner, stagesSection, optionsWrap);
   document.body.append(dialog);
 
@@ -220,13 +254,23 @@ async function initYoutubeConnectUi() {
       ? `활성 Google 계정: ${preview.activeAccountMasked}`
       : '활성 Google 계정을 확인한 뒤 사용할 프로젝트를 고르세요.') + pendingNote;
     consentSelect.replaceChildren();
+    const updateConsentSummary = () => {
+      const acctLabel = preview.activeAccountMasked || 'Google 계정';
+      const val = consentSelect.value;
+      if (val === '__NEW__' || !val) {
+        consentSummary.textContent = `승인 시 활성 계정(${acctLabel})에 DAYLINE 전용 Google Cloud 프로젝트(cva-dayline-*) 1개를 자동 생성하고 무료 YouTube 읽기 API 키를 발급(.env.local 저장)해 800편+ 전수 수집을 시작합니다. (기존 다른 프로젝트는 변경하지 않음)`;
+      } else {
+        const pickedLabel = consentSelect.selectedOptions?.[0]?.textContent || val;
+        consentSummary.textContent = `승인 시 활성 계정(${acctLabel})의 '${pickedLabel}' 프로젝트에서 무료 YouTube 읽기 API 키를 재사용(없으면 발급)해 새 프로젝트 생성 없이 800편+ 전수 수집을 시작합니다.`;
+      }
+    };
     const projs = Array.isArray(preview.projects) ? preview.projects : [];
-    const chosenId = prevSelectedProject || preview.savedConsent?.projectId || preview.pendingCreatedProjectId || preview.defaultProjectId || '';
-    const placeholder = el('option', '', '-- 사용할 Google Cloud 프로젝트를 선택하세요 --');
-    placeholder.value = '';
-    if (!chosenId) placeholder.selected = true;
-    consentSelect.append(placeholder);
-    const createOpt = el('option', '', '+ 새 Google Cloud 프로젝트 만들기 (CVA-Dayline 전용 · 기존 프로젝트 보호)');
+    const chosenId = prevSelectedProject
+      || preview.savedConsent?.projectId
+      || preview.pendingCreatedProjectId
+      || preview.dedicatedProjectId
+      || '__NEW__';
+    const createOpt = el('option', '', 'DAYLINE 전용 새 무료 연결 자동 생성 (기본 권장 · 기존 프로젝트 보호)');
     createOpt.value = '__NEW__';
     if (chosenId === '__NEW__') createOpt.selected = true;
     consentSelect.append(createOpt);
@@ -236,6 +280,8 @@ async function initYoutubeConnectUi() {
       if (p.projectId === chosenId) opt.selected = true;
       consentSelect.append(opt);
     }
+    consentSelect.onchange = updateConsentSummary;
+    updateConsentSummary();
 
     consentActionsList.replaceChildren();
     const approvedPrior = new Set(Array.isArray(preview.savedConsent?.approvedActions) ? preview.savedConsent.approvedActions : []);
@@ -310,51 +356,72 @@ async function initYoutubeConnectUi() {
     const allDone = st.stages
       ? ['catalog', 'details', 'broadcastRecovery', 'episodeMatching', 'captionVerification', 'viewProjection'].every((k) => ['completed', 'skipped'].includes(st.stages[k]?.status))
       : (!st.needsFullCollection && st.phase !== 'partial');
-    triggerBtn.classList.toggle('is-complete', allDone);
+    triggerBtn.classList.toggle('is-complete', allDone && Boolean(st.hasApiKey));
     triggerBtn.textContent = st.botLimited
       ? '유튜브 봇 제한 · API로 이어받기'
       : (st.phase === 'partial'
         ? '수집 일부 완료 · 상태 보기'
-        : (allDone ? '유튜브 수집 · 연결 확인' : '유튜브 연결 · 수집 상태'));
+        : (!st.hasApiKey
+          ? '유튜브 API 연결 (권장)'
+          : (allDone ? '유튜브 수집 · 연결 확인' : '유튜브 연결 · 수집 상태')));
 
     currentHasApiKey = Boolean(st.hasApiKey);
     const busy = BUSY_PHASES.includes(st.phase);
-    const preferApiHandoff = Boolean(st.hasApiKey || st.botLimited);
-    const botTakeover = Boolean(st.botLimited && !st.hasApiKey);
-    cardB.classList.toggle('is-recommended', !preferApiHandoff);
-    cardA.classList.toggle('is-recommended', preferApiHandoff);
-    badgeB.textContent = st.botLimited ? '일시 봇 제한 대기 중' : '권장 · 바로 시작';
-    badgeA.textContent = st.hasApiKey ? '연결됨 · 원클릭 재수집' : (st.botLimited ? '봇 제한 즉시 해제 · 권장 전환' : '선택 사항 · 1회 프로젝트 동의');
-    btnOptB.className = botTakeover ? 'yt-action-secondary' : 'yt-action-primary';
-    btnOptA.className = botTakeover ? 'yt-action-primary' : 'yt-action-secondary';
+    cardA.classList.add('is-recommended');
+    cardB.classList.remove('is-recommended');
+    badgeA.textContent = st.hasApiKey
+      ? '연결됨 · 원클릭 전수 수집'
+      : (st.botLimited ? '봇 제한 즉시 해제 · 권장' : '기본 권장 · 1회 동의');
+    badgeB.textContent = st.botLimited ? '일시 봇 제한 대기 중' : '자동 폴백 · 무로그인';
+    btnOptA.className = st.hasApiKey ? 'yt-action-secondary' : 'yt-action-primary';
+    btnOptB.className = 'yt-action-secondary';
     btnReuseSavedKey.hidden = !st.hasApiKey;
     btnReuseSavedKey.disabled = busy;
     btnOptA.textContent = st.hasApiKey
-      ? 'Google 프로젝트 다시 선택 · 변경'
-      : (st.botLimited ? 'Google 로그인 · 공식 API로 이어받기 (1회 동의)' : 'Google Cloud 프로젝트 연동 (1회 동의)');
+      ? '연결 계정 · 프로젝트 변경'
+      : 'Google 로그인으로 바로 연결';
     btnOptA.disabled = busy;
     btnRelogin.disabled = busy;
     btnSaveKey.disabled = busy;
     btnOptB.disabled = busy;
     btnOptC.disabled = busy;
+    btnOptD.disabled = busy;
     btnConsentApprove.disabled = busy;
+
+    if (homeBar) {
+      const showBanner = !allDone || !st.hasApiKey || Boolean(st.botLimited);
+      homeBar.hidden = !showBanner;
+      homeBar.classList.toggle('is-bot-limited', Boolean(st.botLimited));
+      const missingCount = Number(c.unconfirmedMissingIdsCount ?? c.detailMissingCount ?? 0);
+      if (st.botLimited) {
+        homeBarText.textContent = `유튜브 공식 API 미연결 · 현재 편집본 ${c.edits || 0}편 저장${missingCount > 0 ? ` / 미확인 ${missingCount}편` : ''} (봇 제한 감지). Google 로그인으로 대기 없이 전수 수집하세요.`;
+      } else if (!st.hasApiKey) {
+        homeBarText.textContent = `원터치 전수 수집(800편+)을 위해 Google 로그인 연결을 권장합니다. (미연결 시 yt-dlp → 스크립트 직접 수집 → RSS → AI(LLM) 직접 보강)`;
+      } else {
+        homeBarText.textContent = `저장된 API 연결 활성 · 현재 편집본 ${c.edits || 0}편 / 다시보기 ${c.replays || 0}편. 남은 단계를 확인하거나 이어서 수집하세요.`;
+      }
+      homeBarPrimary.textContent = st.hasApiKey ? '저장된 연결로 수집 확인' : 'Google 로그인으로 바로 연결';
+    }
 
     if (st.phase === 'manual_key_required') {
       keyBox.hidden = false;
     }
     renderStages(st.stages);
     renderConsentPreview(st.phase === 'awaiting_project_consent' ? st.consentPreview : null, { preserveChecked: Boolean(st.error) });
+    if (st.phase === 'awaiting_project_consent' && st.error === 'PROJECT_QUOTA_EXCEEDED') {
+      consentAdvanced.open = true;
+    }
 
     statusBanner.className = 'yt-connect-status'
       + ((st.phase === 'error' || st.phase === 'partial' || st.botLimited) ? ' is-error' : st.phase === 'completed' ? ' is-ok' : '');
     if (st.message) {
       statusBanner.textContent = st.error && st.phase === 'error' ? `${st.message} (${st.error})` : st.message;
     } else if (st.botLimited) {
-      statusBanner.textContent = '유튜브 무로그인 봇 제한이 감지되어 확보된 영상까지만 저장했습니다. 대기 없이 바로 이어받으려면 [2. Google 공식 무료 API 연결]을 진행해 주세요.';
+      statusBanner.textContent = '유튜브 무로그인 봇 제한이 감지되어 확보된 영상까지만 저장했습니다. 대기 없이 바로 이어받으려면 [1. Google 공식 무료 YouTube API 연결]을 진행해 주세요.';
     } else if (st.hasApiKey) {
-      statusBanner.textContent = `저장된 API 키(${st.keyMasked})가 연결되어 있습니다. [저장된 API 키로 바로 수집] 또는 [원터치로 1년 전체 수집]으로 즉시 실행할 수 있습니다.`;
+      statusBanner.textContent = `저장된 API 키(${st.keyMasked})가 연결되어 있습니다. [저장된 API 키로 바로 수집]으로 즉시 실행할 수 있습니다.`;
     } else {
-      statusBanner.textContent = 'Google 로그인이나 API 키 없이 [원터치로 1년 전체 수집] 버튼 한 번으로 바로 수집할 수 있습니다. 공식 API 키 연결은 선택 사항입니다.';
+      statusBanner.textContent = '기본 권장: [1. Google 공식 무료 YouTube API 연결]을 1회 완료하면 800편+ 전수를 빠르게 수집합니다. 미연결 시 [2. 무로그인 다단계 자동 폴백]으로 진행됩니다.';
     }
   }
 
@@ -389,6 +456,7 @@ async function initYoutubeConnectUi() {
     btnSaveKey.disabled = true;
     btnOptB.disabled = true;
     btnOptC.disabled = true;
+    btnOptD.disabled = true;
     btnConsentApprove.disabled = true;
     try {
       const token = await ensureCsrfToken();
@@ -417,6 +485,7 @@ async function initYoutubeConnectUi() {
       btnSaveKey.disabled = false;
       btnOptB.disabled = false;
       btnOptC.disabled = false;
+      btnOptD.disabled = false;
       btnConsentApprove.disabled = false;
       statusBanner.className = 'yt-connect-status is-error';
       statusBanner.textContent = '연결 요청을 시작하지 못했습니다: ' + (err?.message || 'error');
@@ -428,6 +497,24 @@ async function initYoutubeConnectUi() {
     if (!dialog.open) dialog.showModal();
     void pollOnce();
   });
+  if (homeBarPrimary) {
+    homeBarPrimary.addEventListener('click', () => {
+      renderStatus(initialStatus);
+      if (!dialog.open) dialog.showModal();
+      if (!currentHasApiKey) {
+        void triggerConnect({ mode: 'option_a_login', openLoginWindow: false, selectProject: false, confirmProjectSetup: false });
+      } else {
+        void pollOnce();
+      }
+    });
+  }
+  if (homeBarSecondary) {
+    homeBarSecondary.addEventListener('click', () => {
+      renderStatus(initialStatus);
+      if (!dialog.open) dialog.showModal();
+      void pollOnce();
+    });
+  }
   btnReuseSavedKey.addEventListener('click', () => triggerConnect({ mode: 'option_a_login', openLoginWindow: false, selectProject: false, confirmProjectSetup: false }));
   btnOptA.addEventListener('click', () => triggerConnect({ mode: 'option_a_login', openLoginWindow: true, selectProject: currentHasApiKey, confirmProjectSetup: false }));
   btnConsentApprove.addEventListener('click', () => {
@@ -473,6 +560,7 @@ async function initYoutubeConnectUi() {
   });
   btnOptB.addEventListener('click', () => triggerConnect({ mode: 'option_b_fast' }));
   btnOptC.addEventListener('click', () => triggerConnect({ mode: 'option_c_instant' }));
+  btnOptD.addEventListener('click', () => triggerConnect({ mode: 'option_d_llm' }));
 
   renderStatus(initialStatus);
   if (BUSY_PHASES.includes(initialStatus.phase)) {
