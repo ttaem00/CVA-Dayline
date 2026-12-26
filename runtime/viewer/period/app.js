@@ -414,7 +414,9 @@
     }
     let scoreBasis="종합 점수";
     let activeChartMeta = { mode: "score", basis: "종합 점수", unit: "점", maxCeil: 100 };
-    const cleanServerText = value => String(value || "").replace(/\s*서버 운영/g, "").trim();
+    const cleanServerText = (value, evId = "") => V.cleanActivityDisplayTitle
+      ? V.cleanActivityDisplayTitle(value, evId, model?.channelPack)
+      : String(value || "").replace(/\s*서버 운영/g, "").replace(/([가-힣]{2,}(?:노래|이상형))월드컵/g, "$1 월드컵").trim();
     const cleanBroadcastWhy = (value, compareTitle = "") => {
       const t = cleanServerText(value)
         .replace(/^(?:조회\s*[\d.,]+(?:만|천)?\+?회?(?:\s*기록)?\s*[·|/-]\s*)+/g, "")
@@ -1069,13 +1071,14 @@
       }
       const monthArr = [...monthBuckets.values()];
       const maxMonthTotal = Math.max(1, ...monthArr.map(m => m.replayCount + m.editCount));
+      const monthlySigs = V.resolveMonthlySignatureKeywords ? V.resolveMonthlySignatureKeywords(data, model, allEdits) : null;
       const monthBoard = el("div", "recap-monthly-board");
       for (const mb of monthArr) {
         const total = mb.replayCount + mb.editCount;
         const mm = Number(mb.ym.slice(5, 7));
         const topEv = [...mb.eventCounts.entries()].sort((a, c) => c[1] - a[1])[0]?.[0] || "";
         const topGame = [...mb.gameCounts.entries()].sort((a, c) => c[1] - a[1])[0]?.[0] || "";
-        const sig = topEv || topGame || (total > 0 ? "방송 기록" : "기록 없음");
+        const sig = monthlySigs?.get(mb.ym) || topEv || topGame || (total > 0 ? "방송 기록" : "기록 없음");
         const tile = button("recap-month-tile" + (total === maxMonthTotal && total > 0 ? " is-peak" : ""), null, () => {
           setMonth(state.monthScope === mb.ym ? "" : mb.ym);
         });
@@ -1284,10 +1287,13 @@
       if (!box) return;
       if (!state.monthScope || !curWin) { box.hidden = true; return; }
       const [yy, mm] = state.monthScope.split("-");
-      const mBcasts = (curWin.candidates || []).filter(b => b.broadcastDate?.startsWith(state.monthScope));
-      const mReplays = mBcasts.filter(b => broadcastReplayAssets(b).hasReplay);
-      const mNoReplay = Math.max(0, mBcasts.length - mReplays.length);
-      const mEdits = collectedEdits().filter(e => !V.isUnplayableDeadVideo(e) && e.publishedDate?.startsWith(state.monthScope));
+      const allEdits = collectedEdits();
+      const mc = V.monthSummaryCounts ? V.monthSummaryCounts(data, model, allEdits, state.monthScope) : null;
+      const mBcasts = mc ? mc.rows : (curWin.candidates || []).filter(b => b.broadcastDate?.startsWith(state.monthScope));
+      const mReplays = mc ? mc.rows : mBcasts.filter(b => broadcastReplayAssets(b).hasReplay);
+      const mNoReplay = mc ? 0 : Math.max(0, mBcasts.length - mReplays.length);
+      const mEdits = mc ? mc.edits : allEdits.filter(e => !V.isUnplayableDeadVideo(e) && e.publishedDate?.startsWith(state.monthScope));
+      const monthlySig = V.resolveMonthlySignatureKeywords ? (V.resolveMonthlySignatureKeywords(data, model, allEdits).get(state.monthScope) || "") : "";
       const catCounts = new Map();
       for (const b of mBcasts) {
         for (const rc of (b.categories || [])) {
@@ -1305,6 +1311,7 @@
         el("p", "recap-month-chapter-sub", [
           `다시보기 ${mReplays.length}편${mNoReplay > 0 ? ` (미보관 기록 ${mNoReplay}건 별도)` : ""}`,
           mEdits.length > 0 ? `유튜브 편집본 ${mEdits.length}편` : "",
+          monthlySig && monthlySig !== "방송 기록" && monthlySig !== "기록 없음" ? `대표 키워드: ${monthlySig}` : "",
           topCats ? `주요 게임: ${topCats}` : ""
         ].filter(Boolean).join(" · "))
       );
@@ -1312,7 +1319,7 @@
       acts.append(
         button("spotlight-btn", "◀ 이전 달", () => stepRecapMonth(-1)),
         button("spotlight-btn", "다음 달 ▶", () => stepRecapMonth(1)),
-        button("spotlight-btn", "전체 1년", () => { cancelGestures(); state = { ...V.presetViewport(data, state, 12), monthScope: "" }; delete state.monthReturnStart; delete state.monthReturnEnd; update(true); })
+        button("spotlight-btn", "전체 1년", () => { cancelGestures(); state = V.presetViewport(data, state, 12); update(true); })
       );
       box.append(copy, acts);
     }
@@ -1854,8 +1861,13 @@
 
     function clearScope(preserveAllRecords = true) {
       lastRelaxedFilter=null;
-      const keepAll = preserveAllRecords ? Boolean(state.allRecords) : Boolean(library);
-      state={...V.clearFilters(data,state),playMode:"",allRecords:keepAll,explicitSelected:false,focusedVideo:""};
+      const wasInMonthScope = Boolean(state.monthScope || typeof state.monthReturnAllRecords === "boolean");
+      const priorAllRecords = typeof state.monthReturnAllRecords === "boolean"
+        ? state.monthReturnAllRecords
+        : Boolean(state.allRecords);
+      const cleared = V.clearFilters(data, state);
+      const keepAll = preserveAllRecords ? (wasInMonthScope ? priorAllRecords : Boolean(state.allRecords)) : Boolean(library);
+      state={...cleared,playMode:"",allRecords:keepAll,explicitSelected:false,focusedVideo:""};
       if(prevSortBeforeActivity){state.sort=prevSortBeforeActivity;prevSortBeforeActivity=null;}
       if(prevViewportBeforeActivity){const vp=V.clampViewport(win.domain,prevViewportBeforeActivity.start,prevViewportBeforeActivity.end);state={...state,viewStart:vp.start,viewEnd:vp.endExclusive};prevViewportBeforeActivity=null;}
       chronoMerged=false;
@@ -1865,7 +1877,8 @@
       lastRelaxedFilter=null;
       cancelGestures();
       const fw = V.activityFullWindow ? V.activityFullWindow(model, collectedEdits(), event.id) : null;
-      let next={...state,event:event.id,category:"",playMode:"",search:"",sceneOnly:false,monthScope:"",allRecords:state.allRecords};
+      const base = V.exitMonthScope ? V.exitMonthScope(state) : state;
+      let next={...base,event:event.id,category:"",playMode:"",search:"",sceneOnly:false,monthScope:"",allRecords:Boolean(base.allRecords)};
       delete next.monthReturnStart;delete next.monthReturnEnd;
       if(fw){
         const expanded=V.clampViewport(win.domain,Math.min(next.viewStart,fw.minStart-2*D.DAY),Math.max(next.viewEnd,fw.maxEnd+2*D.DAY));
@@ -2047,10 +2060,11 @@
         monthScope: "",
         ...(resetVersionMode ? { videoKind: "" } : {}),
         playableOnly: false,
-        allRecords: Boolean(state.allRecords),
+        allRecords: Boolean((V.exitMonthScope ? V.exitMonthScope(state) : state).allRecords),
         explicitSelected: false,
         focusedVideo: ""
       };
+      delete next.monthReturnAllRecords;
       delete next.monthReturnStart;
       delete next.monthReturnEnd;
       explicitSceneSelected = false;
@@ -2288,8 +2302,13 @@
       }
       if ($("key-weight-controls")) {
         const hideBar = overallNone || (!replayHasSlider && !editHasSlider);
+        const mapOnlyScope = Boolean(effectiveAll && !V.hasContentScope(state));
         $("key-weight-controls").hidden = hideBar;
-        $("key-weight-controls").classList.toggle("is-muted", effectiveAll);
+        $("key-weight-controls").classList.toggle("is-muted", effectiveAll && !mapOnlyScope);
+        $("key-weight-controls").classList.toggle("is-map-only-scope", mapOnlyScope);
+        $("key-weight-controls").title = mapOnlyScope
+          ? "현재 목록은 기간 전체 표시 중 · 지도 핵심 영상에 적용되며 슬라이더 조절 시 목록도 추천 선별로 전환됩니다"
+          : "추천 선별 기준 가중치 (높을수록 핵심 영상만 선별)";
       }
       syncPair($("replay-weight-input"), $("replay-weight-value"), $("replay-weight-box"), null, rw, customRw, replayMuted || effectiveAll, replayHasSlider);
       syncPair($("youtube-weight-input"), $("youtube-weight-value"), $("youtube-weight-box"), null, yw, customYw, youtubeMuted || effectiveAll, editHasSlider);
@@ -2352,18 +2371,18 @@
         }
         const curPreset=V.currentPreset(data,state);
         const isFullYear=curPreset===12&&!state.monthScope;
-        const fullBtn=button("recap-nav-btn","전체 1년",()=>{cancelGestures();state={...V.presetViewport(data,state,12),monthScope:""};delete state.monthReturnStart;delete state.monthReturnEnd;update(true);});
+        const fullBtn=button("recap-nav-btn","전체 1년",()=>{cancelGestures();state=V.presetViewport(data,state,12);update(true);});
         fullBtn.setAttribute("aria-pressed",String(isFullYear));
         recapBar.append(fullBtn);
         const endYear=win.domain.endDate.slice(0,4);
         const h1Start=D.day(`${endYear}-01-01`),h1End=D.day(`${endYear}-07-01`);
         if(h1Start>=win.domain.start-D.DAY&&h1Start<win.domain.endExclusive){
           const isH1=!state.monthScope&&Math.abs(state.viewStart-h1Start)<2*D.DAY&&Math.abs(state.viewEnd-h1End)<2*D.DAY;
-          const h1Btn=button("recap-nav-btn","상반기",()=>{cancelGestures();const vp=V.clampViewport(win.domain,h1Start,h1End,D.DAY);state={...state,monthScope:"",viewStart:vp.start,viewEnd:vp.endExclusive};delete state.monthReturnStart;delete state.monthReturnEnd;update(true);});
+          const h1Btn=button("recap-nav-btn","상반기",()=>{cancelGestures();const base=V.exitMonthScope?V.exitMonthScope(state):state;const vp=V.clampViewport(win.domain,h1Start,h1End,D.DAY);state={...base,monthScope:"",viewStart:vp.start,viewEnd:vp.endExclusive};update(true);});
           h1Btn.setAttribute("aria-pressed",String(isH1));
           const h2Start=D.day(`${endYear}-07-01`),h2End=win.domain.endExclusive;
           const isH2=!state.monthScope&&Math.abs(state.viewStart-h2Start)<2*D.DAY&&Math.abs(state.viewEnd-h2End)<2*D.DAY;
-          const h2Btn=button("recap-nav-btn","하반기",()=>{cancelGestures();const vp=V.clampViewport(win.domain,h2Start,h2End,D.DAY);state={...state,monthScope:"",viewStart:vp.start,viewEnd:vp.endExclusive};delete state.monthReturnStart;delete state.monthReturnEnd;update(true);});
+          const h2Btn=button("recap-nav-btn","하반기",()=>{cancelGestures();const base=V.exitMonthScope?V.exitMonthScope(state):state;const vp=V.clampViewport(win.domain,h2Start,h2End,D.DAY);state={...base,monthScope:"",viewStart:vp.start,viewEnd:vp.endExclusive};update(true);});
           h2Btn.setAttribute("aria-pressed",String(isH2));
           recapBar.append(h1Btn,h2Btn);
         }
@@ -2472,9 +2491,7 @@
         if(win.viewport.days<win.domain.days-10){
           actions.append(button("text-button activity-expand-btn","1년 전체 범위로 보기",()=>{
             cancelGestures();
-            const full=V.presetViewport(data,state,12);
-            state={...state,viewStart:full.viewStart,viewEnd:full.viewEnd,monthScope:""};
-            delete state.monthReturnStart;delete state.monthReturnEnd;
+            state=V.presetViewport(data,state,12);
             update(true);
           }));
         }
@@ -2528,7 +2545,8 @@
       if(!fromMap){state.explicitSelected=false;state.focusedVideo="";focusedStandaloneEdit=null;}
       if(state.event){
         const fw = V.activityFullWindow ? V.activityFullWindow(model, collectedEdits(), state.event) : null;
-        state={...state,category:"",playMode:"",search:"",sceneOnly:false,monthScope:"",playableOnly:false,allRecords:Boolean(state.allRecords),sort:"oldest"};
+        const base = V.exitMonthScope ? V.exitMonthScope(state) : state;
+        state={...base,event:state.event,category:"",playMode:"",search:"",sceneOnly:false,monthScope:"",playableOnly:false,allRecords:Boolean(base.allRecords),sort:"oldest"};
         delete state.monthReturnStart;delete state.monthReturnEnd;
         if(fw){
           const span=Math.max(14*D.DAY,(fw.maxEnd-fw.minStart)+4*D.DAY);
@@ -3334,7 +3352,16 @@
         ? shortsForCurrentScope(allCollectedVideos)
         : editsForCurrentScope(allCollectedVideos);
       win.youtubeWeight = weight;
-      const mapEdits=V.useAllEditsInScope(state)?scopedEditsAll:(scopedEditsKeys||scopedEditsAll);
+      const effRw=V.effectiveReplayCutoff?V.effectiveReplayCutoff(state,viewport.days):(V.replayScoreThreshold?V.replayScoreThreshold(state.replayWeight):state.replayWeight);
+      const governWideMapByWeights=!context.active&&viewport.days>=75&&recCaps().overall!=="none";
+      const activeFocusedVid=focusedEditVideoId||state.focusedVideo||"";
+      const mapEdits=(!governWideMapByWeights&&V.useAllEditsInScope(state))
+        ? scopedEditsAll
+        : (scopedEditsKeys
+            ? (activeFocusedVid&&!scopedEditsKeys.some(e=>(e.videoId||e.id)===activeFocusedVid)
+                ? [...scopedEditsKeys,...scopedEditsAll.filter(e=>(e.videoId||e.id)===activeFocusedVid)]
+                : scopedEditsKeys)
+            : scopedEditsAll);
       const hasAnyChannelScore = !library || scores.size > 0 || model.catalog.some(b => Number.isFinite(scoreOfBroadcast(b)));
       const hasAnyDuration = library && !hasAnyChannelScore && model.catalog.some(b => Number(b.durationSeconds) > 0);
       const chartMetricMode = hasAnyChannelScore ? "score" : (hasAnyDuration ? "duration" : "count");
@@ -3436,28 +3463,30 @@
       const mapEvents=allMapEvents.filter(e=>!e?.isDerivedCollab||e.id===state.event);
       const showMonths=true,laid=V.eventLayout(mapEvents,viewport,mapWidth,{activeEventId:state.event}),eventRows=Math.max(0,...laid.map(item=>item.row+1)),eventRowHeight=mapWidth<500?36:28,visibleEventRows=(mapWidth<640&&!mobileEventsExpanded&&eventRows>5)?5:eventRows,eventHeight=visibleEventRows*eventRowHeight;
       canvas.style.setProperty("--activity-row",eventRowHeight+"px");
-      const visibleRows=context.records;
+      const visibleRows=governWideMapByWeights
+        ? context.records.filter(b=>V.isSurfacedKeyBroadcast(b,effRw)||(state.explicitSelected&&b.id===state.selected))
+        : context.records;
       const allPoolBroadcasts=context.active?V.visible(win.candidates,state,data,model.eventMap):win.candidates;
       const useStaggerRows=viewport.days>=150&&mapWidth>=700;
       const mapMediaCtx=getActiveMediaContext({staggerRows:useStaggerRows,state});
       const broadcastPlan=V.broadcastLayout(visibleRows,state.selected,state.scene,viewport,mapWidth,{...mapMediaCtx,allBroadcasts:allPoolBroadcasts});
-      const editPlan=V.editBubbleLayout(mapEdits,focusedEditVideoId||state.focusedVideo,viewport,mapWidth,model,{...mapMediaCtx,allEdits:scopedEditsAll,totalEditCount:allCollectedVideos.length,isShortCohort:isShortsMode});
+      const editPlan=V.editBubbleLayout(mapEdits,activeFocusedVid,viewport,mapWidth,model,{...mapMediaCtx,allEdits:scopedEditsAll,totalEditCount:allCollectedVideos.length,isShortCohort:isShortsMode});
       const shortsPillState=isShortsMode?state:{...state,videoKind:"youtube_short"};
       const ytPillState=(!isShortsMode&&!unifiedReplayOnly)?state:{...state,videoKind:"youtube_edit"};
       const shortsScopeRes=isShortsMode
         ? {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys}
         : shortsForCurrentScope(collectedShorts(),{stateOverride:shortsPillState,unifiedReplayOnly:false});
-      const shortsFilteredCount=V.useAllEditsInScope(shortsPillState)?shortsScopeRes.scopedAll.length:(shortsScopeRes.scopedKeys||shortsScopeRes.scopedAll).length;
+      const shortsFilteredCount=(!governWideMapByWeights&&V.useAllEditsInScope(shortsPillState))?shortsScopeRes.scopedAll.length:(shortsScopeRes.scopedKeys||shortsScopeRes.scopedAll).length;
       const ytScopeRes=(!isShortsMode&&!unifiedReplayOnly)
         ? {scopedAll:scopedEditsAll,scopedKeys:scopedEditsKeys}
         : editsForCurrentScope(collectedEdits(),{stateOverride:ytPillState,unifiedReplayOnly:false});
-      const ytFilteredCount=V.useAllEditsInScope(ytPillState)?ytScopeRes.scopedAll.length:(ytScopeRes.scopedKeys||ytScopeRes.scopedAll).length;
+      const ytFilteredCount=(!governWideMapByWeights&&V.useAllEditsInScope(ytPillState))?ytScopeRes.scopedAll.length:(ytScopeRes.scopedKeys||ytScopeRes.scopedAll).length;
       const shortCountInScope=collectedShorts().length;
       const versionMode=isShortsMode?"shorts":(state.videoKind==="youtube_edit"?"youtube":(unifiedReplayOnly?"replay":"all"));
       const isCombinedMap=versionMode==="all"&&mapKeyKind!=="replay"&&mapKeyKind!=="youtube"&&mapKeyKind!=="shorts"&&broadcastPlan.candidateCount>0&&editPlan.candidateCount>0;
       const isYoutubeMap=!isCombinedMap&&(versionMode==="youtube"||versionMode==="shorts"||(versionMode==="all"&&mapKeyKind==="youtube")||(versionMode==="all"&&broadcastPlan.candidateCount===0&&editPlan.candidateCount>0));
       const combinedPlan=isCombinedMap
-        ? V.combinedMapLayout(visibleRows,mapEdits,{...state,focusedVideo:focusedEditVideoId||state.focusedVideo},viewport,mapWidth,model,{...mapMediaCtx,allBroadcasts:allPoolBroadcasts,allEdits:scopedEditsAll,totalEditCount:collectedEdits().length})
+        ? V.combinedMapLayout(visibleRows,mapEdits,{...state,focusedVideo:activeFocusedVid},viewport,mapWidth,model,{...mapMediaCtx,allBroadcasts:allPoolBroadcasts,allEdits:scopedEditsAll,totalEditCount:collectedEdits().length})
         : null;
       currentMapBroadcastIds=isCombinedMap
         ? (combinedPlan?.mappedBroadcastIds||[])
@@ -3472,7 +3501,7 @@
       }
       if($("map-key-shorts-count"))$("map-key-shorts-count").textContent=String(isShortsMode?editPlan.candidateCount:shortsFilteredCount);
       const showAllBoth=V.useAllReplaysInScope(state)&&V.useAllEditsInScope(state);
-      const showAllPoints=isCombinedMap?showAllBoth:(isYoutubeMap?V.useAllEditsInScope(state):V.useAllReplaysInScope(state));
+      const showAllPoints=governWideMapByWeights?false:(isCombinedMap?showAllBoth:(isYoutubeMap?V.useAllEditsInScope(state):V.useAllReplaysInScope(state)));
       $("map-points").setAttribute("aria-label",isCombinedMap?(showAllPoints?"영상 날짜":"핵심 영상 날짜"):(isYoutubeMap?(showAllPoints?"유튜브 편집본 날짜":"핵심 유튜브 편집본 날짜"):(showAllPoints?"방송 날짜":"핵심 방송 날짜")));
       $("map-months").hidden=!showMonths;$("map-events").hidden=!eventHeight;$("map-events").style.height=eventHeight+"px";$("map-labels").replaceChildren();
       const activeThumbHeight=isCombinedMap
@@ -3557,7 +3586,6 @@
           list.querySelector("button")?.focus({preventScroll:true});$("group-panel").scrollIntoView({block:"nearest"});
         };
       }
-      const effRw=V.effectiveReplayCutoff?V.effectiveReplayCutoff(state,viewport.days):(V.replayScoreThreshold?V.replayScoreThreshold(state.replayWeight):state.replayWeight);
       const coreIds=new Set(visibleRows.filter(b=>V.isSurfacedKeyBroadcast(b,effRw)).map(b=>b.id));
       const peakDates=new Set(
         chartMetricMode==="score"
@@ -5887,8 +5915,8 @@
       }
     });
     for(const input of document.querySelectorAll('input[name="months"]')){
-      input.addEventListener("change",()=>{cancelGestures();state={...V.presetViewport(data,state,Number(input.value)),monthScope:""};delete state.monthReturnStart;delete state.monthReturnEnd;update(true);});
-      input.addEventListener("click",()=>{if(state.monthScope){cancelGestures();state={...V.presetViewport(data,state,Number(input.value)),monthScope:""};delete state.monthReturnStart;delete state.monthReturnEnd;update(true);}});
+      input.addEventListener("change",()=>{cancelGestures();state=V.presetViewport(data,state,Number(input.value));update(true);});
+      input.addEventListener("click",()=>{if(state.monthScope){cancelGestures();state=V.presetViewport(data,state,Number(input.value));update(true);}});
     }
     for(const b of document.querySelectorAll("[data-sort]"))b.addEventListener("click",()=>{cancelGestures();state.sort=b.dataset.sort;update(true);});
     const searchInput = $("search");

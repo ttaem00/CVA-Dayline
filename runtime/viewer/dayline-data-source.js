@@ -1089,7 +1089,7 @@
     }
 
     const CLIENT_CACHE_NAME = "dayline-client-v4";
-    const EXPECTED_PERIOD_PV = 8;
+    const EXPECTED_PERIOD_PV = 9;
     const REV_STORAGE_KEY = "dayline:corpusRevision";
     const hasCustomFetcher = typeof options.fetch === "function";
     const hasBrowserCacheStorage = () => typeof caches !== "undefined" && Boolean(caches?.open);

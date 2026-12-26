@@ -591,7 +591,37 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
       }
     }
 
-    return segments.sort((a, b) => (a.startOffsetSec ?? 999999) - (b.startOffsetSec ?? 999999));
+    return sortSegmentsChronologically(segments);
+  }
+
+  function sortSegmentsChronologically(list) {
+    if (!Array.isArray(list) || list.length < 2) return list;
+    const n = list.length;
+    const eff = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = list[i]?.startOffsetSec;
+      eff[i] = Number.isFinite(v) && v >= 0 ? v : null;
+    }
+    for (let i = 0; i < n; i++) {
+      if (eff[i] !== null) continue;
+      let prev = null;
+      for (let p = i - 1; p >= 0; p--) { if (eff[p] !== null) { prev = eff[p]; break; } }
+      let next = null;
+      for (let q = i + 1; q < n; q++) { if (eff[q] !== null) { next = eff[q]; break; } }
+      if (prev === null && next !== null) {
+        eff[i] = next >= 600 ? 0 : 999999 + i;
+      } else if (prev !== null && next !== null && next >= prev) {
+        eff[i] = prev + (next - prev) * ((i + 1) / (n + 1));
+      } else if (prev !== null) {
+        eff[i] = prev + 999999 + i;
+      } else {
+        eff[i] = 999999 + i;
+      }
+    }
+    return list
+      .map((seg, idx) => ({ seg, key: eff[idx], idx }))
+      .sort((a, c) => (a.key - c.key) || (a.idx - c.idx))
+      .map(x => x.seg);
   }
 
   function parseTimestampChapters(text) {

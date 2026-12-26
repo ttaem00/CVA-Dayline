@@ -24,6 +24,36 @@ import {
 const DAY_MS = 86_400_000;
 const MIN_LOKI_VERSION_CODE = 3_000_007_000;
 const PERIOD_MONTHS = [1, 3, 6, 12];
+function sortSegmentsChronologically(list) {
+  if (!Array.isArray(list) || list.length < 2) return list;
+  const n = list.length;
+  const eff = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = list[i]?.startOffsetSec;
+    eff[i] = Number.isFinite(v) && v >= 0 ? v : null;
+  }
+  for (let i = 0; i < n; i++) {
+    if (eff[i] !== null) continue;
+    let prev = null;
+    for (let p = i - 1; p >= 0; p--) { if (eff[p] !== null) { prev = eff[p]; break; } }
+    let next = null;
+    for (let q = i + 1; q < n; q++) { if (eff[q] !== null) { next = eff[q]; break; } }
+    if (prev === null && next !== null) {
+      eff[i] = next >= 600 ? 0 : 999999 + i;
+    } else if (prev !== null && next !== null && next >= prev) {
+      eff[i] = prev + (next - prev) * ((i + 1) / (n + 1));
+    } else if (prev !== null) {
+      eff[i] = prev + 999999 + i;
+    } else {
+      eff[i] = 999999 + i;
+    }
+  }
+  return list
+    .map((seg, idx) => ({ seg, key: eff[idx], idx }))
+    .sort((a, c) => (a.key - c.key) || (a.idx - c.idx))
+    .map(x => x.seg);
+}
+
 const PERIOD_PARAMS = new Set(['from', 'end', 'months', 'broadcast']);
 
 function safeJsonParse(raw, fallback) {
@@ -733,7 +763,7 @@ export async function getPeriodMeta(db, params = new URLSearchParams(), now = Da
       : minFromWindow;
 
     const fpStr = [
-      'adaptive-v8',
+      'adaptive-v9',
       `${reCnt}:${reMaxe}:${reSd}`,
       row.cur || '',
       row.iv || '',
@@ -3431,8 +3461,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       }
     }
     if (segs.length) {
-      segs.sort((a, c) => (a.startOffsetSec ?? 999999) - (c.startOffsetSec ?? 999999));
-      b.contentSegments = segs;
+      b.contentSegments = sortSegmentsChronologically(segs);
     }
   }
 
@@ -3910,7 +3939,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     version: 2,
     mode: 'public-d1',
     corpusRevision,
-    _pv: 8,
+    _pv: 9,
     title: `${channelPack.streamer.name || 'DAYLINE'} · 다시 볼 방송`,
     channel: {
       id: channelPack.streamer.channelId || '',

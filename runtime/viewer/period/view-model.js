@@ -12,7 +12,10 @@
     ["editViews", "연결 편집본 조회", "회"], ["editLikes", "연결 편집본 좋아요", "개"],
     ["chatPeak", "채팅 최고 구간", "건"], ["chatTotal", "수집 채팅", "건"]
   ];
-  const stripBroadcasterWrap = t => String(t || "").replace(/^【[^】]{1,40}】\s*[-–—]?\s*/, "").trim();
+  const stripBroadcasterWrap = t => String(t || "")
+    .replace(/^【[^】]{1,40}】\s*[-–—]?\s*/, "")
+    .replace(/\s*٩?\([●•·'▿▽▾˘ω^*oO0\-_.\s]+\)۶\s*$/u, "")
+    .trim();
   const isGreetingOrVagueTitle = t => /^(?:ㅎㅇ|하이|하이하이|안녕(?:하세요|하세기|하세욤)?|안뇽|왔어요|켰어요|방제\s*미정|노방종|잠시만요|곧\s*시작|테스트|몇시.*|[!?.,~\s]+)$/i.test(stripBroadcasterWrap(t));
   const isPlaceholderRecordTitle = t => {
     const s = stripBroadcasterWrap(t).normalize("NFKC");
@@ -464,13 +467,14 @@
   }
   function presetViewport(data, state, months, anchorFraction = .5) {
     const current = viewportFor(data, state), domain = domainFor(data);
+    const baseState = (state?.monthScope || typeof state?.monthReturnAllRecords === "boolean") ? exitMonthScope(state) : state;
     const preset = D.periodRange(data.defaultEndDate, months);
-    if (!preset) return withViewport(state, current);
+    if (!preset) return withViewport(baseState, current);
     // Keep the latest edge when already there; elsewhere a preset changes scale at the current anchor.
     const ratio = Math.abs(current.endExclusive - domain.endExclusive) <= 1 ? 1 : fraction(anchorFraction);
     const anchor = current.start + ratio * current.days * D.DAY;
     const span = preset.days * D.DAY;
-    return withViewport(state, clampViewport(domain, anchor - ratio * span, anchor + (1 - ratio) * span));
+    return withViewport(baseState, clampViewport(domain, anchor - ratio * span, anchor + (1 - ratio) * span));
   }
   function zoomViewport(data, state, factor, anchorFraction = .5) {
     const current = viewportFor(data, state), domain = domainFor(data);
@@ -2478,6 +2482,17 @@
     if(state.sceneOnly)p.set("scenes","1");if(state.playableOnly)p.set("playable","1");if(hasCustomReplayWeight(state))p.set("rw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.replayWeight,DEFAULT_REPLAY_KEY_WEIGHT))));if(hasCustomEditWeight(state))p.set("yw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.youtubeWeight,DEFAULT_EDIT_KEY_WEIGHT))));if(state.archiveKind&&state.archiveKind!=="all")p.set("kind",state.archiveKind);if(state.sort!=="recommended")p.set("sort",state.sort);
     return p;
   }
+  function exitMonthScope(input) {
+    if (!input || typeof input !== "object") return input;
+    const next = { ...input, monthScope: "" };
+    if (typeof next.monthReturnAllRecords === "boolean") {
+      next.allRecords = next.monthReturnAllRecords;
+      delete next.monthReturnAllRecords;
+    }
+    delete next.monthReturnStart;
+    delete next.monthReturnEnd;
+    return next;
+  }
   function selectMonth(data,input,month) {
     const state={...input},domain=domainFor(data);
     if(!month||month===state.monthScope){
@@ -2818,7 +2833,8 @@
     return replayKeyWeight(b) >= w;
   }
   function clearFilters(data,input) {
-    const state=input.monthScope?selectMonth(data,input,""):{...input};
+    const state=(input.monthScope||typeof input.monthReturnAllRecords==="boolean")?selectMonth(data,input,""):{...input};
+    delete state.monthReturnAllRecords;delete state.monthReturnStart;delete state.monthReturnEnd;
     return {...state,event:"",category:"",monthScope:"",sceneOnly:false,allRecords:false,replayOnly:false,search:"",videoKind:"",playableOnly:false,replayWeight:DEFAULT_REPLAY_KEY_WEIGHT,customReplayWeight:false,youtubeWeight:DEFAULT_EDIT_KEY_WEIGHT,customYoutubeWeight:false};
   }
   function isLinklessRecordOnly(b) {
@@ -2905,9 +2921,9 @@
     const category=hasCategory(b,input.category)?input.category:"";
     const event=input.event&&b.eventIds.includes(input.event)?input.event:"";
     const search=input.search&&visible([b],{search:input.search},data,model.eventMap).length?input.search:"";
-    const state={...input,category,event,search,selected:id,explicitSelected:true,focusedVideo:videoId||"",scene:sceneId,allRecords:Boolean(input.allRecords)};
+    let state={...input,category,event,search,selected:id,explicitSelected:true,focusedVideo:videoId||"",scene:sceneId,allRecords:Boolean(input.allRecords)};
     if(state.sceneOnly&&!scenes(b).length)state.sceneOnly=false;
-    if(state.monthScope&&D.iso(b.time).slice(0,7)!==state.monthScope){state.monthScope="";delete state.monthReturnStart;delete state.monthReturnEnd;}
+    if(state.monthScope&&D.iso(b.time).slice(0,7)!==state.monthScope){state=exitMonthScope(state);}
     // Do not restore an earlier month viewport when choosing a visible context mark.
     return state;
   }
@@ -4580,6 +4596,35 @@
     if (ev.activityType === "collab" || canonCollabs.has(ev.id) || derivedCollabs.has(ev.id)) return "collab";
     return "server_tournament";
   }
+  function sortSegmentsChronologically(list) {
+    if (!Array.isArray(list) || list.length < 2) return list;
+    const n = list.length;
+    const eff = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = list[i]?.startOffsetSec;
+      eff[i] = Number.isFinite(v) && v >= 0 ? v : null;
+    }
+    for (let i = 0; i < n; i++) {
+      if (eff[i] !== null) continue;
+      let prev = null;
+      for (let p = i - 1; p >= 0; p--) { if (eff[p] !== null) { prev = eff[p]; break; } }
+      let next = null;
+      for (let q = i + 1; q < n; q++) { if (eff[q] !== null) { next = eff[q]; break; } }
+      if (prev === null && next !== null) {
+        eff[i] = next >= 600 ? 0 : 999999 + i;
+      } else if (prev !== null && next !== null && next >= prev) {
+        eff[i] = prev + (next - prev) * ((i + 1) / (n + 1));
+      } else if (prev !== null) {
+        eff[i] = prev + 999999 + i;
+      } else {
+        eff[i] = 999999 + i;
+      }
+    }
+    return list
+      .map((seg, idx) => ({ seg, key: eff[idx], idx }))
+      .sort((a, c) => (a.key - c.key) || (a.idx - c.idx))
+      .map(x => x.seg);
+  }
   function broadcastSegments(b) {
     if (!b) return [];
     const rawList = (Array.isArray(b.contentSegments) && b.contentSegments.length)
@@ -4651,7 +4696,7 @@
       }
       if (ivStarts.length) seg.startOffsetSec = Math.min(...ivStarts);
     }
-    return deduped.sort((a, c) => (a.startOffsetSec ?? 999999) - (c.startOffsetSec ?? 999999));
+    return sortSegmentsChronologically(deduped);
   }
   function isWatchpartySegmentTitle(txt) {
     const s = String(txt || "");
@@ -4848,7 +4893,7 @@
       });
       if(!ranges.length)return null;
       const isWuwaStory=isWutheringStoryEvent(event);
-      const fullTitle=event.title.split(" · ")[0];
+      const fullTitle=cleanActivityDisplayTitle(event.title, event.id, activePack());
       const storyShort = activePack()?.taxonomy?.storyActivityRules?.[event.id]?.shortLabel || "";
       const strippedStory = storyShort ? fullTitle.replace(new RegExp(`^${storyShort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+`), "").trim() : fullTitle;
       const shortTitle=isWuwaStory ? (strippedStory || fullTitle) : fullTitle;
@@ -5016,6 +5061,158 @@
       };
     });
   }
+  function cleanActivityDisplayTitle(rawTitle, evId = "", pack = null, opts = {}) {
+    const rp = pack || activePack(null);
+    const override = evId ? rp?.curation?.activityTitleOverrides?.[evId] : "";
+    let t = String(override || rawTitle || "").split(" · ")[0].replace(/\s*서버 운영/g, "").trim();
+    if (!t) return "";
+    // Normalize compound *노래월드컵 / *이상형월드컵 -> "* 월드컵" for natural Korean spacing (e.g. 애니노래월드컵 -> 애니노래 월드컵)
+    t = t.replace(/([가-힣]{2,}(?:노래|이상형))월드컵/g, "$1 월드컵");
+    if (opts.stripTrailingMonthParen) {
+      t = t.replace(/\s*\(\d{1,2}월\)\s*$/, "").trim();
+    }
+    return t;
+  }
+  function isCharSubsequence(needle, haystack) {
+    let i = 0, j = 0;
+    while (i < needle.length && j < haystack.length) {
+      if (needle[i] === haystack[j]) i += 1;
+      j += 1;
+    }
+    return i === needle.length;
+  }
+  function resolveMonthlySignatureKeywords(data, model, allEdits = []) {
+    const result = new Map();
+    if (!model?.domain || !Number.isFinite(model.domain.start) || !Number.isFinite(model.domain.endExclusive)) return result;
+    const ymList = [];
+    let cursor = D.monthStart(model.domain.start);
+    while (cursor < model.domain.endExclusive && ymList.length < 16) {
+      const dt = new Date(cursor);
+      ymList.push(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`);
+      dt.setUTCMonth(dt.getUTCMonth() + 1);
+      cursor = dt.getTime();
+    }
+    const pack = activePack(model, data);
+    const { editMed, pvMed } = cohortReferenceMedians(model, model?.catalog || []);
+    const wpSet = taxSet(model, "watchpartyActivityIds");
+    const isWatchpartyEv = ev => Boolean(ev && (ev.isWatchparty || ev.activityType === "watchparty" || wpSet.has(ev.id) || GENERIC_WATCHPARTY_SEGMENT_RE.test(String(ev.title || ""))));
+
+    const candidateEvents = [];
+    for (const ev of (model.events || [])) {
+      if (!ev || ev.isDerivedCollab || ev.isSuppressedMicroCollab) continue;
+      const evBs = (model.catalog || []).filter(b => (b.eventIds || []).includes(ev.id));
+      const activeMonths = new Set(evBs.map(b => (b.broadcastDate || D.iso(b.time)).slice(0, 7)).filter(Boolean));
+      const isWp = isWatchpartyEv(ev);
+      candidateEvents.push({ ev, annualB: evBs.length, isWp, isRoutineWp: isWp && activeMonths.size >= 3 });
+    }
+
+    const shortGameCollabName = rawCat => {
+      const fullLbl = categoryLabel(rawCat);
+      const hay = fullLbl.replace(/\s+/g, "").toLocaleLowerCase("ko-KR");
+      const aliases = categoryAliasesFor(rawCat)
+        .map(a => String(a || "").trim())
+        .filter(a => /[가-힣]/.test(a))
+        .map(a => ({ raw: a, compact: a.replace(/\s+/g, "") }))
+        .filter(a => a.compact.length >= 2 && a.compact.length <= 5 && isCharSubsequence(a.compact.toLocaleLowerCase("ko-KR"), hay))
+        .sort((a, b) => a.compact.length - b.compact.length);
+      if (aliases.length) return aliases[0].raw;
+      return fullLbl;
+    };
+
+    const isCollabLikeBroadcast = b => {
+      if ((b.eventIds || []).some(id => {
+        const ev = model.eventMap?.get(id);
+        return Boolean(ev?.isDerivedCollab || ev?.activityType === "collab" || isCanonicalCollabEvent(id, model));
+      })) return true;
+      const txt = [b.title, b.displayTitle, b.whyWatch, b.whatHappened].filter(Boolean).join(" ");
+      return /(?:합방|내전|스크림|시참|듀오|트리오|스쿼드|파티|\bw\.|\bwith\b)/i.test(txt);
+    };
+
+    const hasDedicatedNonWpEvent = b => (b.eventIds || []).some(id => {
+      const ev = model.eventMap?.get(id);
+      if (!ev || ev.isDerivedCollab || ev.isSuppressedMicroCollab) return false;
+      return !isWatchpartyEv(ev);
+    });
+
+    const isNonDerivedEditEvent = e => (e.topicActivityIds || []).some(id => {
+      const ev = model.eventMap?.get(id);
+      return Boolean(ev && !ev.isDerivedCollab && !ev.isSuppressedMicroCollab);
+    });
+
+    for (const ym of ymList) {
+      const packOverride = pack?.curation?.monthlyKeywordOverrides?.[ym];
+      if (packOverride) {
+        result.set(ym, String(packOverride).trim());
+        continue;
+      }
+      const mc = monthSummaryCounts(data, model, allEdits, ym);
+      const mNonCompEdits = mc.edits.filter(e => !/(?:하이라이트|핫클립|총집편|모음)/.test(e.title || ""));
+      let bestLabel = "";
+      let bestScore = -1;
+
+      for (const { ev, annualB, isRoutineWp } of candidateEvents) {
+        const mBs = mc.rows.filter(b => (b.eventIds || []).includes(ev.id));
+        const mBIds = new Set(mBs.map(b => b.id));
+        const mEs = mNonCompEdits.filter(e =>
+          (e.topicActivityIds || []).includes(ev.id)
+          || (e.broadcastId && mBIds.has(e.broadcastId))
+          || (e.relatedBroadcasts || []).some(rb => rb.relationScope !== "same_day_shared" && mBIds.has(rb.broadcastId))
+        );
+        if (!mBs.length && !mEs.length) continue;
+        if (mBs.length === 0 && mEs.length < 2) continue;
+        const conc = annualB > 0 ? (mBs.length / annualB) : 0;
+        const typeMult = isRoutineWp ? 0.25 : (["server", "tournament"].includes(ev.activityType) ? 1.15 : 1.0);
+        const concMult = (!isRoutineWp && conc >= 0.7 && (mBs.length + mEs.length) >= 3)
+          ? 1.42
+          : (!isRoutineWp && conc >= 0.45 && (mBs.length + mEs.length) >= 3 ? 1.18 : 1.0);
+        const maxVod = mBs.reduce((mx, b) => Math.max(mx, broadcastPureViews(b)), 0);
+        const maxYt = mEs.reduce((mx, e) => Math.max(mx, Number(e.metrics?.views?.matureValue || e.metrics?.views?.value) || 0), 0);
+        const impactBonus = isRoutineWp ? 0 : (
+          Math.min(4.5, Math.max(0, Math.log2(Math.max(1, maxVod / Math.max(1, pvMed))))) * 0.9
+          + Math.min(4.5, Math.max(0, Math.log2(Math.max(1, maxYt / Math.max(1, editMed))))) * 1.05
+        );
+        const score = (mBs.length + mEs.length * 0.65) * typeMult * concMult + impactBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestLabel = cleanActivityDisplayTitle(ev.title, ev.id, pack, { stripTrailingMonthParen: true });
+        }
+      }
+
+      const gameGroups = new Map();
+      for (const b of mc.rows) {
+        if (hasDedicatedNonWpEvent(b)) continue;
+        const seenCats = new Set();
+        for (const rawC of (b.categories || [])) {
+          if (!isPlayableGameCategory(rawC, model.channelPack)) continue;
+          if (!isCategoryPlayInBroadcast(b, rawC, model.channelPack, model.eventMap)) continue;
+          const ck = canonicalCategoryKey(rawC);
+          if (!ck || seenCats.has(ck)) continue;
+          seenCats.add(ck);
+          if (!gameGroups.has(ck)) gameGroups.set(ck, { rawC, bList: [] });
+          gameGroups.get(ck).bList.push(b);
+        }
+      }
+
+      for (const { rawC, bList } of gameGroups.values()) {
+        const gBs = bList;
+        const collabCount = gBs.filter(isCollabLikeBroadcast).length;
+        const gEs = mNonCompEdits.filter(e => editMatchesCategory(e, model, rawC) && !isNonDerivedEditEvent(e));
+        const maxVod = gBs.reduce((mx, b) => Math.max(mx, broadcastPureViews(b)), 0);
+        const maxYt = gEs.reduce((mx, e) => Math.max(mx, Number(e.metrics?.views?.matureValue || e.metrics?.views?.value) || 0), 0);
+        const impactBonus = Math.min(3.5, Math.max(0, Math.log2(Math.max(1, maxVod / Math.max(1, pvMed))))) * 0.55
+          + Math.min(3.5, Math.max(0, Math.log2(Math.max(1, maxYt / Math.max(1, editMed))))) * 0.65;
+        const isCollabSeries = collabCount >= 4 && (collabCount / Math.max(1, gBs.length)) >= 0.5;
+        const score = (gBs.length + gEs.length * 0.55) * (isCollabSeries ? 1.12 : 0.96) + impactBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestLabel = isCollabSeries ? `${shortGameCollabName(rawC)} 합방` : categoryLabel(rawC);
+        }
+      }
+
+      result.set(ym, bestLabel || (mc.totalCount > 0 ? "방송 기록" : "기록 없음"));
+    }
+    return result;
+  }
   function monthSummaryCounts(data, model, allEdits, ym) {
     const mState = selectMonth(data, { viewStart: model.domain.start, viewEnd: model.domain.endExclusive, allRecords: true, videoKind: "", category: "", event: "", search: "", sceneOnly: false, playableOnly: false, replayOnly: false }, ym);
     const mWin = windowFor(model, mState);
@@ -5065,6 +5262,6 @@
     DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, isEffectiveAllRecords, useAllReplaysInScope, useAllEditsInScope,
     resolveWatchpartyFlag, isPlayableGameCategory, isAliasOnlyInDeferredWaitContext, isCategoryPlayInBroadcast, storyRuleMatchesBroadcast, videoMatchesActiveScope, resolveContextualVod, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, hasEditPopularitySignal, hasShortPopularitySignal, hasBroadcastPopularitySignal, isContentCuratedBroadcast, isContentCuratedEdit, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, resolveEditDisplayMap,
     isCanonicalCollabEvent, classifyTopicGroup, broadcastSegments, contextualBroadcastCopy,
-    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, selectMonth, clearFilters, includeAllMatching, isLinklessRecordOnly, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, supplementMapEraCoverage, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents };
+    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, exitMonthScope, selectMonth, clearFilters, includeAllMatching, isLinklessRecordOnly, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, supplementMapEraCoverage, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents, cleanActivityDisplayTitle, resolveMonthlySignatureKeywords };
   return apiRef;
 });
