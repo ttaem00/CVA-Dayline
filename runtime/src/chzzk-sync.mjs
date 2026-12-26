@@ -511,7 +511,12 @@ export async function syncChzzkChannel(store, {
     const liveOpenKst = kstClockFromChzzkSpace(v2.liveOpenDate);
     const publishKst = kstClockFromChzzkSpace(v2.publishDate || v1.publishDate);
     const title = String(v2.videoTitle || v1.videoTitle || `다시보기 ${vno}`).trim();
-    const category = String(v2.videoCategoryValue || v1.videoCategoryValue || '').trim();
+    const category = String(v2.videoCategoryValue || v1.videoCategoryValue || v2.liveCategoryValue || v1.liveCategoryValue || '').trim();
+    const vodTags = Array.isArray(v2.tags)
+      ? [...new Set(v2.tags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 12)
+      : (Array.isArray(v1.tags)
+          ? [...new Set(v1.tags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 12)
+          : []);
     const categoryId = category && v2.categoryType === 'GAME' && v2.videoCategoryValue === category &&
       typeof v2.videoCategory === 'string' && /^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*$/.test(v2.videoCategory)
       ? v2.videoCategory : null;
@@ -547,10 +552,11 @@ export async function syncChzzkChannel(store, {
         broadcastStartAt: null,
         category,
         ...(categoryId ? { categoryId } : {}),
+        ...(vodTags.length ? { tags: vodTags } : {}),
         videoKind: 'chzzk_vod',
         playbackStatus,
         matchStatus: 'unmatched',
-        searchText: [title, category].filter(Boolean).join('\n'),
+        searchText: [title, category, ...vodTags].filter(Boolean).join('\n'),
         searchFields: ['videoId', 'title'],
         thumbChecked: true,
         observedAt: nowIso,
@@ -627,6 +633,7 @@ export async function syncChzzkChannel(store, {
       thumbnailUrl,
       readCount,
       playbackStatus,
+      ...(vodTags.length ? { tags: vodTags } : {}),
     });
   }
 
@@ -714,6 +721,7 @@ export async function syncChzzkChannel(store, {
     groupLinks,
     sessionPrimaryVodId,
     sessionLiveOpenAt,
+    groupTags = [],
     allowExistingTitleFallback = false,
     isMultiDaySession = false,
   }) => {
@@ -819,6 +827,10 @@ export async function syncChzzkChannel(store, {
       ...(Array.isArray(prevDetails.tags) ? prevDetails.tags : []),
       ...(Array.isArray(collectorDetails.tags) ? collectorDetails.tags : []),
     ]);
+    for (const t of groupTags || []) {
+      const s = String(t || '').trim();
+      if (s) allTags.add(s);
+    }
     for (const chg of collectorChanges) {
       if (Array.isArray(chg?.tags)) chg.tags.forEach((t) => allTags.add(t));
     }
@@ -1133,6 +1145,7 @@ export async function syncChzzkChannel(store, {
           groupLinks,
           sessionPrimaryVodId: primary.videoNo,
           sessionLiveOpenAt: primary.liveOpenKst,
+          groupTags: [...new Set((isMultiDaySession ? bucket.map((pe) => pe.vod) : group).flatMap((x) => Array.isArray(x.tags) ? x.tags : []))].slice(0, 16),
           allowExistingTitleFallback: Boolean(existingOther),
           isMultiDaySession,
         });
@@ -1164,10 +1177,11 @@ export async function syncChzzkChannel(store, {
         verifiedBroadcastDate: pe.partBroadcastDate,
         category: vod.category,
         ...(vod.categoryId ? { categoryId: vod.categoryId } : {}),
+        ...(Array.isArray(vod.tags) && vod.tags.length ? { tags: vod.tags } : {}),
         videoKind: 'chzzk_vod',
         playbackStatus: vod.playbackStatus,
         matchStatus: 'verified_broadcast',
-        searchText: [vod.title, vod.category].filter(Boolean).join('\n'),
+        searchText: [vod.title, vod.category, ...(Array.isArray(vod.tags) ? vod.tags : [])].filter(Boolean).join('\n'),
         searchFields: ['videoId', 'title'],
         thumbChecked: true,
         observedAt: nowIso,

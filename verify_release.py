@@ -62,7 +62,7 @@ def verify_release(bundle_root: str | Path) -> dict:
         if payload.get("version") != version:
             raise ValueError(f"version_mismatch:{rel_json}:{payload.get('version')}!={version}")
 
-    for html_rel in ("index.html", "period/index.html", "timeline/index.html"):
+    for html_rel in ("index.html", "cafe.html", "period/index.html", "timeline/index.html"):
         html = (root / "runtime" / "viewer" / html_rel).read_text(encoding="utf-8")
         if 'id="cva-dayline-attribution"' not in html or "cva-logo.svg" not in html:
             raise ValueError(f"attribution_footer_missing:{html_rel}")

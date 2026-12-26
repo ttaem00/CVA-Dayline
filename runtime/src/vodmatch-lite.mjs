@@ -399,6 +399,7 @@ export async function upsertVideoSafely(store, videoInput, nowArg = Date.now()) 
     isShort: Boolean(videoInput.isShort ?? existingMeta.isShort),
     ...(isApproxOnly ? { isApproximate: true } : {}),
     ...(videoInput.watchEnrichPending === true ? { watchEnrichPending: true } : {}),
+    ...((videoInput.sourceId || existingMeta.sourceId) ? { sourceId: String(videoInput.sourceId || existingMeta.sourceId) } : {}),
     ...((videoInput.isPrivate ?? existingMeta.isPrivate) ? {isPrivate:true} : {}),
     ...((videoInput.isUnlisted ?? existingMeta.isUnlisted) ? {isUnlisted:true} : {}),
     ...((videoInput.statsCheckedAt || existingMeta.statsCheckedAt)

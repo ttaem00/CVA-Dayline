@@ -7,6 +7,7 @@ import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { readActivityBuckets, syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
+import { runAutoCurate } from './auto-curate.mjs';
 import { disableStudioWindowsSchedule, generateAutomationConfigs, getAutomationOverview, validateWindowsTaskOptions } from './automation-templates.mjs';
 import {
   applyApprovedCafeCandidates,
@@ -24,6 +25,7 @@ import { configureWindowsStartup } from './desktop-widget.mjs';
 import {
   calendarDays,
   collectWithdrawnKeys,
+  exportStaticSite,
   hasArtworkFileOnDisk,
   includeEndedBroadcast,
   orderCalendarReplays,
@@ -31,7 +33,7 @@ import {
   sanitizeScheduleLinks,
   stripWithdrawnFromRecordLinks,
 } from './export-static.mjs';
-import { syncWorkspaceViewerAssets } from './init.mjs';
+import { rewriteViewerHtmlForPack, syncWorkspaceViewerAssets, writeChannelPackFiles } from './init.mjs';
 import { importWorkspaceImage, MAX_STUDIO_IMAGE_BYTES } from './image-store.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
@@ -89,7 +91,7 @@ export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
-  'Content-Security-Policy': `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+  'Content-Security-Policy': `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
 });
 
 export function isAllowedLoopbackHost(hostHeader, boundPort = null) {
@@ -484,7 +486,8 @@ export async function startDaylineServer({
         && corpusRevisionCache.total_changes === before.total_changes) {
         return corpusRevisionCache.revision;
       }
-      const revision = await engine.discoveryStore.computeCorpusRevision(store.DB);
+      const baseRev = await engine.discoveryStore.computeCorpusRevision(store.DB);
+      const revision = baseRev ? `${baseRev}:pv9` : '';
       const after = before && !store.sqlite.isTransaction ? revisionStamp.get() : null;
       if (after && after.data_version === before.data_version && after.total_changes === before.total_changes) {
         corpusRevisionCache = { ...after, revision };
@@ -585,10 +588,14 @@ export async function startDaylineServer({
           }
           if (url.pathname === '/api/studio/overview' && req.method === 'GET') {
             const latestCfg = await readLatestWsCfg();
+            const channelPack = await loadChannelPack();
             const payload = await engine.studioApi.getStudioOverview(store.DB, url.searchParams, {
               streamerName: latestCfg?.streamer?.name || 'Creator',
             });
-            return sendJson(res, 200, payload, {}, req);
+            return sendJson(res, 200, {
+              ...payload,
+              channelBranding: channelPack?.streamer || latestCfg?.streamer || null,
+            }, {}, req);
           }
           if (url.pathname === '/api/studio/cafe-browser-status' && req.method === 'GET') {
             const status = await getLocalCafeBrowserStatus(workspace);
@@ -600,8 +607,17 @@ export async function startDaylineServer({
           }
           if (url.pathname === '/api/studio/automation/status' && req.method === 'GET') {
             const status = getAutomationOverview(workspace, { store, liveServerRunning: true });
+            const recapCounts = (() => {
+              try {
+                return {
+                  broadcasts: Number(store.sqlite.prepare("SELECT COUNT(*) AS c FROM broadcast_records WHERE COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1").get()?.c || 0),
+                  edits: Number(store.sqlite.prepare("SELECT COUNT(*) AS c FROM dayline_archive_videos WHERE platform='youtube' AND video_kind='youtube_edit' AND COALESCE(playback_status,'') <> 'withdrawn'").get()?.c || 0),
+                  activities: Number(store.sqlite.prepare("SELECT COUNT(*) AS c FROM dayline_activities WHERE withdrawn = 0").get()?.c || 0),
+                };
+              } catch { return null; }
+            })();
             if (url.searchParams.get('includeCounts') === '0') {
-              return sendJson(res, 200, await status, {}, req);
+              return sendJson(res, 200, { ...(await status), ...(recapCounts ? { recapCounts } : {}) }, {}, req);
             }
             const [autoStatus, overview] = await Promise.all([
               status,
@@ -609,7 +625,7 @@ export async function startDaylineServer({
                 streamerName: latestCfg?.streamer?.name || 'Creator',
               })),
             ]);
-            return sendJson(res, 200, { ...autoStatus, counts: overview.counts }, {}, req);
+            return sendJson(res, 200, { ...autoStatus, counts: overview.counts, ...(recapCounts ? { recapCounts } : {}) }, {}, req);
           }
           if (req.method !== 'POST') {
             return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, POST' }, req);
@@ -817,6 +833,83 @@ export async function startDaylineServer({
             await invalidateAfterStudioWrite(false);
             return sendJson(res, 200, out, {}, req);
           }
+          if (url.pathname === '/api/studio/channel-branding') {
+            const latestCfg = await readLatestWsCfg();
+            const currentPack = (await loadChannelPack()) || engine.channelPackLib.normalizeChannelPack({ schemaVersion: 1, streamer: latestCfg?.streamer || {} });
+            const cur = currentPack.streamer || {};
+            const safeHttp = (raw) => {
+              const s = String(raw || '').trim();
+              if (!s) return '';
+              try {
+                const u = new URL(s);
+                return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '';
+              } catch { return ''; }
+            };
+            const safeLocalImg = (raw) => {
+              const s = String(raw || '').trim();
+              if (!s) return '';
+              return /^\.\/(?:images|assets)\/[\w./-]+$/i.test(s) && !s.includes('..') ? s : '';
+            };
+            const linksIn = body?.links && typeof body.links === 'object' ? body.links : {};
+            const heroIn = body?.heroSkin && typeof body.heroSkin === 'object' ? body.heroSkin : {};
+            const cafeIn = body?.cafe && typeof body.cafe === 'object' ? body.cafe : {};
+            const nextPack = engine.channelPackLib.normalizeChannelPack({
+              ...currentPack,
+              streamer: {
+                ...cur,
+                ...(body?.shortName !== undefined ? { shortName: String(body.shortName || '').trim().slice(0, 60) || cur.name } : {}),
+                ...(body?.description !== undefined ? { description: String(body.description || '').trim().slice(0, 200) } : {}),
+                ...(body?.brandAvatar !== undefined ? { brandAvatar: safeLocalImg(body.brandAvatar) } : {}),
+                ...(body?.heroSticker !== undefined ? { heroSticker: safeLocalImg(body.heroSticker) } : {}),
+                links: {
+                  chzzkUrl: safeHttp(linksIn.chzzkUrl ?? cur.links?.chzzkUrl),
+                  youtubeUrl: safeHttp(linksIn.youtubeUrl ?? cur.links?.youtubeUrl),
+                  youtubeLabel: String(linksIn.youtubeLabel ?? cur.links?.youtubeLabel ?? 'YouTube').trim().slice(0, 32) || 'YouTube',
+                  replayUrl: safeHttp(linksIn.replayUrl ?? cur.links?.replayUrl),
+                  replayLabel: String(linksIn.replayLabel ?? cur.links?.replayLabel ?? '다시보기').trim().slice(0, 32) || '다시보기',
+                  cafeUrl: safeHttp(linksIn.cafeUrl ?? cur.links?.cafeUrl),
+                  cafeLabel: String(linksIn.cafeLabel ?? cur.links?.cafeLabel ?? '팬카페').trim().slice(0, 32) || '팬카페',
+                },
+                heroSkin: {
+                  variant: heroIn.variant === 'illustrated' ? 'illustrated' : (heroIn.variant === 'default' ? 'default' : (cur.heroSkin?.variant || 'default')),
+                  titleImage: safeLocalImg(heroIn.titleImage ?? cur.heroSkin?.titleImage),
+                  actors: Array.isArray(heroIn.actors)
+                    ? heroIn.actors.slice(0, 6).map((a) => ({
+                        src: safeLocalImg(a?.src),
+                        className: String(a?.className || '').replace(/[^\w -]/g, '').slice(0, 40),
+                        alt: String(a?.alt || '').slice(0, 80),
+                      })).filter((a) => a.src)
+                    : (cur.heroSkin?.actors || []),
+                },
+                cafe: {
+                  showGoods: Boolean(cafeIn.showGoods ?? cur.cafe?.showGoods),
+                  merchUrl: safeLocalImg(cafeIn.merchUrl ?? cur.cafe?.merchUrl) || safeHttp(cafeIn.merchUrl ?? cur.cafe?.merchUrl),
+                  videoTabLabels: {
+                    edited: String(cafeIn.videoTabLabels?.edited ?? cur.cafe?.videoTabLabels?.edited ?? '편집 영상').trim().slice(0, 24) || '편집 영상',
+                    replays: String(cafeIn.videoTabLabels?.replays ?? cur.cafe?.videoTabLabels?.replays ?? '풀 다시보기').trim().slice(0, 24) || '풀 다시보기',
+                    chzzk: String(cafeIn.videoTabLabels?.chzzk ?? cur.cafe?.videoTabLabels?.chzzk ?? '치지직').trim().slice(0, 24) || '치지직',
+                  },
+                },
+              },
+            });
+            await writeChannelPackFiles([paths.channelPackDir, join(paths.webDir, 'channel-pack')], nextPack);
+            const nextCfg = { ...latestCfg, streamer: nextPack.streamer };
+            await writeFile(paths.configPath, JSON.stringify(nextCfg, null, 2) + '\n', 'utf8');
+            wsCfg = nextCfg;
+            for (const [rel, opts] of [
+              ['index.html', { isRootIndex: true }],
+              ['cafe.html', { isCafePage: true }],
+            ]) {
+              const tplHtml = join(engine.layout.viewerTemplateDir, rel);
+              if (existsSync(tplHtml)) {
+                const rawHtml = await readFile(tplHtml, 'utf8');
+                await writeFile(join(paths.webDir, rel), rewriteViewerHtmlForPack(rawHtml, { pack: nextPack, dataMode: 'local-api', basePath: '', ...opts }), 'utf8');
+              }
+            }
+            staticCache.clear();
+            responseCache.clear();
+            return sendJson(res, 200, { ok: true, channelBranding: nextPack.streamer }, {}, req);
+          }
           if (url.pathname === '/api/studio/cafe-browser-open') {
             const out = await openLocalCafeLoginBrowser(workspace, {
               url: body?.url || 'https://cafe.naver.com/',
@@ -921,6 +1014,16 @@ export async function startDaylineServer({
               actionResult = await scaffoldCloudflareLivePoller(workspace, {
                 outDir: join(paths.root, 'dayline-poller'),
               });
+            } else if (target === 'auto-curate') {
+              actionResult = await runAutoCurate(workspace, {
+                llm: String(body?.llm || 'auto'),
+                skipSync: true,
+                skipVodmatch: false,
+                runVodmatch: true,
+                full: true,
+                rootDir,
+              });
+              await invalidateAfterStudioWrite(true);
             } else {
               actionResult = await runSyncOnce(workspace, { rootDir, youtubeCacheDir });
               await invalidateAfterStudioWrite(false);
@@ -957,6 +1060,29 @@ export async function startDaylineServer({
               ...slotsRes,
               errors,
               ...engine.publicScheduleFeed.formatCollabProposalMessages(slotsRes),
+            }, {}, req);
+          }
+          if (url.pathname === '/api/studio/export-static') {
+            const outDir = join(paths.root, 'public-export');
+            const basePath = String(body?.basePath || wsCfg?.pages?.basePath || '').trim();
+            const exported = await exportStaticSite({
+              workspace: paths.root,
+              outDir,
+              basePath,
+              rootDir,
+              allowShrink: Boolean(body?.allowShrink),
+            });
+            const slug = wsCfg?.streamer?.slug || 'creator';
+            const repoName = `dayline-${slug}`;
+            return sendJson(res, 200, {
+              ok: true,
+              outDir: exported.outDir || outDir,
+              counts: exported.manifest?.counts || exported.counts || null,
+              recapViewerUrl: `http://127.0.0.1:${boundPort}/period/?viewer=1`,
+              publishCommands: {
+                githubPages: `node runtime/bin/cva-dayline.mjs publish-pages --workspace "${paths.root}" --target github --out "${outDir}"`,
+                cloudflarePages: `npx wrangler pages deploy "${outDir}" --project-name "${repoName}"`,
+              },
             }, {}, req);
           }
           return sendJson(res, 404, { error: 'UNKNOWN_STUDIO_ENDPOINT' }, {}, req);
@@ -1246,6 +1372,10 @@ export async function startDaylineServer({
         res.writeHead(308, { ...LOCAL_SECURITY_HEADERS, Location: `${url.pathname}/${url.search}` });
         return res.end();
       }
+      if (['/cafe', '/cafe/'].includes(url.pathname)) {
+        res.writeHead(308, { ...LOCAL_SECURITY_HEADERS, Location: `/cafe.html${url.search}` });
+        return res.end();
+      }
 
       const filePath = await resolveStaticFile(webDirReal, channelPackDirReal, url.pathname, { studioDirReal, viewerTemplateReal });
       if (!filePath) {
@@ -1296,10 +1426,19 @@ export async function startDaylineServer({
         ? 'no-store'
         : (url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
       const isMeetPath = url.pathname === '/meet' || url.pathname === '/meet/' || url.pathname.startsWith('/meet/');
+      const isCafeHtmlPath = url.pathname === '/cafe.html';
       const securityHeaders = isMeetPath
         ? {
             ...LOCAL_SECURITY_HEADERS,
             'Content-Security-Policy': LOCAL_SECURITY_HEADERS['Content-Security-Policy'].replace("connect-src 'self'", "connect-src 'self' https:"),
+          }
+        : isCafeHtmlPath
+        ? {
+            ...LOCAL_SECURITY_HEADERS,
+            'Content-Security-Policy': LOCAL_SECURITY_HEADERS['Content-Security-Policy'].replace(
+              "frame-ancestors 'none'",
+              "frame-ancestors 'self' https://cafe.naver.com https://*.cafe.naver.com https://m.cafe.naver.com",
+            ),
           }
         : LOCAL_SECURITY_HEADERS;
       if (matchesIfNoneMatch(req, entry.etag)) {

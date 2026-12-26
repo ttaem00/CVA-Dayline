@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" data-theme="dark" data-theme-key="cva-dayline-theme">
+<html lang="ko" data-theme="light" data-theme-key="cva-dayline-theme">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,105 +13,108 @@
   <link rel="preload" as="font" href="./assets/fonts/pretendard-subset/PretendardVariable.subset.88.woff2" type="font/woff2" crossorigin>
   <link rel="preload" as="font" href="./assets/fonts/pretendard-subset/PretendardVariable.subset.90.woff2" type="font/woff2" crossorigin>
   <link id="dayline-fonts-css" rel="stylesheet" href="./assets/fonts/fonts.css?v=7e406e2de8" media="print">
-  <link rel="stylesheet" href="./style.css?v=196ed0e38f">
-  <link rel="stylesheet" href="./polish.css?v=b0a04315ef">
-  <link rel="stylesheet" href="./editorial.css?v=78f119f43a">
-  <link rel="stylesheet" href="./visual-props.css?v=d4690d86fa">
-  <link rel="stylesheet" href="./dayline.css?v=f65881cfa7">
-  <link rel="stylesheet" href="./dayline-light.css?v=dbd3c18552">
+  <link rel="stylesheet" href="./skin.css?v=256d876360">
+  <link rel="stylesheet" href="./cells.css?v=2d2a3928a9">
+  <link rel="stylesheet" href="./flow.css?v=d33a145e68">
+  <link rel="stylesheet" href="./archive.css?v=5ebc929c17">
   <link rel="stylesheet" href="./quick-plan.css?v=aaa7b1691d">
-  <link rel="stylesheet" href="./dayline-install.css?v=0e08a604fb">
-  <script src="./theme.js?v=f717ca4f84" data-calendar-shell></script>
+  <script src="./theme.js?v=f200022514" data-calendar-shell></script>
   <script src="./channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
-  <script src="./calendar.bundle.min.js?v=23caa78842" type="module"></script>
-  </head>
-<body class="dayline-calendar">
-  <a class="skip-link" href="#main">일정으로 건너뛰기</a>
-  <header class="topbar preview-topbar">
-    <a class="brand preview-brand" href="./" aria-label="DAYLINE 방송 달력 홈"><img src="./assets/dayline-symbol.svg" width="32" height="32" alt=""><strong>DAYLINE</strong><span>by CVA</span></a>
-    <nav class="page-nav preview-nav" aria-label="DAYLINE 탐색"><button class="current" id="preview-calendar-nav" type="button" aria-pressed="true">방송 달력</button><button id="preview-archive-nav" type="button" aria-pressed="false">기록 찾기</button><a id="preview-period-nav" class="period-nav-link" href="./period/">기간 탐색</a><a id="preview-timeline-nav" class="period-nav-link" href="./timeline/">타임라인</a></nav>
-    <div class="preview-header-tools"><button type="button" class="theme-toggle" data-theme-toggle>라이트 모드</button></div>
-  </header>
+  <script src="./calendar.bundle.min.js?v=b01bfd7ff7" type="module"></script>
+</head>
+<body class="home dayline-calendar">
+  <a class="skip-link" href="#calendar-section">달력으로 건너뛰기</a>
+  <header id="header" class="mast home"><a class="brand" href="./" aria-label="DAYLINE 방송 달력 홈"><img src="./assets/dayline-symbol.svg" width="32" height="32" alt=""><span>CVA <b>DAYLINE</b></span></a><nav class="nav" aria-label="DAYLINE 탐색"><button class="current" id="preview-calendar-nav" type="button" aria-pressed="true">방송 달력</button><button id="preview-archive-nav" type="button" aria-pressed="false">기록 찾기</button><a id="preview-period-nav" href="./period/">기간 탐색</a><a id="preview-timeline-nav" href="./timeline/">타임라인</a></nav><button class="icon" id="theme" type="button" data-theme-toggle aria-label="다크 모드로 전환"></button></header>
   <main id="main" tabindex="-1">
     <div class="calendar-stage">
-    <header id="widget-topbar" class="widget-topbar" hidden aria-label="바탕화면 달력 위젯 도구">
-      <div class="widget-brand"><strong id="widget-streamer-name">DAYLINE</strong><span class="quiet">바탕화면 달력</span></div>
-      <div class="widget-actions">
-        <a id="widget-edit-studio" class="period-report-link" href="./studio/" target="_blank" rel="noopener noreferrer" hidden>Studio 편집 ↗</a>
-        <a id="widget-open-full" class="period-report-link" href="./" target="_blank" rel="noopener noreferrer">전체 보기 ↗</a>
-      </div>
-    </header>
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <p class="eyebrow">dayline</p>
-        <div class="hero-heading">
-          <h1 id="hero-title"><span>Creator</span> 방송 달력</h1>
-          <button id="next-broadcast" class="hero-next" type="button" disabled><span id="next-broadcast-meta">다음 방송</span><strong id="next-broadcast-title">일정을 확인하고 있어요</strong></button>
+      <header id="widget-topbar" class="widget-topbar" hidden aria-label="바탕화면 달력 위젯 도구">
+        <div class="widget-brand"><strong id="widget-streamer-name">DAYLINE</strong><span class="quiet">바탕화면 달력</span></div>
+        <div class="widget-actions">
+          <a id="widget-edit-studio" class="period-report-link" href="./studio/" target="_blank" rel="noopener noreferrer" hidden>Studio 편집 ↗</a>
+          <a id="widget-open-full" class="period-report-link" href="./" target="_blank" rel="noopener noreferrer">전체 보기 ↗</a>
         </div>
-        <div class="hero-meta"><div id="schedule-summary" class="status-line" aria-live="polite">게시된 일정을 불러오는 중입니다.</div></div>
-      </div>
-      <img class="hero-art" src="./assets/cva-logo.svg" width="96" height="96" alt="">
-    </section>
-
-    <section class="archive-discovery" aria-label="방송 기록 검색">
-      <form class="archive-main-search" role="search" aria-label="기록 검색" inert>
-        <div class="archive-search-controls">
-          <div class="archive-search-input">
-            <svg class="archive-search-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <circle cx="10.5" cy="10.5" r="6.8"></circle><path d="m16 16 4.6 4.6"></path>
-            </svg>
-            <input id="archive-query" type="search" name="q" aria-label="기록 검색" maxlength="100" placeholder="방송·게임·영상 검색" autocomplete="off" enterkeyhint="search" autocapitalize="none" spellcheck="false">
-            <button class="archive-search-clear" type="button" aria-label="검색어 지우기" hidden><span class="archive-clear-glyph" aria-hidden="true">×</span></button>
-            <details class="archive-search-options">
-              <summary class="archive-search-more" role="button" aria-label="검색 기간 선택" title="검색 기간 선택" aria-expanded="false" aria-controls="archive-options-panel">기간</summary>
-            </details>
+      </header>
+      <div class="mast home schedule-bill">
+        <section class="poster is-default-skin" aria-labelledby="hero-title">
+          <div class="sky" aria-hidden="true">
+            <div class="sun"></div><div class="waves"></div><div class="clouds"></div>
+            <span class="spark"></span><span class="spark"></span><span class="spark"></span><span class="spark"></span>
+            <span class="spark"></span><span class="spark"></span><span class="spark"></span><span class="spark"></span>
+            <i>♪</i><i>♫</i><i>♪</i><i>♫</i>
           </div>
-          <button class="archive-search-submit" type="submit">검색</button>
-        </div>
-      </form>
-    </section>
-    <aside id="schedule-notice" class="notice" hidden></aside>
-    <aside id="live-now-banner" class="live-now-banner" hidden role="status" aria-live="polite"></aside>
-    <section id="calendar-section" class="sheet" aria-labelledby="month-title">
-      <div class="section-heading">
-        <div class="month-headline">
-          <h2 id="month-title" tabindex="-1">월간 일정</h2>
-          <button id="calendar-guide-toggle" class="calendar-guide-toggle" type="button"
-            aria-label="콘텐츠 · 시청 안내" aria-expanded="false" aria-controls="calendar-guidance"
-            title="콘텐츠 · 시청 안내">
-            <span class="calendar-guide-icon" aria-hidden="true">i</span><span class="calendar-guide-label">시청 안내</span>
-          </button>
-        </div>
-        <div class="month-controls" aria-label="표시할 달 선택">
-          <div class="month-navigation">
-          <button id="previous-month" type="button" aria-label="이전 달">←</button>
-          <input id="month" type="month" aria-label="일정 월">
-          <button id="next-month" type="button" aria-label="다음 달">→</button>
+          <div class="bill">
+            <div class="hero-copy">
+              <p class="hero-eyebrow">CVA DAYLINE</p>
+              <h1 id="hero-title" class="hero-heading">Creator<span>방송 달력</span></h1>
+              <p class="hero-desc">방송 일정과 다시보기 탐색 뷰어.</p>
+            </div>
           </div>
-          <div class="month-shortcuts">
-          <button id="today-month" type="button">오늘</button>
-          <a id="calendar-period-link" class="period-report-link" href="./period/">기간 탐색</a>
-          <button id="calendar-subscribe-open" class="period-report-link subscribe-open-btn" type="button" aria-haspopup="dialog">달력 구독</button>
-        <a class="calendar-live" href="#" target="_blank" rel="noopener noreferrer" aria-label="치지직 라이브 바로가기 (새 창)"><span aria-hidden="true">▶</span><span class="live-label">라이브 바로가기</span><span class="live-label-compact" aria-hidden="true">라이브</span><span aria-hidden="true">↗</span></a>
+          <div class="ticket"><button id="today" type="button" aria-label="오늘 일정 자세히 보기"></button></div>
+        </section>
+        <section id="week" aria-labelledby="week-label">
+          <div class="bar">
+            <h2 id="week-label"><span data-icon="week"></span>주간 일정</h2>
+            <div class="switch-date">
+              <button class="icon" type="button" aria-label="이전 주" data-week="-1" data-icon="prev"></button>
+              <b id="week-range" aria-live="polite"></b>
+              <button class="icon" type="button" aria-label="다음 주" data-week="1" data-icon="next"></button>
+              <button class="small" type="button" data-week="0">이번 주</button>
+            </div>
+          </div>
+          <div id="week-grid"></div>
+        </section>
+      </div>
+      <div id="schedule-summary" hidden></div>
+      <section class="archive-discovery" aria-label="방송 기록 검색">
+        <form class="archive-main-search" role="search" aria-label="기록 검색" inert>
+          <div class="archive-search-controls">
+            <div class="archive-search-input">
+              <svg class="archive-search-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="10.5" cy="10.5" r="6.8"></circle><path d="m16 16 4.6 4.6"></path>
+              </svg>
+              <input id="archive-query" type="search" name="q" aria-label="기록 검색" maxlength="100" placeholder="방송·게임·영상 검색" autocomplete="off" enterkeyhint="search" autocapitalize="none" spellcheck="false">
+              <button class="archive-search-clear" type="button" aria-label="검색어 지우기" hidden><span class="archive-clear-glyph" aria-hidden="true">×</span></button>
+              <details class="archive-search-options">
+                <summary class="archive-search-more" role="button" aria-label="검색 옵션 더보기" title="검색 옵션 더보기" aria-expanded="false" aria-controls="archive-options-panel">⋯</summary>
+              </details>
+            </div>
+            <button class="archive-search-submit" type="submit">검색</button>
+          </div>
+        </form>
+      </section>
+      <aside id="schedule-notice" class="notice" hidden></aside>
+      <aside id="live-now-banner" class="live-now-banner" hidden role="status" aria-live="polite"></aside>
+      <section id="calendar-section" class="sheet" aria-labelledby="month-title">
+        <div class="cal-tools">
+          <div class="period-switch">
+            <button id="previous-month" type="button" aria-label="이전 달" data-icon="prev">‹</button>
+            <label class="month-picker" title="월 선택"><h2 id="month-title" tabindex="-1">월간 일정</h2><span data-icon="down" aria-hidden="true"></span><input type="month" id="month" aria-label="일정 월"></label>
+            <button id="next-month" type="button" aria-label="다음 달" data-icon="next">›</button>
+            <button id="today-month" type="button">오늘</button>
+            <button id="calendar-guide-toggle" type="button" aria-label="콘텐츠 · 시청 안내" title="콘텐츠 · 시청 안내" aria-expanded="false" aria-controls="calendar-guidance" data-icon="info">i</button>
+          </div>
+          <div class="cal-options">
+            <button type="button" id="contents-toggle" role="switch" aria-checked="false">콘텐츠 펼치기<span class="toggle-track" aria-hidden="true"></span></button>
+            <div class="view-choice" role="group" aria-label="일정 보기"><button type="button" data-day-view="grid" aria-pressed="true">달력</button><button type="button" data-day-view="list" aria-pressed="false">목록</button></div>
+            <button id="calendar-subscribe-open" type="button" aria-haspopup="dialog">달력 구독</button>
           </div>
         </div>
-      </div>
-      <div id="calendar-guidance" class="calendar-guidance calendar-guide" hidden>
-        <div class="legend" aria-label="일정 상태">
-          <span class="status-chip confirmed">확정</span><span class="status-chip tentative">미확정</span>
-          <span class="status-chip actual">완료</span><span class="status-chip off">휴방</span>
+        <div id="calendar-guidance" class="calendar-guidance calendar-guide" hidden>
+          <div class="legend" aria-label="일정 상태">
+            <span class="status-chip confirmed">확정</span><span class="status-chip tentative">미확정</span>
+            <span class="status-chip actual">완료</span><span class="status-chip off">휴방</span>
+          </div>
+          <p id="records-status" class="quiet" role="status"></p>
+          <button id="retry-widget-records" class="dw-ctl-btn" type="button" hidden>다시 시도</button>
+          <div id="content-legend" class="content-legend" aria-label="이 달의 콘텐츠"></div>
+          <aside id="notice-slot"></aside>
         </div>
-        <p id="records-status" class="quiet" role="status"></p>
-        <button id="retry-widget-records" class="dw-ctl-btn" type="button" hidden>다시 시도</button>
-        <div id="content-legend" class="content-legend" aria-label="이 달의 콘텐츠"></div>
-        <aside id="notice-slot"></aside>
-      </div>
-      <p id="calendar-coverage" class="quiet" role="status" hidden>이 달은 수집된 방송 기록이 없어 휴방 여부를 알 수 없어요.</p>
-      <div id="calendar" class="calendar-wrap" aria-busy="true">
-        <div class="calendar theme-orange calendar-placeholder" aria-hidden="true"></div>
-      </div>
-      <p id="calendar-hint" class="calendar-hint quiet">날짜의 카드를 누르면 전체 일정과 방송기록을 볼 수 있어요.</p>
-    </section>
+        <p id="calendar-coverage" class="quiet" role="status" hidden>이 달은 수집된 방송 기록이 없어 휴방 여부를 알 수 없어요.</p>
+        <div id="calendar" class="calendar-wrap" aria-busy="true">
+          <div class="calendar theme-orange calendar-placeholder" aria-hidden="true"></div>
+        </div>
+        <p id="calendar-hint" class="calendar-hint quiet"><span data-icon="info" aria-hidden="true"></span>날짜의 카드를 누르면 전체 일정과 방송기록을 볼 수 있어요.</p>
+      </section>
     </div>
 
     <section id="app-install-entry" aria-labelledby="app-install-offer-title" hidden>
@@ -119,34 +122,47 @@
       <div class="app-install-offer-copy">
         <h2 id="app-install-offer-title">방송 달력 앱 설치</h2>
         <p>홈 화면에서 다음 방송과 지난 방송 기록을 바로 열어요.</p>
+        <p id="app-install-status" role="status" aria-live="polite"></p>
       </div>
       <button id="app-install-open" type="button" class="primary" aria-haspopup="dialog">설치 방법 보기</button>
     </section>
 
     <section class="notification-panel" aria-labelledby="notification-title">
-      <div>
-        <h2 id="notification-title" tabindex="-1">일정 알림 받기</h2>
-        <p>일정 변경, 확정 방송 15분 전, 실제 방송 시작 중 받을 알림을 선택해 주세요.</p>
-        <p class="quiet">알림은 이 기기에서 직접 허용해야 시작됩니다. 원할 때 언제든 해제할 수 있어요.</p>
-      </div>
       <form id="notification-form">
-        <div class="notification-change-options">
-          <label><input type="checkbox" name="changes" checked> 일정 변경</label>
-          <label><input type="checkbox" name="tentative" checked aria-describedby="tentative-notification-help"> 미확정 일정 변경도 받기</label>
-          <p class="quiet" id="tentative-notification-help">해제하면 미확정 일정만 바뀐 경우 알리지 않아요. 시작 전 알림은 확정 방송만 보내드려요.</p>
+        <div class="alert-title">
+          <p class="alert-eyebrow" lang="en"><svg aria-hidden="true" viewBox="0 0 24 18" width="23" height="18" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.4"><path d="M2 8v2m5-5v8m5-11v14m5-10v6m5-4v2"/></svg>STAY IN THE LOOP</p>
+          <h2 id="notification-title" tabindex="-1">일정 알림 받기</h2>
+          <button class="alert-info" data-icon="info" type="button" aria-label="알림 안내" aria-haspopup="dialog" aria-controls="notification-guide" title="알림 안내">i</button>
         </div>
-        <label><input type="checkbox" name="start" checked> 방송 시작 전</label>
-        <label><input type="checkbox" name="live"> 방송이 켜지면 알림</label>
-        <p class="quiet">실제 방송 감지 알림은 예정 시각과 별개로 보내드려요. 방송 중에 켜면 다음 방송부터 적용돼요.</p>
+        <div class="alert-options">
+          <div class="notification-change-options">
+            <label><input type="checkbox" name="changes" checked>일정 변경</label>
+            <label><input type="checkbox" name="tentative" checked aria-describedby="tentative-notification-help">미확정 포함</label>
+          </div>
+          <label><input type="checkbox" name="start" checked>확정 방송 15분 전</label>
+          <label><input type="checkbox" name="live">방송 시작 시</label>
+        </div>
         <div class="notification-buttons">
-          <button class="primary" type="submit">웹 알림 허용하기</button>
+          <button id="test-notification" class="secondary" type="button"><span data-icon="bell" aria-hidden="true"></span>알림 테스트</button>
           <button id="unsubscribe" class="secondary" type="button" hidden>알림 해제</button>
-          <button id="test-notification" class="secondary" type="button">알림 테스트</button>
+          <button class="primary" type="submit">웹 알림 허용하기</button>
         </div>
         <p id="notification-status" role="status" aria-live="polite"></p>
-        <p class="quiet notification-help">알림이 알림 센터에만 쌓인다면 Windows 설정 → 시스템 → 알림에서 브라우저의 ‘알림 배너 표시’와 ‘방해 금지’를 확인해 주세요.</p>
       </form>
     </section>
+    <dialog id="notification-guide" closedby="any" aria-labelledby="alert-guide-title">
+      <div class="dialog-heading">
+        <h2 id="alert-guide-title">알림 안내</h2>
+        <form method="dialog"><button class="dialog-close" type="submit" aria-label="알림 안내 닫기" autofocus>×</button></form>
+      </div>
+      <dl>
+        <div><dt>일정 변경</dt><dd id="tentative-notification-help">해제하면 미확정 일정만 바뀐 경우 알리지 않아요. 시작 전 알림은 확정 방송만 보내드려요.</dd></div>
+        <div><dt>확정 방송 15분 전</dt><dd>시작 시각이 확정된 방송만 미리 알려드려요.</dd></div>
+        <div><dt>방송 시작 시</dt><dd>예정 시각과 관계없이 방송이 켜지면 알려드려요. 방송 중에 켜면 다음 방송부터 적용돼요.</dd></div>
+      </dl>
+      <p>알림은 이 기기에서 직접 허용해야 시작됩니다. 원할 때 언제든 해제할 수 있어요.</p>
+      <details><summary>Windows에서 알림이 안 보일 때</summary><p>설정 → 시스템 → 알림에서 브라우저의 알림 배너를 켜고 방해 금지 설정을 확인하세요.</p></details>
+    </dialog>
   </main>
   <footer id="cva-dayline-attribution" class="footer cva-dayline-attribution" aria-label="TTaem CVA 출처">
     <div class="cva-attribution-brand">
@@ -212,20 +228,23 @@
       <h2 id="calendar-subscribe-title">내 캘린더에 방송 일정 구독</h2>
       <button id="calendar-subscribe-close" type="button" class="dialog-close" aria-label="달력 구독 닫기">×</button>
     </div>
-    <p id="subscribe-loopback-note" class="quiet" hidden>이 PC의 일정은 파일로 가져올 수 있습니다. 다른 기기에서 자동 구독하려면 공개된 달력 주소가 필요합니다.</p>
+    <p class="quiet subscribe-lead">Google 캘린더, Apple 캘린더, Windows 일정 앱에 확정·미확정·휴방 일정을 자동 구독하거나 합방 조율용 공개 피드를 복사합니다.</p>
+    <p id="subscribe-loopback-note" class="quiet subscribe-loopback-note" hidden>현재 로컬(127.0.0.1) 주소입니다. 외부 캘린더 자동 동기화를 쓰려면 GitHub/Cloudflare Pages 공개 주소에서 구독하거나 아래 .ics 파일을 직접 가져오세요.</p>
     <div class="subscribe-actions-grid">
-      <a id="subscribe-webcal-link" class="primary subscribe-link-btn" href="./schedule.ics">캘린더 앱에서 구독</a>
-      <a id="subscribe-download-ics" class="secondary subscribe-link-btn" href="./schedule.ics" download="schedule.ics">일정 파일 받기 (.ics)</a>
-      <button id="subscribe-copy-ics" class="secondary" type="button">구독 주소 복사</button>
-      <a id="subscribe-google-link" class="secondary subscribe-link-btn" href="https://calendar.google.com/calendar/r/settings/addbyurl" target="_blank" rel="noopener noreferrer">Google 캘린더에서 구독 ↗</a>
+      <a id="subscribe-webcal-link" class="primary subscribe-link-btn" href="./schedule.ics">기본 캘린더 앱으로 구독</a>
+      <a id="subscribe-download-ics" class="secondary subscribe-link-btn" href="./schedule.ics" download="schedule.ics">.ics 달력 파일 내려받기</a>
+      <button id="subscribe-copy-ics" class="secondary" type="button">Google 캘린더용 .ics URL 복사</button>
+      <a id="subscribe-google-link" class="secondary subscribe-link-btn" href="https://calendar.google.com/calendar/r/settings/addbyurl" target="_blank" rel="noopener noreferrer">Google 캘린더 URL 추가 ↗</a>
     </div>
-    <h3 class="subscribe-share-heading">합방에 내 일정 가져가기</h3>
-    <p class="quiet">합방 조율기의 일정 가져오기에서 이 파일을 선택하세요.</p>
+    <label class="subscribe-url-field" for="subscribe-feed-url">
+      <span class="subscribe-share-heading">합방 빈 시간 탐색용 공개 일정 (public-schedule.json)</span>
+      <input id="subscribe-feed-url" type="text" readonly>
+    </label>
     <div class="subscribe-copy-row">
-      <a class="secondary subscribe-link-btn" href="./public-schedule.json" download="dayline-schedule.json">Dayline 일정 받기 (.json)</a>
-      <button id="subscribe-copy-feed" class="secondary" type="button">공개 일정 주소 복사</button>
+      <button id="subscribe-copy-feed" class="secondary" type="button">공개 일정 URL 복사</button>
+      <a id="subscribe-download-feed" class="secondary subscribe-link-btn" href="./public-schedule.json" download="public-schedule.json">.json 파일 내려받기</a>
+      <span id="calendar-subscribe-status" class="quiet" role="status" aria-live="polite"></span>
     </div>
-    <p id="calendar-subscribe-status" class="quiet" role="status"></p>
   </dialog>
 </body>
 </html>

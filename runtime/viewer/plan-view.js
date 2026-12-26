@@ -214,3 +214,14 @@ export function nextBroadcast(events, now = new Date()) {
     .sort((a,b) => a.date.localeCompare(b.date) || (a.startAt || '').localeCompare(b.startAt || '') ||
       Number(a.status === 'tentative') - Number(b.status === 'tentative') || a.id.localeCompare(b.id))[0] || null;
 }
+
+// An announced match time alone cannot establish the start of a personal stream.
+export function isCompetition(event) {
+  if (!event || eventKind(event) === 'off') return false;
+  if (event.timeRole) return event.timeRole === 'competition';
+  const note = [event.condition, event.details].filter(Boolean).join(' ');
+  const context = (event.title || '') + ' ' + note;
+  const contest = /대회|경기|챔피언십|풀리그|플레이오프|결승|토너먼트|컵(?:\s|$)|\bvs\.?\s/i.test(context);
+  const separate = /방송\s*(?:편성|시각|시간|시작(?:\s*(?:시각|시간))?)(?:은|는|이|가)?\s*(?:당일\s*공지|미정|별도\s*공지)/.test(note);
+  return contest && separate;
+}

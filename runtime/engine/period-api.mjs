@@ -24,6 +24,36 @@ import {
 const DAY_MS = 86_400_000;
 const MIN_LOKI_VERSION_CODE = 3_000_007_000;
 const PERIOD_MONTHS = [1, 3, 6, 12];
+function sortSegmentsChronologically(list) {
+  if (!Array.isArray(list) || list.length < 2) return list;
+  const n = list.length;
+  const eff = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = list[i]?.startOffsetSec;
+    eff[i] = Number.isFinite(v) && v >= 0 ? v : null;
+  }
+  for (let i = 0; i < n; i++) {
+    if (eff[i] !== null) continue;
+    let prev = null;
+    for (let p = i - 1; p >= 0; p--) { if (eff[p] !== null) { prev = eff[p]; break; } }
+    let next = null;
+    for (let q = i + 1; q < n; q++) { if (eff[q] !== null) { next = eff[q]; break; } }
+    if (prev === null && next !== null) {
+      eff[i] = next >= 600 ? 0 : 999999 + i;
+    } else if (prev !== null && next !== null && next >= prev) {
+      eff[i] = prev + (next - prev) * ((i + 1) / (n + 1));
+    } else if (prev !== null) {
+      eff[i] = prev + 999999 + i;
+    } else {
+      eff[i] = 999999 + i;
+    }
+  }
+  return list
+    .map((seg, idx) => ({ seg, key: eff[idx], idx }))
+    .sort((a, c) => (a.key - c.key) || (a.idx - c.idx))
+    .map(x => x.seg);
+}
+
 const PERIOD_PARAMS = new Set(['from', 'end', 'months', 'broadcast']);
 
 function safeJsonParse(raw, fallback) {
@@ -269,6 +299,33 @@ function detectTopicActivityIds(text, activityRows) {
     if (hit) found.push(row.activity_id);
   }
   return [...new Set(found)];
+}
+
+function broadcastMatchesGuardedActivity(eid, categoriesIter, textCorpus, { storyRulesObj = {}, specialCategoryGuards = {}, detectTopicActivityIds: detectTopic = null } = {}) {
+  const catSet = new Set([...categoriesIter].map(c => canonicalCategory(c)).filter(Boolean));
+  const storyRule = storyRulesObj[eid];
+  if (storyRule) {
+    const allowedCats = (Array.isArray(storyRule.allowAliasCategories) && storyRule.allowAliasCategories.length
+      ? storyRule.allowAliasCategories
+      : (storyRule.category ? [storyRule.category] : [])
+    ).map(c => canonicalCategory(c)).filter(Boolean);
+    if (allowedCats.length > 0 && !allowedCats.some(c => catSet.has(c))) {
+      let inclRe = null;
+      let exclRe = null;
+      try { inclRe = storyRule.titleIncludePattern ? new RegExp(storyRule.titleIncludePattern, 'i') : null; } catch { inclRe = null; }
+      try { exclRe = storyRule.titleExcludePattern ? new RegExp(storyRule.titleExcludePattern, 'i') : null; } catch { exclRe = null; }
+      const titleMatched = Boolean(inclRe && inclRe.test(textCorpus) && !(exclRe && exclRe.test(textCorpus)));
+      if (!titleMatched) return false;
+    }
+  }
+  const guardedCats = specialCategoryGuards[eid];
+  if (Array.isArray(guardedCats) && guardedCats.length > 0 && [...catSet].some(c => c && c !== 'talk')) {
+    const reqCats = guardedCats.map(c => canonicalCategory(c)).filter(Boolean);
+    const hasCatMatch = reqCats.some(c => catSet.has(c));
+    const hasTitleMatch = typeof detectTopic === 'function' && detectTopic(textCorpus).includes(eid);
+    if (!hasCatMatch && !hasTitleMatch) return false;
+  }
+  return true;
 }
 
 function observationAgeBucket(publishedOn, observedAt) {
@@ -706,7 +763,7 @@ export async function getPeriodMeta(db, params = new URLSearchParams(), now = Da
       : minFromWindow;
 
     const fpStr = [
-      'adaptive-v4',
+      'adaptive-v9',
       `${reCnt}:${reMaxe}:${reSd}`,
       row.cur || '',
       row.iv || '',
@@ -768,10 +825,12 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const {
     canonicalCategory,
     detectTextCategories,
+    parseTimestampChapters,
     extractTimestampChapterCategories,
     filterEffectiveBroadcastChanges,
     buildBroadcastContentSegments,
     cleanSegmentClauseText,
+    splitTopLevelClauses,
     isScheduleAnnouncementOnlyText,
     REJECTED_FALSE_EDIT_RELATIONS,
     INFERRED_EPISODE_VOD_TARGETS,
@@ -1759,9 +1818,15 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
           : true)
       );
       const alignedReplayCats = alignedReplays.flatMap(v => v._titleCategories || []).filter(c => c && c !== 'talk');
+      const alignedReplayHasStructuredClauses = alignedReplays.some(v => {
+        const rawTitle = String(v.title || '');
+        if (!rawTitle || (splitTopLevelClauses(rawTitle).length < 2 && !/\+/.test(rawTitle))) return false;
+        const repAliasCats = detectTextCategories(rawTitle).filter(c => c && c !== 'talk');
+        return !repAliasCats.includes(effectiveRecordCategory) && !rawTitle.toLowerCase().includes(String(effectiveRecordCategory).toLowerCase());
+      });
       const editOrChapterCorrob = (curation?.gameChapters || []).some(ch => canonicalCategory(ch.category) === effectiveRecordCategory)
         || linkedVideos.some(v => v.videoKind === 'youtube_edit' && (v._topicCategories || []).some(c => canonicalCategory(c) === effectiveRecordCategory));
-      if (!directCats.includes(effectiveRecordCategory) && !editOrChapterCorrob && alignedReplayCats.some(c => c !== effectiveRecordCategory)) {
+      if (!directCats.includes(effectiveRecordCategory) && !editOrChapterCorrob && (alignedReplayCats.some(c => c !== effectiveRecordCategory) || alignedReplayHasStructuredClauses)) {
         effectiveRecordCategory = '';
       }
     }
@@ -1841,6 +1906,18 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     }
 
     for (const name of categorySet) if (isMissingCategory(name)) categorySet.delete(name);
+
+    const storyRulesForGuard = channelPack.taxonomy?.storyActivityRules || {};
+    for (const eid of [...eventIdsSet]) {
+      if (!broadcastMatchesGuardedActivity(eid, categorySet, safeTextCorpus, {
+        storyRulesObj: storyRulesForGuard,
+        specialCategoryGuards,
+        detectTopicActivityIds: (txt) => detectTopicActivityIds(txt, activitiesRes.results)
+      })) {
+        eventIdsSet.delete(eid);
+      }
+    }
+    const filteredActivityObservations = activityObservations.filter(o => eventIdsSet.has(o.eventId));
 
     // Linked CHZZK VOD (+ multi-part additionalVods such as 17h+ split part 2)
     const chzzkUrl = defaultVodId ? `https://chzzk.naver.com/video/${defaultVodId}` : null;
@@ -2351,6 +2428,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       broadcastDate: record.date,
       durationSeconds,
       categories: [...categorySet],
+      ...(Array.isArray(record?.tags) && record.tags.length ? { tags: record.tags.map(t => String(t || '').trim()).filter(Boolean).slice(0, 8) } : {}),
       ...(contentChanges.length ? { contentChanges } : {}),
       ...(contentSegments.length ? { contentSegments } : {}),
       ...(closingVodTitleBledToNext ? { closingVodTitleBledToNext: true } : {}),
@@ -2363,7 +2441,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       whyWatch: curation?.whyWatch || '',
       ...(viewerContext ? { viewerContext } : {}),
       eventIds: [...eventIdsSet],
-      activityObservations,
+      activityObservations: filteredActivityObservations,
       metrics,
       ...(curation?.scoreSnapshot?.value != null ? {
         scoreSnapshot: {
@@ -2713,7 +2791,11 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   // Build activities/events array
   const events = [];
   for (const row of activitiesRes.results) {
-    const members = membershipsByActivityId.get(row.activity_id) || [];
+    const rawMembers = membershipsByActivityId.get(row.activity_id) || [];
+    const members = rawMembers.filter(m => {
+      const b = broadcastLookupByKey.get(m.broadcast_key);
+      return !b || (Array.isArray(b.eventIds) && b.eventIds.includes(row.activity_id));
+    });
     let confirmedRanges = safeJsonParse(row.official_ranges_json, []);
     if (!Array.isArray(confirmedRanges) || !confirmedRanges.length) {
       const dates = [...new Set(members.map(m => m.local_date).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(String(d))))].sort();
@@ -2820,8 +2902,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     });
   }
 
-  // Build standalone/connected YouTube edits list (long-form) and optional Shorts list (excluded by default in DAYLINE templates).
-  const includeShorts = Boolean(options?.includeShorts ?? channelPack?.streamer?.includeShorts);
+  // Build standalone/connected YouTube edits list (long-form) and Shorts list (included by default unless opted out).
+  const includeShorts = (options?.includeShorts ?? channelPack?.streamer?.includeShorts) !== false;
   const editCandidates = [];
   const shortCandidates = [];
   for (const v of videosByKey.values()) {
@@ -3158,6 +3240,66 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     }
   }
 
+  // Structural same-day shared edit ownership pruning:
+  // If an edit appears across >=2 sibling broadcasts on the same local date without distinct
+  // verifiedIntervals proving both, keep it only on category-matching siblings (when a proper
+  // subset matches ownCategories), or remove unverified same_day_shared copies across mutually
+  // disjoint siblings so neither falsely claims ownership.
+  {
+    const broadcastsByDay = new Map();
+    for (const b of broadcasts) {
+      if (!b.broadcastDate) continue;
+      if (!broadcastsByDay.has(b.broadcastDate)) broadcastsByDay.set(b.broadcastDate, []);
+      broadcastsByDay.get(b.broadcastDate).push(b);
+    }
+    for (const sibs of broadcastsByDay.values()) {
+      if (sibs.length < 2) continue;
+      const editOwners = new Map();
+      for (const b of sibs) {
+        for (const ed of (b.links?.edits || [])) {
+          if (!ed?.videoId) continue;
+          if (!editOwners.has(ed.videoId)) editOwners.set(ed.videoId, []);
+          editOwners.get(ed.videoId).push({ b, ed });
+        }
+      }
+      for (const [vidId, hits] of editOwners.entries()) {
+        if (hits.length < 2) continue;
+        if (hits.every(h => Array.isArray(h.ed.verifiedIntervals) && h.ed.verifiedIntervals.length > 0)) continue;
+        const ec = ecByVideoId.get(vidId);
+        const rawOwn = (ec?.ownCategories?.length ? ec.ownCategories : (hits[0].ed.ownCategories || []));
+        const ownNonTalk = [...new Set(rawOwn.map(c => canonicalCategory(c)).filter(c => c && c !== 'talk' && c !== '종합 게임'))];
+        if (ownNonTalk.length > 0) {
+          const matching = hits.filter(h => ownNonTalk.some(c => (h.b.categories || []).map(x => canonicalCategory(x)).includes(c)));
+          if (matching.length > 0 && matching.length < hits.length) {
+            const dropIds = new Set(hits.filter(h => !matching.includes(h)).map(h => h.b.id));
+            for (const b of sibs) {
+              if (dropIds.has(b.id) && Array.isArray(b.links?.edits)) {
+                b.links.edits = b.links.edits.filter(ed => ed.videoId !== vidId);
+              }
+            }
+            if (ec && Array.isArray(ec.relatedBroadcasts)) {
+              ec.relatedBroadcasts = ec.relatedBroadcasts.filter(rb => !dropIds.has(rb.broadcastId));
+            }
+          }
+        } else if (hits.every(h => h.ed.relationScope === 'same_day_shared')) {
+          const catSets = hits.map(h => new Set((h.b.categories || []).map(x => canonicalCategory(x)).filter(x => x && x !== 'talk')));
+          const hasDisjointPair = catSets.some((sA, i) => sA.size > 0 && catSets.some((sB, j) => j > i && sB.size > 0 && ![...sA].some(c => sB.has(c))));
+          if (hasDisjointPair) {
+            const dropIds = new Set(hits.map(h => h.b.id));
+            for (const b of sibs) {
+              if (dropIds.has(b.id) && Array.isArray(b.links?.edits)) {
+                b.links.edits = b.links.edits.filter(ed => ed.videoId !== vidId);
+              }
+            }
+            if (ec && Array.isArray(ec.relatedBroadcasts)) {
+              ec.relatedBroadcasts = ec.relatedBroadcasts.filter(rb => !dropIds.has(rb.broadcastId));
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Generalized back-propagation of middle-segment game categories from verified/episode-linked
   // non-compilation edits (ownCategories) and timeline/comment chapters into broadcast.categories.
   for (const b of broadcasts) {
@@ -3247,6 +3389,80 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       durationSeconds: b.durationSeconds
     });
     if (updatedCtx) b.viewerContext = updatedCtx;
+  }
+
+  // Enrich contentSegments across ALL broadcasts:
+  // 1) Merge parsed timestamp chapters from description/whatHappened/non-shared full replays.
+  // 2) Backfill missing startOffsetSec from matching gameChapters or verifiedIntervals.
+  // 3) Attach concise editTitleHint onto bare edit_backprop segments.
+  for (const b of broadcasts) {
+    const segs = Array.isArray(b.contentSegments) ? [...b.contentSegments] : [];
+    const chapterSources = [b.whatHappened || ''];
+    for (const rep of b.links?.youtubeReplays || []) {
+      if (!rep || rep.matchStatus === 'held' || rep.relationScope === 'same_day_shared' || rep.relationScope === 'combined_day_broadcast') continue;
+      const repVid = videosByKey.get(`youtube:${rep.videoId}`);
+      if (repVid?._rawChapterText) chapterSources.push(repVid._rawChapterText);
+    }
+    const chzzkVidObj = b.originalVodId ? videosByKey.get(`chzzk:${b.originalVodId}`) : null;
+    if (chzzkVidObj?._rawChapterText) chapterSources.push(chzzkVidObj._rawChapterText);
+    for (const txt of chapterSources) {
+      for (const tch of parseTimestampChapters(txt)) {
+        const chCat = tch.categories[0] || '';
+        const existing = chCat ? segs.find(s => canonicalCategory(s?.category || '') === chCat) : null;
+        if (existing) {
+          if (existing.startOffsetSec == null && Number.isFinite(tch.startOffsetSec)) existing.startOffsetSec = tch.startOffsetSec;
+          if ((existing.source === 'edit_backprop' || !existing.title) && tch.title) existing.title = tch.title;
+        } else if (chCat && !segs.some(s => s.startOffsetSec === tch.startOffsetSec)) {
+          segs.push({
+            category: chCat,
+            eventIds: [],
+            title: tch.title || categoryDisplayLabel(chCat) || chCat,
+            startOffsetSec: tch.startOffsetSec,
+            durationSec: null,
+            source: 'chapter'
+          });
+        }
+      }
+    }
+    for (const seg of segs) {
+      if (!seg?.category || seg.category === 'talk') continue;
+      const segCat = canonicalCategory(seg.category);
+      if (seg.startOffsetSec == null) {
+        const chMatch = (b.gameChapters || []).find(ch => canonicalCategory(ch?.category || '') === segCat && Number.isFinite(ch?.offsetSeconds) && ch.offsetSeconds >= 0);
+        if (chMatch) {
+          seg.startOffsetSec = Math.floor(chMatch.offsetSeconds);
+        } else {
+          const ivStarts = [];
+          for (const ed of b.links?.edits || []) {
+            if (!ed || ed.matchStatus === 'held' || !Array.isArray(ed.verifiedIntervals) || !ed.verifiedIntervals.length) continue;
+            const ec = ecByVideoId.get(ed.videoId);
+            const rawCats = [...new Set([...(ec?.ownCategories || ed.ownCategories || []), ...(ec?.categories || ed.categories || [])].map(c => canonicalCategory(c)).filter(c => c && c !== 'talk'))];
+            if (rawCats.length === 1 && rawCats[0] === segCat) {
+              for (const iv of ed.verifiedIntervals) {
+                const sec = Number.isFinite(iv?.sourceSeekSec) ? iv.sourceSeekSec : (Number.isFinite(iv?.sourceStart) ? Math.floor(iv.sourceStart) : null);
+                if (sec != null && sec >= 0) ivStarts.push(sec);
+              }
+            }
+          }
+          if (ivStarts.length) seg.startOffsetSec = Math.min(...ivStarts);
+        }
+      }
+      if (seg.source === 'edit_backprop' && !seg.editTitleHint) {
+        const matchingEdit = (b.links?.edits || []).find(ed => {
+          if (!ed || ed.matchStatus === 'held' || /하이라이트|핫클립|총집편/.test(ed.title || '')) return false;
+          const ec = ecByVideoId.get(ed.videoId);
+          const rawCats = [...new Set([...(ec?.ownCategories || ed.ownCategories || []), ...(ec?.categories || ed.categories || [])].map(c => canonicalCategory(c)).filter(c => c && c !== 'talk'))];
+          return rawCats.length === 1 && rawCats[0] === segCat;
+        });
+        if (matchingEdit?.title) {
+          const cleaned = cleanSegmentClauseText(matchingEdit.title);
+          if (cleaned) seg.editTitleHint = cleaned.length > 42 ? cleaned.slice(0, 41) + '…' : cleaned;
+        }
+      }
+    }
+    if (segs.length) {
+      b.contentSegments = sortSegmentsChronologically(segs);
+    }
   }
 
   // Standalone / catalog YouTube full replays (date_only or unmatched to broadcastRecords, e.g. 2025-11/2026 replays)
@@ -3723,6 +3939,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     version: 2,
     mode: 'public-d1',
     corpusRevision,
+    _pv: 9,
     title: `${channelPack.streamer.name || 'DAYLINE'} · 다시 볼 방송`,
     channel: {
       id: channelPack.streamer.channelId || '',
@@ -4308,6 +4525,7 @@ export function compactPeriodPayload(payload) {
           sg.source && sg.source !== 'clause' ? sg.source : null,
           Number.isFinite(sg.startOffsetSec) ? sg.startOffsetSec : null,
           Number.isFinite(sg.durationSec) ? sg.durationSec : null,
+          sg.editTitleHint || null,
         ]))
       : undefined;
 

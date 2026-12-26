@@ -1,8 +1,10 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants as fsConstants, existsSync } from 'node:fs';
+import { constants as fsConstants, createWriteStream, existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { openDaylineStore, readEnvLocalFile, resolveWorkspacePaths } from './store.mjs';
 
@@ -136,7 +138,7 @@ export async function writeWorkspaceEnvLocal(workspaceDir, updates = {}) {
   return { envLocalPath: paths.envLocalPath };
 }
 
-export async function verifyYoutubeApiKey(apiKey, { fetchFn = fetch } = {}) {
+export async function verifyYoutubeApiKey(apiKey, { fetchFn = fetch, maxAttempts = 1, retryDelayMs = 2000 } = {}) {
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) {
     return { ok: false, status: 400, reason: 'YOUTUBE_API_KEY_REQUIRED', message: 'API key is empty' };
@@ -145,42 +147,61 @@ export async function verifyYoutubeApiKey(apiKey, { fetchFn = fetch } = {}) {
   url.searchParams.set('part', 'id');
   url.searchParams.set('id', 'UC_x5XG1OV2P6uZZ5FSM9Ttw');
   url.searchParams.set('key', cleanKey);
-  try {
-    const res = await fetchFn(url.toString(), {
-      headers: { Accept: 'application/json', 'User-Agent': 'CVA-Dayline/1.0' },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (res.ok) {
-      return { ok: true, status: res.status, reason: 'verified', message: 'YouTube Data API v3 key verified' };
-    }
-    const text = await res.text().catch(() => '');
-    let reason = `HTTP_${res.status}`;
+  const attempts = Math.max(1, Number(maxAttempts || 1));
+  let lastResult = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      const parsed = JSON.parse(text);
-      reason = String(parsed?.error?.errors?.[0]?.reason || parsed?.error?.status || reason);
-    } catch {
-      // Non-JSON response body.
+      const res = await fetchFn(url.toString(), {
+        headers: { Accept: 'application/json', 'User-Agent': 'CVA-Dayline/1.0' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) {
+        return { ok: true, status: res.status, reason: 'verified', message: 'YouTube Data API v3 key verified', attempts: attempt };
+      }
+      const text = await res.text().catch(() => '');
+      let reason = `HTTP_${res.status}`;
+      try {
+        const parsed = JSON.parse(text);
+        reason = String(parsed?.error?.errors?.[0]?.reason || parsed?.error?.status || reason);
+      } catch {
+        // Non-JSON response body.
+      }
+      lastResult = {
+        ok: false,
+        status: res.status,
+        reason,
+        attempts: attempt,
+        message: redactSecrets(`YouTube API verification failed (${res.status}: ${reason})`, [cleanKey]),
+      };
+      const isPropagating = (res.status === 400 || res.status === 403 || res.status === 429 || res.status >= 500)
+        && /keyInvalid|API_KEY_INVALID|accessNotConfigured|serviceDisabled|forbidden|rateLimit|backendError|HTTP_5/i.test(reason);
+      if (attempt < attempts && isPropagating) {
+        await new Promise((r) => setTimeout(r, Math.max(0, Number(retryDelayMs || 0))));
+        continue;
+      }
+      return lastResult;
+    } catch (error) {
+      lastResult = {
+        ok: false,
+        status: 0,
+        reason: 'NETWORK_ERROR',
+        attempts: attempt,
+        message: redactSecrets(error?.message || String(error), [cleanKey]),
+      };
+      if (attempt < attempts) {
+        await new Promise((r) => setTimeout(r, Math.max(0, Number(retryDelayMs || 0))));
+        continue;
+      }
+      return lastResult;
     }
-    return {
-      ok: false,
-      status: res.status,
-      reason,
-      message: redactSecrets(`YouTube API verification failed (${res.status}: ${reason})`, [cleanKey]),
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      status: 0,
-      reason: 'NETWORK_ERROR',
-      message: redactSecrets(error?.message || String(error), [cleanKey]),
-    };
   }
+  return lastResult || { ok: false, status: 0, reason: 'NETWORK_ERROR', message: 'API key verification failed' };
 }
 
 export async function persistYoutubeApiKeyToWorkspace(
   workspaceDir,
   apiKey,
-  { rootDir, fetchFn = fetch, verifyFn = null, skipVerify = false } = {},
+  { rootDir, fetchFn = fetch, verifyFn = null, skipVerify = false, verifyMaxAttempts = 1, verifyRetryDelayMs = 2000 } = {},
 ) {
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) {
@@ -194,7 +215,7 @@ export async function persistYoutubeApiKeyToWorkspace(
   if (!skipVerify) {
     const check = verifyFn
       ? await verifyFn(cleanKey)
-      : await verifyYoutubeApiKey(cleanKey, { fetchFn });
+      : await verifyYoutubeApiKey(cleanKey, { fetchFn, maxAttempts: verifyMaxAttempts, retryDelayMs: verifyRetryDelayMs });
     if (!check?.ok) {
       throw new Error(redactSecrets(`YOUTUBE_API_KEY_VERIFY_FAILED:${check?.reason || 'unknown'}:${check?.message || ''}`, [cleanKey]));
     }
@@ -325,41 +346,265 @@ export async function readMaskedApiKeyFromStdin({
   });
 }
 
-function resolveWindowsGcloudCommand() {
-  const candidates = [];
+export const GCLOUD_COMPONENTS_MANIFEST_URL = 'https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json';
+const GCLOUD_DOWNLOAD_BASE = 'https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/';
+
+export function buildPortableGcloudDownloadPlan({
+  version = '',
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  const cleanVer = /^\d+\.\d+\.\d+$/.test(String(version || '').trim()) ? String(version).trim() : '';
+  const archTag = arch === 'arm64' ? 'arm' : 'x86_64';
+  if (platform === 'win32') {
+    const primary = cleanVer
+      ? `google-cloud-sdk-${cleanVer}-windows-x86_64-bundled-python.zip`
+      : 'google-cloud-cli-windows-x86_64-bundled-python.zip';
+    const fallback = 'google-cloud-cli-windows-x86_64-bundled-python.zip';
+    return {
+      platform,
+      arch: 'x86_64',
+      archiveType: 'zip',
+      url: `${GCLOUD_DOWNLOAD_BASE}${primary}`,
+      fallbackUrl: primary === fallback ? '' : `${GCLOUD_DOWNLOAD_BASE}${fallback}`,
+      version: cleanVer || 'latest',
+    };
+  }
+  if (platform === 'darwin' || platform === 'linux') {
+    const primary = cleanVer
+      ? `google-cloud-cli-${cleanVer}-${platform}-${archTag}.tar.gz`
+      : `google-cloud-cli-${platform}-${archTag}.tar.gz`;
+    const fallback = `google-cloud-cli-${platform}-${archTag}.tar.gz`;
+    return {
+      platform,
+      arch: archTag,
+      archiveType: 'tar.gz',
+      url: `${GCLOUD_DOWNLOAD_BASE}${primary}`,
+      fallbackUrl: primary === fallback ? '' : `${GCLOUD_DOWNLOAD_BASE}${fallback}`,
+      version: cleanVer || 'latest',
+    };
+  }
+  return null;
+}
+
+function portableGcloudCandidateRoots(workspaceDir = '') {
+  const out = [];
+  if (workspaceDir) {
+    const absWs = resolve(String(workspaceDir));
+    out.push(join(absWs, '.tools', 'google-cloud-sdk'));
+    out.push(join(dirname(absWs), '.dayline-tools', 'google-cloud-sdk'));
+  }
+  return out;
+}
+
+export function resolveGcloudCommand(workspaceDir = '', { platform = process.platform } = {}) {
+  const candidates = [...portableGcloudCandidateRoots(workspaceDir)];
   if (process.env.CLOUDSDK_ROOT_DIR) candidates.push(process.env.CLOUDSDK_ROOT_DIR);
-  for (const part of String(process.env.PATH || '').split(';')) {
-    const clean = part.trim().replace(/^"|"$/g, '');
+
+  if (platform === 'win32') {
+    for (const part of String(process.env.PATH || '').split(';')) {
+      const clean = part.trim().replace(/^"|"$/g, '');
+      if (!clean) continue;
+      if (/google-cloud-sdk[\\/]bin$/i.test(clean)) candidates.push(resolve(clean, '..'));
+    }
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(join(process.env.LOCALAPPDATA, 'Google', 'Cloud SDK', 'google-cloud-sdk'));
+    }
+    if (process.env['ProgramFiles(x86)']) {
+      candidates.push(join(process.env['ProgramFiles(x86)'], 'Google', 'Cloud SDK', 'google-cloud-sdk'));
+    }
+    if (process.env.ProgramFiles) {
+      candidates.push(join(process.env.ProgramFiles, 'Google', 'Cloud SDK', 'google-cloud-sdk'));
+    }
+    for (const root of candidates) {
+      if (!root) continue;
+      const bundledPy = join(root, 'platform', 'bundledpython', 'python.exe');
+      const gcloudPy = join(root, 'lib', 'gcloud.py');
+      if (existsSync(bundledPy) && existsSync(gcloudPy)) {
+        return {
+          bin: bundledPy,
+          prefixArgs: [gcloudPy],
+          env: { ...process.env, CLOUDSDK_PYTHON: bundledPy },
+          direct: true,
+          sdkRoot: root,
+          portable: portableGcloudCandidateRoots(workspaceDir).includes(root),
+        };
+      }
+      const cmdPath = join(root, 'bin', 'gcloud.cmd');
+      if (existsSync(cmdPath)) {
+        return {
+          bin: cmdPath,
+          prefixArgs: [],
+          env: process.env,
+          direct: false,
+          sdkRoot: root,
+          portable: portableGcloudCandidateRoots(workspaceDir).includes(root),
+        };
+      }
+    }
+    return { bin: 'gcloud.cmd', prefixArgs: [], env: process.env, direct: false, sdkRoot: '', portable: false };
+  }
+
+  for (const part of String(process.env.PATH || '').split(':')) {
+    const clean = part.trim();
     if (!clean) continue;
-    if (/google-cloud-sdk[\\/]bin$/i.test(clean)) candidates.push(resolve(clean, '..'));
+    if (/google-cloud-sdk\/bin$/i.test(clean)) candidates.push(resolve(clean, '..'));
   }
-  if (process.env.LOCALAPPDATA) {
-    candidates.push(join(process.env.LOCALAPPDATA, 'Google', 'Cloud SDK', 'google-cloud-sdk'));
-  }
-  if (process.env['ProgramFiles(x86)']) {
-    candidates.push(join(process.env['ProgramFiles(x86)'], 'Google', 'Cloud SDK', 'google-cloud-sdk'));
-  }
-  if (process.env.ProgramFiles) {
-    candidates.push(join(process.env.ProgramFiles, 'Google', 'Cloud SDK', 'google-cloud-sdk'));
-  }
+  candidates.push('/opt/homebrew/share/google-cloud-sdk', '/usr/local/share/google-cloud-sdk', '/usr/lib/google-cloud-sdk');
   for (const root of candidates) {
     if (!root) continue;
-    const bundledPy = join(root, 'platform', 'bundledpython', 'python.exe');
-    const gcloudPy = join(root, 'lib', 'gcloud.py');
-    if (existsSync(bundledPy) && existsSync(gcloudPy)) {
+    const binPath = join(root, 'bin', 'gcloud');
+    if (existsSync(binPath)) {
       return {
-        bin: bundledPy,
-        prefixArgs: [gcloudPy],
-        env: { ...process.env, CLOUDSDK_PYTHON: bundledPy },
+        bin: binPath,
+        prefixArgs: [],
+        env: process.env,
         direct: true,
+        sdkRoot: root,
+        portable: portableGcloudCandidateRoots(workspaceDir).includes(root),
       };
     }
-    const cmdPath = join(root, 'bin', 'gcloud.cmd');
-    if (existsSync(cmdPath)) {
-      return { bin: cmdPath, prefixArgs: [], env: process.env, direct: false };
+  }
+  return { bin: 'gcloud', prefixArgs: [], env: process.env, direct: true, sdkRoot: '', portable: false };
+}
+
+export async function ensurePortableGcloudSdk(
+  workspaceDir,
+  {
+    fetchFn = fetch,
+    execFn = execFile,
+    platform = process.platform,
+    arch = process.arch,
+    allowDownload = true,
+  } = {},
+) {
+  const existingSpec = resolveGcloudCommand(workspaceDir, { platform });
+  if (existingSpec.sdkRoot) {
+    return {
+      ok: true,
+      installed: true,
+      downloaded: false,
+      sdkRoot: existingSpec.sdkRoot,
+      portable: existingSpec.portable,
+      bin: existingSpec.bin,
+    };
+  }
+  if (!allowDownload) {
+    return {
+      ok: false,
+      installed: false,
+      downloaded: false,
+      reason: 'TOOL_DOWNLOAD_DISABLED',
+      message: '도구 자동 다운로드가 비활성화되어 Google Cloud CLI를 설치하지 않았습니다.',
+    };
+  }
+  let version = '';
+  try {
+    const mfRes = await fetchFn(GCLOUD_COMPONENTS_MANIFEST_URL, {
+      headers: { Accept: 'application/json', 'User-Agent': 'CVA-Dayline/1.1' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (mfRes.ok) {
+      const mfJson = await mfRes.json();
+      if (typeof mfJson?.version === 'string' && /^\d+\.\d+\.\d+$/.test(mfJson.version.trim())) {
+        version = mfJson.version.trim();
+      }
+    }
+  } catch {
+    // Fall back to unversioned official rapid archive URL.
+  }
+  const plan = buildPortableGcloudDownloadPlan({ version, platform, arch });
+  if (!plan) {
+    return {
+      ok: false,
+      installed: false,
+      downloaded: false,
+      reason: 'UNSUPPORTED_PLATFORM',
+      message: `현재 OS/아키텍처(${platform}/${arch})용 휴대용 Google Cloud CLI 자동 설치를 지원하지 않습니다.`,
+    };
+  }
+  const paths = resolveWorkspacePaths(workspaceDir);
+  await mkdir(paths.toolsDir, { recursive: true });
+  const archivePath = join(paths.toolsDir, `gcloud-sdk.${plan.archiveType}`);
+  const extractParent = paths.toolsDir;
+  const sdkRoot = join(paths.toolsDir, 'google-cloud-sdk');
+
+  const urlsToTry = [plan.url, plan.fallbackUrl].filter(Boolean);
+  let downloadedUrl = '';
+  let lastErr = '';
+  for (const url of urlsToTry) {
+    try {
+      const res = await fetchFn(url, {
+        headers: { 'User-Agent': 'CVA-Dayline/1.1' },
+        signal: AbortSignal.timeout(180_000),
+      });
+      if (!res.ok || !res.body) {
+        lastErr = `HTTP_${res.status}`;
+        continue;
+      }
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(archivePath));
+      downloadedUrl = url;
+      break;
+    } catch (err) {
+      lastErr = String(err?.message || 'DOWNLOAD_FAILED');
     }
   }
-  return { bin: 'gcloud.cmd', prefixArgs: [], env: process.env, direct: false };
+  if (!downloadedUrl) {
+    await rm(archivePath, { force: true }).catch(() => {});
+    return {
+      ok: false,
+      installed: false,
+      downloaded: false,
+      reason: 'GCLOUD_DOWNLOAD_FAILED',
+      message: `Google Cloud CLI 다운로드 실패(${lastErr || 'UNKNOWN'}). API 키 직접 입력 또는 무로그인 자동 폴백으로 진행할 수 있습니다.`,
+    };
+  }
+
+  try {
+    await rm(sdkRoot, { recursive: true, force: true }).catch(() => {});
+    if (plan.archiveType === 'zip') {
+      const psBin = existsSync('C:\\Program Files\\PowerShell\\7\\pwsh.exe') ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' : 'powershell.exe';
+      await execFn(psBin, [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractParent.replace(/'/g, "''")}' -Force`,
+      ], { timeout: 240_000, windowsHide: true });
+    } else {
+      await execFn('tar', ['-xzf', archivePath, '-C', extractParent], { timeout: 240_000 });
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      installed: false,
+      downloaded: false,
+      reason: 'GCLOUD_EXTRACT_FAILED',
+      message: `Google Cloud CLI 압축 해제 실패(${err?.message || 'EXTRACT_FAILED'}).`,
+    };
+  } finally {
+    await rm(archivePath, { force: true }).catch(() => {});
+  }
+
+  const verifiedSpec = resolveGcloudCommand(workspaceDir, { platform });
+  if (!verifiedSpec.sdkRoot) {
+    return {
+      ok: false,
+      installed: false,
+      downloaded: false,
+      reason: 'GCLOUD_BINARY_MISSING',
+      message: 'Google Cloud CLI 압축은 풀었지만 실행 파일을 찾지 못했습니다.',
+    };
+  }
+  return {
+    ok: true,
+    installed: true,
+    downloaded: true,
+    version: plan.version,
+    url: downloadedUrl,
+    sdkRoot: verifiedSpec.sdkRoot,
+    portable: true,
+    bin: verifiedSpec.bin,
+  };
 }
 
 export function maskEmailAccount(account = '') {
@@ -400,15 +645,15 @@ function isKeyRestrictionCompatible(keyItem = {}) {
   return true;
 }
 
-async function runGcloud(args, { execFn = execFile, extraSecrets = [] } = {}) {
+async function runGcloud(args, { execFn = execFile, extraSecrets = [], workspaceDir = '' } = {}) {
   const isMock = execFn !== execFile;
   const bin = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
   try {
     let stdout;
     let stderr;
-    if (!isMock && process.platform === 'win32') {
-      const cmdSpec = resolveWindowsGcloudCommand();
-      if (cmdSpec.direct) {
+    if (!isMock) {
+      const cmdSpec = resolveGcloudCommand(workspaceDir);
+      if (process.platform !== 'win32' || cmdSpec.direct) {
         ({ stdout, stderr } = await execFn(cmdSpec.bin, [...cmdSpec.prefixArgs, ...args], {
           timeout: 60_000,
           maxBuffer: 4 * 1024 * 1024,
@@ -449,14 +694,14 @@ async function runGcloud(args, { execFn = execFile, extraSecrets = [] } = {}) {
   }
 }
 
-export async function checkGcloudStatus({ execFn = execFile } = {}) {
-  const ver = await runGcloud(['--version'], { execFn });
+export async function checkGcloudStatus({ execFn = execFile, workspaceDir = '' } = {}) {
+  const ver = await runGcloud(['--version'], { execFn, workspaceDir });
   if (!ver.ok) {
     return { installed: false, hasActiveAccount: false, activeAccountMasked: '' };
   }
   const auth = await runGcloud(
     ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'],
-    { execFn },
+    { execFn, workspaceDir },
   );
   const rawAccount = String(auth.stdout || '').trim().split(/\r?\n/)[0]?.trim() || '';
   return {
@@ -467,12 +712,12 @@ export async function checkGcloudStatus({ execFn = execFile } = {}) {
   };
 }
 
-export function spawnGcloudBrowserLogin({ execFn = execFile, spawnFn = nodeSpawn } = {}) {
+export function spawnGcloudBrowserLogin({ execFn = execFile, spawnFn = nodeSpawn, workspaceDir = '' } = {}) {
   const args = ['auth', 'login', '--launch-browser', '--quiet'];
   let child;
-  if (execFn === execFile && process.platform === 'win32') {
-    const cmdSpec = resolveWindowsGcloudCommand();
-    if (cmdSpec.direct) {
+  if (execFn === execFile) {
+    const cmdSpec = resolveGcloudCommand(workspaceDir);
+    if (process.platform !== 'win32' || cmdSpec.direct) {
       child = spawnFn(cmdSpec.bin, [...cmdSpec.prefixArgs, ...args], {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -877,7 +1122,7 @@ export function validateGcpSetupConsent({
 }
 
 export async function inspectGoogleCloudSetup({ execFn = execFile, workspaceDir = '' } = {}) {
-  const versionCheck = await runGcloud(['--version'], { execFn });
+  const versionCheck = await runGcloud(['--version'], { execFn, workspaceDir });
   const savedConsent = workspaceDir ? await readWorkspaceGcpConsent(workspaceDir) : null;
   if (!versionCheck.ok) {
     if (workspaceDir) await clearWorkspaceGcpInspectPreview(workspaceDir);
@@ -899,7 +1144,7 @@ export async function inspectGoogleCloudSetup({ execFn = execFile, workspaceDir 
   }
   const authCheck = await runGcloud(
     ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'],
-    { execFn },
+    { execFn, workspaceDir },
   );
   const activeAccount = String(authCheck.stdout || '').trim().split(/\r?\n/)[0]?.trim() || '';
   if (!authCheck.ok || !activeAccount) {
@@ -920,10 +1165,10 @@ export async function inspectGoogleCloudSetup({ execFn = execFile, workspaceDir 
       },
     };
   }
-  const cfgProject = await runGcloud(['config', 'get-value', 'project'], { execFn });
+  const cfgProject = await runGcloud(['config', 'get-value', 'project'], { execFn, workspaceDir });
   const rawDefault = String(cfgProject.stdout || '').trim();
   const defaultProjectId = (cfgProject.ok && rawDefault && rawDefault !== '(unset)') ? rawDefault : '';
-  const listRes = await runGcloud(['projects', 'list', '--format=json'], { execFn });
+  const listRes = await runGcloud(['projects', 'list', '--format=json'], { execFn, workspaceDir });
   let projects = [];
   if (listRes.ok && listRes.stdout) {
     try {
@@ -962,12 +1207,25 @@ export async function inspectGoogleCloudSetup({ execFn = execFile, workspaceDir 
       projectIds: projects.map((p) => p.projectId),
     });
   }
+  const dedicatedProject = (
+    (savedConsent && accountFingerprint && savedConsent.accountFingerprint === accountFingerprint && savedConsent.projectId && projects.some((p) => p.projectId === savedConsent.projectId)
+      ? savedConsent.projectId
+      : '')
+    || matchingPendingProject?.projectId
+    || projects.find((p) => /^cva-dayline(?:-[a-z0-9-]+)?$/i.test(p.projectId) || /\bcva[- ]?dayline\b/i.test(p.name))?.projectId
+    || ''
+  );
+  const recommendedAutoTarget = dedicatedProject
+    ? { createNewProject: false, projectId: dedicatedProject }
+    : { createNewProject: true, projectId: '' };
   return {
     installed: true,
     hasActiveAccount: true,
     activeAccountMasked: accountMasked,
     activeAccountFingerprint: accountFingerprint,
     defaultProjectId,
+    dedicatedProjectId: dedicatedProject,
+    recommendedAutoTarget,
     projects,
     pendingCreatedProjectId: matchingPendingProject?.projectId || '',
     savedConsent: (savedConsent && accountFingerprint && savedConsent.accountFingerprint && savedConsent.accountFingerprint === accountFingerprint)
@@ -997,7 +1255,7 @@ export async function runSetupYoutubeKey(
     skipVerify = false,
   } = {},
 ) {
-  const versionCheck = await runGcloud(['--version'], { execFn });
+  const versionCheck = await runGcloud(['--version'], { execFn, workspaceDir });
   if (!versionCheck.ok) {
     return {
       ok: false,
@@ -1014,7 +1272,7 @@ export async function runSetupYoutubeKey(
 
   const authCheck = await runGcloud(
     ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'],
-    { execFn },
+    { execFn, workspaceDir },
   );
   const activeAccount = String(authCheck.stdout || '').trim().split(/\r?\n/)[0]?.trim() || '';
   if (!authCheck.ok || !activeAccount) {
@@ -1125,20 +1383,25 @@ export async function runSetupYoutubeKey(
       );
       if (!createProject.ok) {
         const msgLower = String(createProject.message || '').toLowerCase();
-        const subReason = /permission|denied|unauthorized|forbidden|iam/i.test(msgLower)
-          ? 'PERMISSION_DENIED'
-          : (/terms|tos|agreement|accept/i.test(msgLower) ? 'TOS_NOT_ACCEPTED' : 'NO_GCP_PROJECT');
+        const isQuotaExceeded = /quota|allotment|exceeded.*project|maximum number of projects/i.test(msgLower);
+        const subReason = isQuotaExceeded
+          ? 'PROJECT_QUOTA_EXCEEDED'
+          : (/permission|denied|unauthorized|forbidden|iam/i.test(msgLower)
+            ? 'PERMISSION_DENIED'
+            : (/terms|tos|agreement|accept/i.test(msgLower) ? 'TOS_NOT_ACCEPTED' : 'NO_GCP_PROJECT'));
         return {
           ok: false,
-          mode: 'manual_browser_required',
-          reason: 'GCP_PROJECT_OR_TOS_REQUIRED',
+          mode: isQuotaExceeded ? 'consent_required' : 'manual_browser_required',
+          reason: isQuotaExceeded ? 'GCP_PROJECT_QUOTA_EXCEEDED' : 'GCP_PROJECT_OR_TOS_REQUIRED',
           subReason,
           message: redactAccountEmail(redactSecrets(
-            subReason === 'PERMISSION_DENIED'
-              ? `Google Cloud 프로젝트 생성/키 발급 권한이 부족합니다(${createProject.message}). 콘솔에서 직접 API 키를 만들거나 공개 자료 수집을 사용하세요.`
-              : subReason === 'TOS_NOT_ACCEPTED'
-                ? `최초 Google Cloud 약관 동의가 필요합니다(${createProject.message}). 약관 동의 후 다시 시도하거나 API 키를 입력해 주세요.`
-                : `사용 가능한 Google Cloud 프로젝트가 없어 생성하지 못했습니다(${createProject.message}). 콘솔에서 프로젝트를 만들거나 공개 자료 수집을 사용하세요.`,
+            isQuotaExceeded
+              ? `이 Google 계정의 새 Cloud 프로젝트 생성 한도에 도달했습니다(${createProject.message}). 기존 프로젝트를 선택해 연결하거나 API 키 직접 입력 / 무로그인 자동 수집을 이용해 주세요.`
+              : subReason === 'PERMISSION_DENIED'
+                ? `Google Cloud 프로젝트 생성/키 발급 권한이 부족합니다(${createProject.message}). 콘솔에서 직접 API 키를 만들거나 공개 자료 수집을 사용하세요.`
+                : subReason === 'TOS_NOT_ACCEPTED'
+                  ? `최초 Google Cloud 약관 동의가 필요합니다(${createProject.message}). 약관 동의 후 다시 시도하거나 API 키를 입력해 주세요.`
+                  : `사용 가능한 Google Cloud 프로젝트가 없어 생성하지 못했습니다(${createProject.message}). 콘솔에서 프로젝트를 만들거나 공개 자료 수집을 사용하세요.`,
           ), activeAccount),
           consoleUrls: {
             terms: GCP_TERMS_URL,
@@ -1448,6 +1711,8 @@ export async function runSetupYoutubeKey(
     fetchFn,
     verifyFn,
     skipVerify: Boolean(skipVerify || keyAlreadyVerified),
+    verifyMaxAttempts: keyLookupState === 'created_new_key' ? 5 : 2,
+    verifyRetryDelayMs: 2000,
   });
 
   const savedActions = [...approvedSet].filter(

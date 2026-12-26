@@ -26,7 +26,22 @@ const SPECTATING_RE = /입중계|같이\s*보기|관전|시청(?!자)|중계/i;
 const PRACTICE_RE = /스크림|연습(?:경기|전|방송)?/;
 const SHARED_WORLD_RE = /입주|길드|거점전|역할극|롤플레[이잉]|\bRP\b/i;
 const gameKey = name => String(name || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-const NON_GAME_CATEGORIES = new Set(['talk', '종합', '종합 게임', '종합게임', '음악/노래', 'Just Chatting', '저챗', '소통', '기타'].map(gameKey));
+const NON_GAME_CATEGORIES = new Set([
+  'talk', '소통', '저챗', '저스트채팅', 'Just Chatting', '미분류', 'unclassified',
+  '종합', '종합 게임', '종합게임', '기타',
+  '음악/노래', '음악', '노래', '싱크룸', 'syncroom',
+  '그림/아트', '아트', '과학/기술', '먹방', '요리', '쿡방', '야외방송', '여행', '일상',
+  '운동/건강', '운세/타로', '독서', '공부', '예비군', 'asmr', '라디오', '시사/교양',
+  '스포츠', '축구', '야구', '농구', '배구', '골프', '테니스', '격투기', 'f1',
+  '애니메이션', '영화', '드라마', '예능', '같이보기',
+  '올림픽', '동계올림픽', '하계올림픽', '아시안게임',
+].map(gameKey));
+const SPORTS_TOURNAMENT_CAT_RE = /(?:^|\s)(?:동계|하계)?\s*올림픽|\d{4}\s*아시안\s*게임|^아시안\s*게임$|(?:FIFA|북중미|카타르|\d{4})[^가-힣A-Za-z0-9]*.*월드컵|^월드컵$/i;
+const isNonPlayableCategory = (rawCat = '') => {
+  const trimmed = String(rawCat || '').trim();
+  const gk = gameKey(trimmed);
+  return !trimmed || !gk || NON_GAME_CATEGORIES.has(gk) || SPORTS_TOURNAMENT_CAT_RE.test(trimmed);
+};
 
 // Earlier auto-extractions used the generated id as the only subtype marker.
 export function isStoryActivity(activityId, sourceIds) {
@@ -74,7 +89,7 @@ function sharedProgram(title) {
 
 export function allowsCampaignPart(broadcast, part, linked = false) {
   const category = gameKey(part?.category);
-  if (!category || NON_GAME_CATEGORIES.has(category)) return false;
+  if (isNonPlayableCategory(part?.category)) return false;
   const shared = [broadcast, ...(broadcast.changes || [])].filter(p => sharedProgram(p.title));
   if (!linked && !shared.length) return true;
   if (shared.some(p => gameKey(p.category) === category)) return false;
@@ -388,7 +403,7 @@ export async function readActivityBuckets(db) {
     if (srcIds.includes('watchparty')) watchpartyIds.push(row.activity_id);
     else if (row.activity_type === 'event') {
       if (isStoryActivity(row.activity_id, srcIds)) storyIds.push(row.activity_id);
-      else genericEventIds.push(row.activity_id);
+      else if (!srcIds.includes('series')) genericEventIds.push(row.activity_id);
     } else if (row.activity_type === 'collab') collabIds.push(row.activity_id);
     else if (row.activity_type === 'server') serverIds.push(row.activity_id);
     else if (row.activity_type === 'tournament') tournamentIds.push(row.activity_id);
@@ -401,6 +416,7 @@ export async function extractAndSaveActivities(store, {
   channelId = '',
   rootDir = undefined,
   nowMs = Date.now(),
+  ignoreCuratedCutoff = false,
 } = {}) {
   return withActivityLock(workspaceDir, async () => {
     const nowIso = new Date(nowMs).toISOString();
@@ -431,7 +447,7 @@ export async function extractAndSaveActivities(store, {
         `SELECT activities_curated_through_date FROM cva_dayline_daemon_state WHERE id = 1`
       ).first().catch(() => null),
     ]);
-    const curatedThroughDate = String(daemonRow?.activities_curated_through_date || '').trim();
+    const curatedThroughDate = ignoreCuratedCutoff ? '' : String(daemonRow?.activities_curated_through_date || '').trim();
 
     const normActLabel = (v) => String(v || '').toLowerCase().replace(/\s+/g, '');
     const protectedIds = new Set();
@@ -506,7 +522,7 @@ export async function extractAndSaveActivities(store, {
   };
   const addBroadcastMember = (cluster, b, evidence = '') => {
     const role = cluster.type === 'story' ? 'actual_participation'
-      : SPECTATING_RE.test(b.title) ? 'spectating'
+      : (cluster.type === 'watchparty' || SPECTATING_RE.test(b.title)) ? 'spectating'
       : cluster.type === 'tournament' && PRACTICE_RE.test(b.title) ? 'practice' : 'actual_participation';
     const key = `${b.broadcastKey}|${b.date}`;
     if (!cluster.members.has(key)) {
@@ -554,13 +570,14 @@ export async function extractAndSaveActivities(store, {
       && entry.broadcasts.every((b) => /(?:본선|예선|결승|드래프트|토너먼트|대회)/.test(String(b.title || '').replace(/[\[【][^\]】]+[\]】]/g, '')))
     );
     const isServer = !isTourney && SERVER_RE.test(entry.tag);
-    const isCollabTag = !isTourney && !isServer && COLLAB_RE.test(entry.tag) && distinctDates >= 2;
-    if (!isTourney && !isServer && !isCollabTag) continue;
+    const isWatchpartyTag = !isTourney && !isServer && SPECTATING_RE.test(entry.tag) && distinctDates >= 2;
+    const isCollabTag = !isTourney && !isServer && !isWatchpartyTag && COLLAB_RE.test(entry.tag) && distinctDates >= 2;
+    if (!isTourney && !isServer && !isWatchpartyTag && !isCollabTag) continue;
     if (entry.broadcasts.length === 0) continue;
     if (!isTourney && distinctDates < 2) continue;
 
-    const type = isTourney ? 'tournament' : (isServer ? 'server' : 'collab');
-    const prefix = type === 'tournament' ? 'trn' : (type === 'server' ? 'srv' : 'col');
+    const type = isTourney ? 'tournament' : (isServer ? 'server' : (isWatchpartyTag ? 'watchparty' : 'collab'));
+    const prefix = type === 'tournament' ? 'trn' : (type === 'server' ? 'srv' : (type === 'watchparty' ? 'wp' : 'col'));
     const id = makeActivityId(prefix, `${prefix}:${normKey}`);
     const cluster = ensureCluster(id, entry.tag, type);
     entry.cluster = cluster;
@@ -584,6 +601,8 @@ export async function extractAndSaveActivities(store, {
     `([가-힣A-Za-z0-9]{2,12}\\s*(?:스트리머\\s*대회|멸망전|토너먼트|대회|리그|컵)(?:\\s*(?:시즌\\s*)?\\d+(?![0-9가-힣]))?)`,
     'gi',
   );
+  const pass2WatchpartyRe = /([가-힣A-Za-z0-9]{2,16}(?:\s+[가-힣A-Za-z0-9]{1,12})?\s*(?:같이\s*보기|입중계|중계|응원))/gi;
+  const watchpartyCategoryRe = /(?:FIFA|피파)?\s*(?:북중미\s*)?월드컵|동계\s*올림픽|하계\s*올림픽|올림픽|아시안\s*게임|더\s*게임\s*어워드|스테이트\s*오브\s*플레이/i;
   for (const b of broadcasts) {
     // A known bracket tag is one complete name. A shorter token inside it can lose the season.
     const plainTitle = b.title.replace(/[\[【]([^\]】]{2,36})[\]】]/g, (raw, tag) => {
@@ -598,11 +617,21 @@ export async function extractAndSaveActivities(store, {
     for (const m of plainTitle.matchAll(/([가-힣A-Za-z0-9]{2,12}\s*서버(?:\s*시즌\s*\d+)?)/g)) {
       collectNamedToken(m[1], 'server', b);
     }
+    for (const m of plainTitle.matchAll(pass2WatchpartyRe)) {
+      const rawWp = m[1].trim();
+      if (/이상형\s*월드컵|노래\s*월드컵/.test(rawWp)) continue;
+      collectNamedToken(rawWp, 'watchparty', b);
+    }
+    const catClean = String(b.category || '').trim();
+    if (catClean && watchpartyCategoryRe.test(catClean) && !/이상형\s*월드컵|노래\s*월드컵/.test(catClean)) {
+      const wpLabel = /(?:같이\s*보기|응원|중계)$/.test(catClean) ? catClean : `${catClean} 같이보기`;
+      collectNamedToken(wpLabel, 'watchparty', b);
+    }
   }
   for (const [normKey, entry] of namedTokenMap.entries()) {
     const distinctDates = new Set(entry.broadcasts.map((b) => b.date)).size;
     if (distinctDates < 2) continue;
-    const prefix = entry.type === 'tournament' ? 'trn' : 'srv';
+    const prefix = entry.type === 'tournament' ? 'trn' : (entry.type === 'watchparty' ? 'wp' : 'srv');
     const id = makeActivityId(prefix, normKey);
     const tagged = bracketStats.get(normActLabel(entry.title))?.cluster;
     // Different activities can appear in every one of the same broadcasts.
@@ -699,13 +728,77 @@ export async function extractAndSaveActivities(store, {
     }
   }
 
+  // Concentrated recurring game-series bursts: surface multi-day game arcs (>=3 distinct dates within 45d bursts, >21d gap splits).
+  const LIVE_SERVICE_SERIES_RE = /리그\s*오브\s*레전드|\bLoL\b|배틀그라운드|\bPUBG\b|발로란트|VALORANT|오버워치|OVERWATCH|로스트아크|메이플스토리|마인크래프트|GTA\s*5|타르코프|마르코프|하스스톤|전략적\s*팀\s*전투|\bTFT\b|이터널\s*리턴|에이펙스|APEX|피파|FC\s*온라인|철권|스트리트\s*파이터|원신|붕괴|젠레스|명조/i;
+  const seriesByGame = new Map();
+  for (const b of broadcasts) {
+    const rawCats = [b.category, ...(b.changes || []).map((ch) => ch?.category)];
+    const seenGameKeys = new Set();
+    for (const rawCat of rawCats) {
+      const cat = String(rawCat || '').trim();
+      const gk = gameKey(cat);
+      if (isNonPlayableCategory(cat) || seenGameKeys.has(gk)) continue;
+      seenGameKeys.add(gk);
+      if (!seriesByGame.has(gk)) seriesByGame.set(gk, { label: cat, items: [] });
+      seriesByGame.get(gk).items.push(b);
+    }
+  }
+  const existingSeriesCoveredKeys = new Set();
+  for (const c of clusters.values()) {
+    for (const m of c.members.values()) existingSeriesCoveredKeys.add(m.broadcastKey);
+  }
+  for (const [gk, entry] of seriesByGame) {
+    const sorted = [...entry.items].sort((a, b) => a.date.localeCompare(b.date));
+    const allDates = [...new Set(sorted.map((b) => b.date))].sort();
+    if (allDates.length < 3) continue;
+    // Split into bursts whenever consecutive distinct play dates exceed 21 days.
+    const bursts = [];
+    let curDates = [allDates[0]];
+    for (let i = 1; i < allDates.length; i += 1) {
+      const prevMs = Date.parse(`${curDates.at(-1)}T00:00:00Z`);
+      const curMs = Date.parse(`${allDates[i]}T00:00:00Z`);
+      if ((curMs - prevMs) / 86_400_000 > 21) {
+        bursts.push(curDates);
+        curDates = [allDates[i]];
+      } else {
+        curDates.push(allDates[i]);
+      }
+    }
+    bursts.push(curDates);
+    const qualified = bursts.filter((dates) => {
+      if (dates.length < 3) return false;
+      const spanDays = (Date.parse(`${dates.at(-1)}T00:00:00Z`) - Date.parse(`${dates[0]}T00:00:00Z`)) / 86_400_000 + 1;
+      if (spanDays > 45) return false;
+      const annualShare = dates.length / Math.max(1, allDates.length);
+      return allDates.length <= 35 || (allDates.length <= 45 && annualShare >= 0.55);
+    });
+    for (let qIdx = 0; qIdx < qualified.length; qIdx += 1) {
+      const qDates = new Set(qualified[qIdx]);
+      const qBroadcasts = sorted.filter((b) => qDates.has(b.date));
+      const uniqueKeys = [...new Set(qBroadcasts.map((b) => b.broadcastKey))];
+      const coveredCount = uniqueKeys.filter((bk) => existingSeriesCoveredKeys.has(bk)).length;
+      if (uniqueKeys.length > 0 && coveredCount / uniqueKeys.length >= 0.5) continue;
+      // Also avoid duplicating protected tournament/server/collab/story clusters.
+      const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
+      if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
+      const hasStoryCue = !LIVE_SERVICE_SERIES_RE.test(entry.label)
+        && qBroadcasts.some((b) => [b.title, ...(b.changes || []).map((ch) => ch?.title)].some((t) => Boolean(campaignCue(String(t || '')))));
+      const seasonMonth = Number(qualified[qIdx][0].slice(5, 7));
+      const suffix = qualified.length > 1 ? `:${qualified[qIdx][0]}` : '';
+      const id = makeActivityId(hasStoryCue ? 'story' : 'arc', `series:${gk}${suffix}`);
+      const title = qualified.length > 1 ? `${entry.label} (${seasonMonth}월)` : entry.label;
+      const cluster = ensureCluster(id, title, hasStoryCue ? 'story' : 'series', entry.label);
+      for (const b of qBroadcasts) addBroadcastMember(cluster, b, `${entry.label} 연속 진행`.slice(0, 120));
+    }
+  }
+
   // Split multi-season (>=90d gap) tournament/server clusters so distinct seasons (e.g. 2025 vs 2026) never form 200-364d bars.
   const splitGapDays = 90;
   const splitClusters = new Map();
   for (const cluster of clusters.values()) {
     const membersList = [...cluster.members.values()].sort((a, b) => a.date.localeCompare(b.date));
     if (!membersList.length) continue;
-    if (cluster.type === 'collab' || cluster.type === 'story') {
+    if (cluster.type === 'collab' || cluster.type === 'story' || cluster.type === 'series') {
       splitClusters.set(cluster.id, cluster);
       continue;
     }
@@ -780,7 +873,7 @@ export async function extractAndSaveActivities(store, {
     }
 
     for (const c of activeClusters) {
-      const dbType = c.type === 'story' ? 'event' : c.type;
+      const dbType = (c.type === 'story' || c.type === 'watchparty' || c.type === 'series') ? 'event' : c.type;
       if (!VALID_ACTIVITY_TYPES.has(dbType)) continue;
 
       const dates = [...new Set([...c.members.values()].map((m) => m.date))].sort();
@@ -807,7 +900,13 @@ export async function extractAndSaveActivities(store, {
         '[]',
         JSON.stringify([...c.aliases]),
         summary,
-        JSON.stringify(c.type === 'story' ? ['auto_extracted', 'story'] : ['auto_extracted']),
+        JSON.stringify(
+          c.type === 'story'
+            ? ['auto_extracted', 'story']
+            : (c.type === 'watchparty'
+                ? ['auto_extracted', 'watchparty']
+                : (c.type === 'series' ? ['auto_extracted', 'series'] : ['auto_extracted'])),
+        ),
         nowIso,
       ));
 

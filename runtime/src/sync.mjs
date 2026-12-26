@@ -19,6 +19,7 @@ import {
   assertKeylessMode,
   enrichYoutubeVideoPublicMetadata,
   ensureYtDlpBinary,
+  scanYoutubeChannelTabsDirectHtml,
   scanYoutubeChannelTabsKeyless,
 } from './ytdlp-bootstrap.mjs';
 import {
@@ -649,21 +650,24 @@ export async function runSyncOnce(workspaceDir, options = {}) {
     : ((!rawProvider || rawProvider === 'auto')
       ? (youtubeApiKey ? 'youtube_api' : 'rss_public')
       : (rawProvider === 'keyless' ? 'rss_public' : rawProvider));
+  const allowKeylessBackfillFallback = !(options.ytdlpBackfill === false && options.directScriptBackfill === false);
   if (provider === 'youtube_api' && !youtubeApiKey && options.requireApiKey !== true) {
     provider = 'rss_public';
     fallbackUsed = true;
     fallbackReason = 'youtube_api_key_missing';
-    useLightRssOnly = true;
+    useLightRssOnly = !allowKeylessBackfillFallback;
   }
   const ytdlpSlowEnrich = (provider === 'youtube_api' || useLightRssOnly)
     ? false
-    : Boolean(options.ytdlpSlowEnrich ?? collectorCfg.ytdlpSlowEnrich ?? envVars.DAYLINE_YTDLP_SLOW_ENRICH === '1');
+    : (fallbackUsed
+        ? (options.ytdlpSlowEnrich !== false && allowKeylessBackfillFallback)
+        : Boolean(options.ytdlpSlowEnrich ?? collectorCfg.ytdlpSlowEnrich ?? envVars.DAYLINE_YTDLP_SLOW_ENRICH === '1'));
   const validation = collectorProvider.validateCollectorProviderConfig({
     mode: provider,
     apiKey: youtubeApiKey,
     ytdlpSlowEnrich: ytdlpSlowEnrich ? { enabled: true, userConsented: true } : null,
   });
-  const validatedMode = validation.mode;
+  let validatedMode = validation.mode;
   const validatedYtdlp = Boolean(validation.ytdlpSlowEnrich?.enabled);
 
   const store = await openDaylineStore(workspaceDir, { rootDir: options.rootDir });
@@ -683,7 +687,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
         };
       }
       activeQuotaBackoffUntilMs = state.quota_backoff_until_ms;
-      useLightRssOnly = true;
+      useLightRssOnly = !allowKeylessBackfillFallback;
+      validatedMode = 'rss_public';
       fallbackUsed = true;
       fallbackReason = 'quota_backoff';
       quotaHoldMeta = {
@@ -757,7 +762,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
 
     // 2. YouTube collector (Path 1: API v3 | Path 2: Keyless yt-dlp backfill + Atom RSS incremental)
     const ytChannels = [streamer.youtubeChannelId, streamer.youtubeVodChannelId].filter(Boolean);
-    const includeShorts = Boolean(options.includeShorts ?? streamer.includeShorts ?? false);
+    const includeShorts = Boolean(options.includeShorts ?? streamer.includeShorts ?? true);
     const fetchedVideos = [];
     const stalePlaceholderIdsToDelete = new Set();
     const isStage1PlaceholderRow = (row, meta) => Boolean(
@@ -772,8 +777,17 @@ export async function runSyncOnce(workspaceDir, options = {}) {
     let pendingFastCursorCompleted = false;
     let keylessAuditSets = null;
     let apiChannelDiagnostics = null;
+    const initialTier = (validatedMode === 'youtube_api' && !useLightRssOnly)
+      ? 'youtube_api'
+      : (useLightRssOnly ? 'rss_public' : 'ytdlp_keyless');
+    const tierAttempts = [];
+    if (fallbackUsed && fallbackReason) {
+      tierAttempts.push({ tier: 'youtube_api', status: 'skipped', reason: fallbackReason });
+    }
     let youtubeSyncDetail = {
       mode: (validatedMode === 'youtube_api' && !useLightRssOnly) ? 'youtube_api' : 'rss_public',
+      collectionTier: initialTier,
+      tierAttempts,
       fullBackfill: doYtFull,
       enrichedCount: 0,
       rssFallbackUsed: fallbackUsed,
@@ -1010,16 +1024,36 @@ export async function runSyncOnce(workspaceDir, options = {}) {
         let resolvedPendingDetailsCount = 0;
         const visitedInTabsThisBatch = new Set();
         if (doYtFull && !useLightRssOnly && options.ytdlpBackfill !== false) {
+          let useDirectScriptTabs = false;
           if (typeof options.scanYoutube !== 'function') {
-            ytdlpBootstrapResult = await ensureYtDlpBinary(workspaceDir, {
-              provider: validatedMode,
-              fetch: fetchFn,
-              execFileFn: options.execFileFn,
-              skipPathLookup: options.skipPathLookup,
-              allowDownload: options.noToolDownloads !== true,
-              nowMs,
-            });
-            binaryPath = ytdlpBootstrapResult.binaryPath;
+            try {
+              ytdlpBootstrapResult = await ensureYtDlpBinary(workspaceDir, {
+                provider: validatedMode,
+                fetch: fetchFn,
+                execFileFn: options.execFileFn,
+                skipPathLookup: options.skipPathLookup,
+                allowDownload: options.noToolDownloads !== true,
+                nowMs,
+              });
+              binaryPath = ytdlpBootstrapResult.binaryPath;
+              youtubeSyncDetail.collectionTier = 'ytdlp_keyless';
+              tierAttempts.push({ tier: 'ytdlp_keyless', status: 'selected', source: ytdlpBootstrapResult.source || 'binary' });
+            } catch (toolErr) {
+              binaryPath = null;
+              useDirectScriptTabs = options.directScriptBackfill !== false;
+              tierAttempts.push({
+                tier: 'ytdlp_keyless',
+                status: 'unavailable',
+                reason: redactSecrets(toolErr?.message || 'YTDLP_UNAVAILABLE'),
+              });
+              if (useDirectScriptTabs) {
+                youtubeSyncDetail.collectionTier = 'direct_script';
+                tierAttempts.push({ tier: 'direct_script', status: 'selected', reason: 'ytdlp_unavailable' });
+              }
+            }
+          } else {
+            youtubeSyncDetail.collectionTier = options.directScriptMode ? 'direct_script' : 'ytdlp_keyless';
+            tierAttempts.push({ tier: youtubeSyncDetail.collectionTier, status: 'selected', source: 'injected' });
           }
 
           const requiredTabs = includeShorts ? ['videos', 'streams', 'shorts'] : ['videos', 'streams'];
@@ -1156,7 +1190,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
           for (const chId of ytChannels) {
             const chCursor = fastCursor.channels[chId] || {};
             const allChTabsAlreadyDone = requiredTabs.every((tk) => chCursor?.[tk]?.done === true);
-            const tabRes = allChTabsAlreadyDone
+            let tabRes = allChTabsAlreadyDone
               ? {
                   entries: [],
                   tabErrors: [],
@@ -1185,16 +1219,58 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                       maxPlaylistItems: batchWindowLimit,
                       tabCursors: chCursor,
                     })
-                  : await scanYoutubeChannelTabsKeyless({
-                      binaryPath,
-                      channelId: chId,
-                      cutoffMs,
-                      annualScan: true,
-                      includeShorts,
-                      maxPlaylistItems: batchWindowLimit,
-                      tabCursors: chCursor,
-                      execFileFn: options.execFileFn,
-                    }));
+                  : (useDirectScriptTabs
+                      ? await scanYoutubeChannelTabsDirectHtml({
+                          channelId: chId,
+                          cutoffMs,
+                          annualScan: true,
+                          includeShorts,
+                          maxPlaylistItems: batchWindowLimit,
+                          fetchFn,
+                          nowMs,
+                        })
+                      : await scanYoutubeChannelTabsKeyless({
+                          binaryPath,
+                          channelId: chId,
+                          cutoffMs,
+                          annualScan: true,
+                          includeShorts,
+                          maxPlaylistItems: batchWindowLimit,
+                          tabCursors: chCursor,
+                          execFileFn: options.execFileFn,
+                        })));
+            const initialListingBlocked = (tabRes.tabErrors || []).some((e) => Boolean(e?.stopReason));
+            if (
+              !allChTabsAlreadyDone
+              && !useDirectScriptTabs
+              && typeof options.scanYoutube !== 'function'
+              && options.directScriptBackfill !== false
+              && (tabRes.entries || []).length === 0
+              && !initialListingBlocked
+              && (tabRes.tabErrors || []).length > 0
+            ) {
+              tierAttempts.push({
+                tier: 'ytdlp_keyless',
+                status: 'failed',
+                reason: String(tabRes.tabErrors[0]?.error || 'tab_errors'),
+              });
+              const directRes = await scanYoutubeChannelTabsDirectHtml({
+                channelId: chId,
+                cutoffMs,
+                annualScan: true,
+                includeShorts,
+                maxPlaylistItems: batchWindowLimit,
+                fetchFn,
+                nowMs,
+              });
+              tabRes = directRes;
+              youtubeSyncDetail.collectionTier = 'direct_script';
+              tierAttempts.push({
+                tier: 'direct_script',
+                status: (directRes.entries || []).length > 0 ? 'succeeded' : ((directRes.tabErrors || []).some((e) => Boolean(e?.stopReason)) ? 'blocked' : 'empty'),
+                count: (directRes.entries || []).length,
+              });
+            }
             let newlyDiscoveredInCh = 0;
             let newlyEnrichedInCh = 0;
             let blockedDuringChEnrich = false;
@@ -1241,7 +1317,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                 listingRetryAfterMs,
               );
             }
-            if ((!listingBlockedTabError && (tabRes.tabErrors || []).length < 3) || tabRes.entries.length > 0 || allChTabsAlreadyDone) {
+            if ((!listingBlockedTabError && (tabRes.tabErrors || []).length < requiredTabs.length) || tabRes.entries.length > 0 || allChTabsAlreadyDone) {
               tabsSucceeded += 1;
             }
             const consecutiveOldByTab = { videos: 0, streams: 0, shorts: 0 };
@@ -2165,6 +2241,27 @@ export async function runSyncOnce(workspaceDir, options = {}) {
             tailSkippedIds: new Set(keylessTailSkippedSet),
             detailMissingIds: new Set(keylessDetailMissingSet),
           };
+          if (fetchedVideos.length === 0 && !youtubeSyncDetail.providerBlocked && tabsSucceeded === 0) {
+            const rssFb = await collectRssPublicFallback({
+              ytChannels,
+              vodChannelId: streamer.youtubeVodChannelId || '',
+              includeShorts,
+              existingYtMap,
+              fetchFn,
+              collectorProvider,
+            });
+            skippedWithdrawn += rssFb.skippedWithdrawn;
+            if (rssFb.items.length > 0) {
+              fetchedVideos.push(...rssFb.items);
+              youtubeSyncDetail.collectionTier = 'rss_public';
+              youtubeSyncDetail.rssFallbackUsed = true;
+              youtubeSyncDetail.feedOnly = true;
+              youtubeSyncDetail.collected = fetchedVideos.length;
+              tierAttempts.push({ tier: 'rss_public', status: 'succeeded', count: rssFb.items.length });
+            } else {
+              tierAttempts.push({ tier: 'rss_public', status: 'empty', count: 0 });
+            }
+          }
         } else {
           // Incremental mode: lightweight Atom RSS first, fallback to limited tab scan only if RSS fails.
           const candidateItems = [];
@@ -2512,27 +2609,164 @@ export async function runSyncOnce(workspaceDir, options = {}) {
           throw error;
         }
         if (ytChannels.length > 0) {
+          tierAttempts.push({ tier: 'youtube_api', status: 'failed', reason: fallbackReason });
           const { results: existingYt } = await store.DB.prepare(
             `SELECT video_id, metadata_json, playback_status FROM dayline_archive_videos WHERE platform = 'youtube'`,
           ).all();
           const existingYtMap = new Map((existingYt || []).map((r) => [String(r.video_id), r]));
-          const rssFb = await collectRssPublicFallback({
-            ytChannels,
-            vodChannelId: streamer.youtubeVodChannelId || '',
-            includeShorts,
-            existingYtMap,
-            fetchFn,
-            collectorProvider,
-          });
-          skippedWithdrawn += rssFb.skippedWithdrawn;
-          fetchedVideos.push(...rssFb.items);
+          const existingPartialIds = new Set(fetchedVideos.map((v) => String(v?.videoId || '')).filter(Boolean));
+          let cascadeTier = 'rss_public';
+          let cascadeBlocked = false;
+          let cascadeEntries = [];
+
+          if (allowKeylessBackfillFallback) {
+            let fbBinaryPath = null;
+            if (typeof options.scanYoutube !== 'function') {
+              try {
+                ytdlpBootstrapResult = await ensureYtDlpBinary(workspaceDir, {
+                  provider: 'rss_public',
+                  fetch: fetchFn,
+                  execFileFn: options.execFileFn,
+                  skipPathLookup: options.skipPathLookup,
+                  allowDownload: options.noToolDownloads !== true,
+                  nowMs,
+                });
+                fbBinaryPath = ytdlpBootstrapResult.binaryPath;
+              } catch (toolErr) {
+                tierAttempts.push({
+                  tier: 'ytdlp_keyless',
+                  status: 'unavailable',
+                  reason: redactSecrets(toolErr?.message || 'YTDLP_UNAVAILABLE'),
+                });
+              }
+            }
+            if (fbBinaryPath || typeof options.scanYoutube === 'function') {
+              for (const chId of ytChannels) {
+                const tabRes = typeof options.scanYoutube === 'function'
+                  ? await options.scanYoutube({
+                      channelId: chId,
+                      cutoffMs,
+                      annualScan: true,
+                      includeShorts,
+                      maxPlaylistItems: Number(options.maxPlaylistItems || 800),
+                    })
+                  : await scanYoutubeChannelTabsKeyless({
+                      binaryPath: fbBinaryPath,
+                      channelId: chId,
+                      cutoffMs,
+                      annualScan: true,
+                      includeShorts,
+                      maxPlaylistItems: Number(options.maxPlaylistItems || 800),
+                      execFileFn: options.execFileFn,
+                    });
+                if ((tabRes.tabErrors || []).some((e) => Boolean(e?.stopReason))) {
+                  cascadeBlocked = true;
+                  tierAttempts.push({ tier: 'ytdlp_keyless', status: 'blocked', reason: String(tabRes.tabErrors[0]?.stopReason || 'provider_blocked') });
+                  break;
+                }
+                cascadeEntries.push(...(tabRes.entries || []));
+              }
+              if (cascadeEntries.length > 0) {
+                cascadeTier = 'ytdlp_keyless';
+                tierAttempts.push({ tier: 'ytdlp_keyless', status: 'succeeded', count: cascadeEntries.length });
+              } else if (!cascadeBlocked) {
+                tierAttempts.push({ tier: 'ytdlp_keyless', status: 'empty', count: 0 });
+              }
+            }
+            if (!cascadeEntries.length && !cascadeBlocked && options.directScriptBackfill !== false) {
+              for (const chId of ytChannels) {
+                const directRes = await scanYoutubeChannelTabsDirectHtml({
+                  channelId: chId,
+                  cutoffMs,
+                  annualScan: true,
+                  includeShorts,
+                  maxPlaylistItems: Number(options.maxPlaylistItems || 800),
+                  fetchFn,
+                  nowMs,
+                });
+                if ((directRes.tabErrors || []).some((e) => Boolean(e?.stopReason))) {
+                  cascadeBlocked = true;
+                  tierAttempts.push({ tier: 'direct_script', status: 'blocked', reason: String(directRes.tabErrors[0]?.stopReason || 'provider_blocked') });
+                  break;
+                }
+                cascadeEntries.push(...(directRes.entries || []));
+              }
+              if (cascadeEntries.length > 0) {
+                cascadeTier = 'direct_script';
+                tierAttempts.push({ tier: 'direct_script', status: 'succeeded', count: cascadeEntries.length });
+              } else if (!cascadeBlocked) {
+                tierAttempts.push({ tier: 'direct_script', status: 'empty', count: 0 });
+              }
+            }
+            if (cascadeEntries.length > 0) {
+              for (const entry of cascadeEntries) {
+                if (!entry?.videoId || existingPartialIds.has(entry.videoId)) continue;
+                const exRow = existingYtMap.get(entry.videoId);
+                let exMeta = {};
+                try { exMeta = JSON.parse(exRow?.metadata_json || '{}'); } catch { exMeta = {}; }
+                if (exRow?.playback_status === 'withdrawn' || exMeta.withdrawn === true) {
+                  skippedWithdrawn += 1;
+                  continue;
+                }
+                existingPartialIds.add(entry.videoId);
+                const isShort = Boolean(entry.isShort || entry.fromShortsTab || /\/shorts\//i.test(String(entry.url || '')));
+                if (isShort && !includeShorts) continue;
+                fetchedVideos.push({
+                  ...entry,
+                  platform: 'youtube',
+                  url: isShort ? `https://www.youtube.com/shorts/${entry.videoId}` : `https://www.youtube.com/watch?v=${entry.videoId}`,
+                  isShort,
+                  videoKind: classifyYoutubeKind({
+                    title: entry.title,
+                    description: entry.description,
+                    url: entry.url,
+                    channelId: entry.channelId,
+                    vodChannelId: streamer.youtubeVodChannelId || '',
+                    durationSeconds: entry.durationSeconds,
+                    actualStartTime: entry.actualStartTime,
+                    fromStreamsTab: entry.fromStreamsTab,
+                    fromShortsTab: entry.fromShortsTab,
+                    isShort,
+                  }),
+                  playbackStatus: 'playable',
+                  sourceId: entry.sourceId || (cascadeTier === 'direct_script' ? 'direct_script_backfill' : 'ytdlp_backfill'),
+                });
+              }
+            }
+          }
+
+          if (!cascadeEntries.length && !cascadeBlocked) {
+            const rssFb = await collectRssPublicFallback({
+              ytChannels,
+              vodChannelId: streamer.youtubeVodChannelId || '',
+              includeShorts,
+              existingYtMap,
+              fetchFn,
+              collectorProvider,
+            });
+            skippedWithdrawn += rssFb.skippedWithdrawn;
+            for (const item of rssFb.items) {
+              if (!existingPartialIds.has(item.videoId)) {
+                existingPartialIds.add(item.videoId);
+                fetchedVideos.push(item);
+              }
+            }
+            cascadeTier = 'rss_public';
+            tierAttempts.push({ tier: 'rss_public', status: rssFb.items.length > 0 ? 'succeeded' : 'empty', count: rssFb.items.length });
+          }
+
           youtubeSyncDetail = {
             ...youtubeSyncDetail,
             mode: 'rss_public',
+            collectionTier: cascadeTier,
+            tierAttempts,
             rssFallbackUsed: true,
+            feedOnly: cascadeTier === 'rss_public',
+            providerBlocked: cascadeBlocked,
             partial: true,
             exhausted: false,
             partialReason: fallbackReason,
+            collected: fetchedVideos.length,
           };
         }
         ytBackfillSucceeded = false;
@@ -2732,6 +2966,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
         ...(windowEndIso ? { windowEnd: windowEndIso } : {}),
         includeShorts: Boolean(includeShorts),
         mode: youtubeSyncDetail.mode || validatedMode || '',
+        collectionTier: youtubeSyncDetail.collectionTier || initialTier,
+        tierAttempts: Array.isArray(youtubeSyncDetail.tierAttempts) ? youtubeSyncDetail.tierAttempts : tierAttempts,
         exhausted: Boolean(youtubeSyncDetail.exhausted),
         listingExhausted: Boolean(youtubeSyncDetail.listingExhausted ?? youtubeSyncDetail.exhausted),
         detailsExhausted: Boolean(youtubeSyncDetail.detailsExhausted ?? youtubeSyncDetail.exhausted),

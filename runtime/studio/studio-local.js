@@ -989,6 +989,16 @@ function renderAutomationPanel() {
     } catch {
       setStatus('수집을 마쳤습니다. 목록을 새로고침해 반영을 확인해 주세요.', true);
     }
+  }), action('✨ AI 활동·스토리 자동 분류', async () => {
+    setStatus('대회·서버·합방·같이보기·스토리 활동을 분류하고 있습니다.');
+    const result = await studioClient.mutate('automation/run-now', { target: 'auto-curate', llm: 'auto' });
+    if (result.actionResult?.ok === false) {
+      throw new Error(toKoreanStudioError(result.actionResult.reason, 'AI 활동 자동 분류를 실행하지 못했습니다.'));
+    }
+    await loadAll().catch(() => {});
+    setStatus(result.actionResult?.skipped
+      ? '새로 분류할 활동 후보가 없습니다.'
+      : `AI 활동·스토리 자동 분류를 완료했습니다. (기간 탐색 이벤트 맵 갱신)`);
   }), action(live.cloudPollerGenerated ? '수집 템플릿 다시 만들기' : '클라우드 수집 템플릿 만들기', async (button) => {
     await studioClient.mutate('automation/run-now', { target: 'poller' });
     button.textContent = '수집 템플릿 다시 만들기';
@@ -1129,8 +1139,53 @@ function renderAutomationPanel() {
   const schedule = check('Windows에서 매일 실행', registered.length > 0);
   aiRow.controls.append(fieldPair(wrap('AI 도구', llm), wrap('시작 시각', time)), schedule.field);
 
+  const rc = data.recapCounts || {};
+  const oc = data.counts || overview?.counts || {};
+  const bCount = rc.broadcasts ?? oc.totalBroadcasts ?? '?';
+  const eCount = rc.edits ?? oc.totalYoutubeVideos ?? '?';
+  const aCount = rc.activities ?? oc.totalActivities ?? '?';
+  const releaseSummary = `${bCount}회 방송 · ${eCount}편 편집본 · ${aCount}개 활동`;
+  const releaseRow = section('🚀 연말결산 공개 준비 & 배포', '배포 전 점검', `현재 집계: ${releaseSummary}. 시청자 화면으로 미리 본 뒤 정적 내보내기로 공개 배포본을 만드세요.`);
+  const releaseOut = el('p', 'quiet studio-cafe-hint', '민감한 방송이나 제외할 기록이 있으면 숨김 처리 후 다시 내보내세요.');
+  const releaseActions = el('div', 'studio-action-row');
+  const previewRecapLink = el('a', 'secondary', '연말결산 미리보기 ↗');
+  previewRecapLink.href = '/period/?viewer=1';
+  previewRecapLink.target = '_blank';
+  previewRecapLink.rel = 'noopener noreferrer';
+  releaseActions.append(
+    previewRecapLink,
+    action('숨길 방송 고르기', () => {
+      goToStudioTab('curation');
+      const drawer = $('#records-drawer');
+      if (drawer) {
+        drawer.open = true;
+        drawer.scrollIntoView({ block: 'nearest' });
+      }
+    }),
+    action('정적 공개본 내보내기', async (button) => {
+      button.textContent = '내보내는 중…';
+      setStatus('연말결산 정적 공개본(public-export)을 생성하고 있습니다...');
+      try {
+        const res = await studioClient.mutate('export-static', {});
+        const c = res?.counts || {};
+        const countText = (c.broadcasts != null)
+          ? ` (방송 ${c.broadcasts} · 편집본 ${c.edits ?? 0} · 활동 ${c.activities ?? 0})`
+          : '';
+        if (c.broadcasts != null) {
+          releaseRow.detail.textContent = `현재 집계: ${c.broadcasts}회 방송 · ${c.edits ?? 0}편 편집본 · ${c.activities ?? 0}개 활동. 시청자 화면으로 미리 본 뒤 정적 내보내기로 공개 배포본을 만드세요.`;
+        }
+        releaseRow.state.textContent = '내보내기 완료';
+        releaseOut.textContent = `저장 위치: ${res?.outDir || 'public-export'}${countText} — GitHub Pages / Cloudflare Pages에 바로 배포할 수 있습니다.`;
+        setStatus(`정적 공개본 내보내기를 완료했습니다.${countText}`);
+      } finally {
+        button.textContent = '정적 공개본 내보내기';
+      }
+    }),
+  );
+  releaseRow.controls.append(releaseOut, releaseActions);
+
   const rows = el('form', 'studio-auto-grid');
-  rows.append(liveRow.root, cafeRow.root, aiRow.root);
+  rows.append(releaseRow.root, liveRow.root, cafeRow.root, aiRow.root);
   const saveBar = el('div', 'studio-action-row studio-auto-save');
   const readPatch = () => {
     const patch = { configureLlm: false };

@@ -1,0 +1,182 @@
+.cafe #header .channels{margin-left:auto;gap:16px}
+.cafe #header .open-home{font-size:13px;background:var(--warm);color:var(--accent);padding:7px 11px;border-radius:9px;white-space:nowrap}
+.cafe #header .channels a{font-size:13px;gap:5px}
+.cafe .cafe-shell #cafe-footer{font-size:13px;flex-direction:row}
+.cafe #cafe-footer .gate-brand{color:var(--ink)}
+#cafe-footer .gate-brand img{width:23px;height:23px}
+.cafe .schedule-bill #week{margin:18px 18px 0}
+.cafe .schedule-bill #week .bar{margin-bottom:12px}
+.cafe .switch-date b{font-size:15px;font-weight:760}
+.gate-extra{margin:0 18px 20px}
+.gate-extra>section,.gate-pair{margin-top:21px;border-top:1px solid var(--border);padding-top:16px}
+.gate-pair{display:grid;grid-template-columns:minmax(0,1.61fr) minmax(0,1fr);gap:20px}
+.gate-pair:has(.goods[hidden]){grid-template-columns:1fr}
+.view-modes,.view-modes button,.turns,.gate-heading,.gate-heading h2,.game-log a,.gate-result-info a,.no-plans a,.gate-result-info,.gate-query{display:flex;align-items:center}
+.view-modes{gap:clamp(12px,2.6vw,24px)}
+.view-modes button{position:relative;gap:6px;height:35px;white-space:nowrap;font-weight:710;color:var(--soft);font-size:15px;letter-spacing:-.035em}
+.view-modes button[aria-pressed=true]{color:var(--ink);font-weight:840;font-size:18px}
+.view-modes button::after{content:"";position:absolute;bottom:0;left:0;right:0;height:4px;background:transparent;border-radius:3px}
+.view-modes button[aria-pressed=true]::after{background:#ffca43}
+.view-modes button:hover{color:var(--accent)}
+.view-modes svg,.view-modes img{width:18px;height:18px;object-fit:contain;border-radius:5px}
+.view-modes [data-icon=week] svg,.gate-heading h2 svg{color:var(--accent);fill:#ffdb75;stroke-width:1.75;width:21px;height:21px}
+[data-theme=dark] .view-modes svg,[data-theme=dark] .gate-heading h2 svg{fill:none}
+.gate-heading{gap:10px;min-height:32px;margin-bottom:11px}
+.gate-heading h2{gap:7px;font-size:18px;font-weight:830;letter-spacing:-.045em;line-height:1.2}
+.turns{gap:5px;margin-left:auto}
+.turns span,.game-log .gate-heading>span{font-size:12px;color:var(--soft);font-weight:610;margin-right:4px}
+.turns .icon{border-radius:9px;height:30px;min-width:30px}
+.matches,.no-plans{display:flex;height:140px;border-radius:16px;overflow:hidden;background:var(--paper);border:1px solid var(--border)}
+.no-plans{align-items:center;justify-content:center;flex-direction:column;gap:7px;font-size:15px}
+.no-plans>svg{width:25px;height:25px;color:var(--accent)}
+.no-plans a,.game-log a,.gate-result-info a{color:var(--accent);font-size:13px;font-weight:660;gap:4px}
+.no-plans a svg,.game-log a svg,.gate-result-info a svg{width:15px}
+.trophy{width:34%;position:relative;overflow:hidden;border-radius:14px}
+.trophy img{height:100%;width:100%;object-fit:cover}
+.match-dates{flex:1;min-width:0;display:grid;grid-auto-rows:1fr}
+.match-dates button{display:flex;align-items:center;gap:14px;padding:7px 15px;width:100%;min-width:0}
+.match-dates button+button{border-top:1px dashed var(--border)}
+.match-dates button:hover,.gate-results button:hover,#recents button:hover{background:var(--warm);color:var(--accent)}
+.match-dates button>img{height:48px;width:76px;object-fit:cover;border-radius:9px}
+.match-dates button>span:not(.match-name){color:var(--soft);font-size:12px;font-weight:660;flex:none}
+.match-dates b,.match-dates small,.match-name strong{display:block}
+.match-dates b{font-size:18px;letter-spacing:-.035em;color:var(--accent);font-weight:820;font-variant-numeric:tabular-nums}
+.match-name{min-width:0}
+.match-name strong{font-weight:790;line-height:1.22;font-size:16px;letter-spacing:-.035em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.match-dates small{line-height:1.2;font-size:12px;font-weight:560;color:var(--soft);margin-top:4px}
+.match-dates svg,.gate-results button svg{margin-left:auto;color:var(--accent);width:17px}
+/* Ticket stock and the same punched seam as the mast. */
+.gate-pair{--ticket-edge:color-mix(in srgb,var(--yellow) 26%,var(--border))}
+.gate-pair .gate-heading h2{position:relative;isolation:isolate}
+.gate-pair .gate-heading h2::after{
+  content:"";position:absolute;z-index:-1;left:26px;right:-3px;bottom:0;height:6px;
+  transform:rotate(-2deg);border-radius:80% 26% 65% 33%;
+  background:color-mix(in srgb,var(--yellow) 44%,transparent)
+}
+.gate-pair .turns .icon:hover:not(:disabled){background:var(--warm);border-color:var(--ticket-edge)}
+#feature-info .matches,#feature-info .no-plans{
+  border-color:var(--ticket-edge);
+  box-shadow:0 3px 0 color-mix(in srgb,var(--yellow) 15%,var(--shadow));
+  background:linear-gradient(100deg,color-mix(in srgb,var(--warm) 52%,var(--paper)),var(--paper) 84%)
+}
+#feature-info .match-dates{position:relative}
+#feature-info .match-dates button+button{border-color:color-mix(in srgb,var(--accent) 27%,var(--border))}
+#feature-info .match-dates:has(button+button)::after{
+  content:"";position:absolute;pointer-events:none;right:-7px;top:calc(50% - 7px);
+  border:1px solid var(--ticket-edge);background:var(--page);width:12px;height:12px;border-radius:50%
+}
+#feature-info .match-dates button>svg{
+  width:23px;height:23px;background:var(--warm);border-radius:50%;padding:4px;
+  color:var(--accent);stroke-width:2.5
+}
+#feature-info .match-dates button:hover>svg{background:var(--yellow);color:#6f3f0d}
+#feature-info .match-dates small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:760px){
+  #feature-info .match-dates button>svg{width:19px;height:19px;padding:3px}
+  #feature-info .match-dates button>img{width:54px;height:42px}
+}
+@media(max-width:370px){
+  #feature-info .match-dates button>svg{display:none}
+  #feature-info .match-dates button>img{width:46px}
+}
+.game-log a{margin-left:auto}
+#recents{display:flex;flex-wrap:wrap;gap:6px}
+#recents button{display:flex;align-items:center;padding:6px 10px 6px 6px;gap:7px;font-size:13px;border-radius:11px;background:var(--paper);border:1px solid var(--border);font-weight:700}
+#recents img{width:29px;height:28px;object-fit:cover;border-radius:6px}
+#recents button b{font-size:12px;color:var(--accent)}
+/* The public month grid is shared with the homepage, including list and expanded modes. */
+#gate-month{min-width:0}
+#gate-month-status{margin:12px 0;text-align:center;color:var(--soft);font-size:13px}
+#gate-month-status:empty{display:none}
+#gate-month #calendar{border:none;background:transparent;box-shadow:none;overflow:clip}
+#gate-month #calendar[data-current]:has(.skin-grid[data-layout=list]) .calendar-day{min-height:64px}
+#gate-controls{margin:0;gap:12px;flex-wrap:nowrap}
+#gate-controls .cal-options,#gate-controls .period-switch{gap:6px}
+#gate-controls .month-picker{padding:0;gap:3px}
+#gate-controls #month-title{font-size:17px;font-weight:800}
+#gate-controls #month{font-size:16px}
+#gate-controls button{font-size:13px;min-width:31px;min-height:33px}
+#gate-controls #today-month{padding:0 9px}
+#gate-controls #contents-toggle{font-size:13px;gap:5px;padding:0}
+#gate-controls .toggle-track{width:34px;height:21px}
+#gate-controls .toggle-track:before{width:15px;height:15px}
+#gate-controls [aria-checked=true] .toggle-track:before{transform:translateX(13px)}
+#gate-controls .view-choice button{padding:0 9px;min-height:28px}
+#week .bar:has(#gate-controls:not([hidden])){gap:10px}
+#week .bar:has(#gate-controls:not([hidden])) .view-modes{gap:14px}
+#week .bar:has(#gate-controls:not([hidden])) .view-modes button{font-size:14px}
+#week .bar:has(#gate-controls:not([hidden])) [data-mode=month]{font-size:16px}
+#week-grid[aria-busy]{pointer-events:none}
+@media(max-width:790px){
+ #week .bar:has(#gate-controls:not([hidden])){flex-wrap:wrap}
+ #week .bar:has(#gate-controls:not([hidden])) .view-modes{width:100%;justify-content:space-between;gap:4px}
+ #gate-controls{width:100%;justify-content:space-between;flex-wrap:wrap;gap:6px 9px}
+ #gate-controls .cal-options{width:auto;gap:12px}
+}
+@media(max-width:520px){
+ #gate-controls .period-switch{width:100%;justify-content:center}
+ #gate-controls .cal-options{width:100%;justify-content:space-between}
+ #gate-controls #month-title{font-size:18px}
+}
+.gate-query{padding:5px 5px 5px 15px;border-radius:12px;border:1px solid var(--border);background:var(--paper);color:var(--soft);gap:8px}
+.gate-query input{width:100%;min-width:0;border:0;color:var(--ink);font-size:15px;background:transparent}
+.gate-query button{padding:8px 20px;white-space:nowrap;font-size:14px;font-weight:750;background:var(--yellow);color:var(--dark);border-radius:8px}
+.gate-result-info{justify-content:space-between;color:var(--soft);font-size:13px;padding:10px 0}
+.gate-results{display:grid;grid-template-columns:1fr 1fr;gap:7px;max-height:230px;overflow:auto}
+.gate-results button{display:flex;align-items:center;gap:10px;background:var(--paper);border-radius:11px;border:1px solid var(--border);padding:8px}
+.gate-results img{width:56px;height:42px;border-radius:6px;object-fit:cover}
+.gate-results b{font-size:12px;color:var(--accent);display:block}
+.gate-results strong{font-size:14px;line-height:1.3;display:block}
+@media(max-width:760px){
+ .cafe #header .channels{gap:8px}
+ .cafe #header .channels a{font-size:0;gap:0;width:26px;justify-content:center;height:33px}
+ .match-dates button{gap:9px;padding:6px 10px}
+ .match-name strong{font-size:14px}.match-dates small{font-size:11px}
+ .view-modes button{font-size:14px}.view-modes button[aria-pressed=true]{font-size:16px}
+ .cafe .switch-date b{font-size:13px}.gate-pair{gap:12px}
+}
+@media(max-width:650px){
+ .cafe .schedule-bill #week,.gate-extra{margin:13px 10px}
+ #week .bar{flex-wrap:wrap;gap:8px}
+ #week .switch-date{margin-left:auto}
+ .gate-pair{grid-template-columns:1fr;gap:15px}
+ .gate-results{grid-template-columns:1fr}
+ .gate-extra>section,.gate-pair{margin-top:16px;padding-top:12px}
+ .gate-heading{margin-bottom:8px;gap:6px}
+ .gate-heading h2{font-size:16px}
+ .view-modes button{gap:4px}
+
+ .turns span{margin-right:1px}
+ .cafe #header .open-home{padding:6px 7px;font-size:12px;gap:2px}
+ .cafe #header .channels{gap:4px}.cafe #header .brand span{font-size:14px;gap:2px}
+ .cafe #cafe-footer a{font-size:11px;gap:3px}
+ .matches,.no-plans{height:132px}
+ .match-dates b{font-size:16px}
+ .match-dates svg{width:13px}
+ .trophy{width:30%}
+ #recents button{font-size:12px;gap:5px}
+}
+@media(max-width:525px){
+ #week .bar{justify-content:center}
+ #week .view-modes{width:100%;justify-content:space-between;gap:4px}
+ #week .switch-date{margin:0;gap:9px}
+ #week .switch-date b{font-size:14px;min-width:100px}
+ .cafe .schedule-bill #week-grid .wday{padding:8px 5px}
+ .cafe .schedule-bill #week-grid .wday strong{font-size:clamp(14px,4vw,17px);margin-top:8px}
+ .cafe .schedule-bill #week-grid .what{font-size:12px}
+ .screening .view-modes{gap:10px}
+ .screening .view-modes button{font-size:13px}
+ .screening .view-modes button[aria-pressed=true]{font-size:15px}
+ .turns .icon{height:28px;min-width:28px}
+ .gate-query input{font-size:14px}
+}
+@media(max-width:390px){
+ .cafe #header .open-home{font-size:0;gap:0}
+ .cafe #header .open-home::before{content:'달력';font-size:12px}
+ .match-dates button{padding:5px 7px;gap:7px}
+ .screening .view-modes{gap:7px}
+ .screening .turns span{display:none}
+ .match-dates small{font-size:10px}
+ .cafe .schedule-bill #week-grid .wday strong small{font-size:10px}
+ .cafe #cafe-footer{gap:4px}
+}

@@ -12,7 +12,7 @@ import { setOrInsertMetaTag, syncWorkspaceViewerAssets, writeChannelPackFiles } 
 import { hashWithdrawnKey, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
 const HEAD_BOOT_CSP_HASH = "'sha256-kP4RJJJmja6MiJ2Tz3EWfkp16Swh4uvx4KWzJrJ7/Dw='";
-const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none';`;
+const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none';`;
 
 function normalizeBasePath(value = '') {
   const cleaned = String(value || '').trim().replace(/^\/+|\/+$/g, '');
@@ -910,6 +910,7 @@ export async function exportStaticSite({
 
     // 6. Cloudflare Pages _headers.
     const meetCsp = `${STATIC_CSP.replace("connect-src 'self';", "connect-src 'self' https:;")} frame-ancestors 'none';`;
+    const cafeCsp = `${STATIC_CSP} frame-ancestors 'self' https://cafe.naver.com https://*.cafe.naver.com https://m.cafe.naver.com;`;
     const headersContent = [
       '/*',
       '  X-Content-Type-Options: nosniff',
@@ -917,6 +918,11 @@ export async function exportStaticSite({
       '  Referrer-Policy: strict-origin-when-cross-origin',
       '  Permissions-Policy: geolocation=(), microphone=(), camera=()',
       `  Content-Security-Policy: ${STATIC_CSP} frame-ancestors 'none';`,
+      '',
+      '/cafe.html',
+      '  ! X-Frame-Options',
+      '  ! Content-Security-Policy',
+      `  Content-Security-Policy: ${cafeCsp}`,
       '',
       '/meet/*',
       '  ! Content-Security-Policy',

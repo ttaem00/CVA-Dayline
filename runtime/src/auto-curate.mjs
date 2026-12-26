@@ -114,7 +114,7 @@ function runProcessWithStdin(cmd, args, { stdinText = '', cwd = process.cwd(), t
   });
 }
 
-async function resolveInstalledLlm(requested = 'auto') {
+export async function resolveInstalledLlm(requested = 'auto') {
   const norm = String(requested || 'auto').trim().toLowerCase();
   if (!AUTO_CURATE_PROVIDERS.includes(norm)) {
     throw new Error(`UNSUPPORTED_AUTO_CURATE_LLM:${norm}`);
@@ -132,7 +132,7 @@ async function resolveInstalledLlm(requested = 'auto') {
   throw new Error(norm === 'auto' ? 'NO_HEADLESS_LLM_CLI_AVAILABLE' : `LLM_CLI_UNAVAILABLE:${norm}`);
 }
 
-async function invokeHeadlessLlm(resolved, prompt, workspaceDir, { timeoutMs = 240_000 } = {}) {
+export async function invokeHeadlessLlm(resolved, prompt, workspaceDir, { timeoutMs = 240_000 } = {}) {
   const { provider, cmd } = typeof resolved === 'string' ? { provider: resolved, cmd: resolved } : resolved;
   const tmpDir = await mkdtemp(join(tmpdir(), 'cva-dayline-llm-'));
   try {
@@ -184,7 +184,7 @@ export async function runAutoCurate(workspaceDir, {
   skipSync = false,
   skipVodmatch = false,
   runVodmatch = false,
-  full = false,
+  full = true,
   lokiReportsDir = '',
   vodmatchMode = '',
   youtubeApiKeyFile = '',

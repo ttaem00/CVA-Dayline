@@ -6,6 +6,7 @@ import { runSyncOnce } from './sync.mjs';
 import { prepareAnnualReview } from './recap-review.mjs';
 import {
   checkGcloudStatus,
+  ensurePortableGcloudSdk,
   inspectGoogleCloudSetup,
   maskApiKey,
   openBrowserUrl,
@@ -19,7 +20,7 @@ import {
 } from './youtube-key-setup.mjs';
 import { readProgress } from './youtube-retry.mjs';
 
-const VALID_MODES = new Set(['option_a_login', 'option_b_fast', 'option_c_instant']);
+const VALID_MODES = new Set(['option_a_login', 'option_b_fast', 'option_c_instant', 'option_d_llm']);
 
 export function evaluateRunPartial(syncRes, streamer = {}) {
   const ytDetail = syncRes?.youtube || {};
@@ -88,6 +89,7 @@ export function createYoutubeConnectController({
   rootDir,
   onMutated = async () => {},
   checkGcloudStatusFn = checkGcloudStatus,
+  ensurePortableGcloudSdkFn = ensurePortableGcloudSdk,
   inspectGoogleCloudSetupFn = inspectGoogleCloudSetup,
   spawnGcloudBrowserLoginFn = spawnGcloudBrowserLogin,
   runSetupYoutubeKeyFn = runSetupYoutubeKey,
@@ -166,7 +168,7 @@ export function createYoutubeConnectController({
     if (!force && gcloudCache.value && now - gcloudCache.at < 15_000) {
       return gcloudCache.value;
     }
-    const snap = await checkGcloudStatusFn().catch(() => ({
+    const snap = await checkGcloudStatusFn({ workspaceDir: workspace }).catch(() => ({
       installed: false,
       hasActiveAccount: false,
       activeAccountMasked: '',
@@ -968,6 +970,8 @@ export function createYoutubeConnectController({
       activeAccountFingerprint: activeFingerprint,
       defaultProjectId: String(gStatus?.defaultProjectId || ''),
       projects: Array.isArray(gStatus?.projects) ? gStatus.projects : [],
+      dedicatedProjectId: String(gStatus?.dedicatedProjectId || ''),
+      recommendedAutoTarget: gStatus?.recommendedAutoTarget || { createNewProject: true, projectId: '' },
       savedConsent: gStatus?.savedConsent || matchingConsent,
       plannedActions: [
         '선택한 Google Cloud 프로젝트에서 YouTube Data API v3 활성화',
@@ -1131,7 +1135,7 @@ export function createYoutubeConnectController({
     const range = currentRangeWindow();
     const isInstant = mode === 'option_c_instant';
     const existingFastCursor = isInstant ? await readJsonSafe(join(paths.stateDir, 'youtube-fast-cursor.json'), null) : null;
-    const desiredIncludeShorts = Boolean(cfg?.streamer?.includeShorts ?? false);
+    const desiredIncludeShorts = cfg?.streamer?.includeShorts !== false;
     const cursorScopeStr = [cfg?.streamer?.channelId || '', cfg?.streamer?.youtubeChannelId, cfg?.streamer?.youtubeVodChannelId]
       .filter((v, idx) => idx === 0 || Boolean(v))
       .join('/');
@@ -1389,7 +1393,22 @@ export function createYoutubeConnectController({
       return;
     }
 
-    const gcloud = await getGcloudSnapshot(true);
+    let gcloud = await getGcloudSnapshot(true);
+    if (!gcloud.installed && openLoginWindow) {
+      state = {
+        phase: 'installing_gcloud',
+        activeMode: 'option_a_login',
+        error: '',
+        completedAt: null,
+        consentPreview: null,
+        message: 'Google Cloud CLI를 작업공간 전용(.tools/google-cloud-sdk)으로 자동 설치하고 있습니다... (전역 PATH/레지스트리 변경 없음)',
+      };
+      const installed = await ensurePortableGcloudSdkFn(workspace).catch(() => null);
+      if (installed?.ok) {
+        gcloudCache = { at: 0, value: null };
+        gcloud = await getGcloudSnapshot(true);
+      }
+    }
     if (!gcloud.installed) {
       if (openLoginWindow) {
         await openBrowserUrlFn(YOUTUBE_CONSOLE_CREDENTIALS_URL).catch(() => false);
@@ -1400,7 +1419,7 @@ export function createYoutubeConnectController({
         error: '',
         completedAt: null,
         consentPreview: null,
-        message: 'Google Cloud CLI가 없어 키 발급 페이지 안내를 준비했습니다. 발급한 YouTube Data API v3 키를 입력하거나, 로그인 없이 공개 자료 수집을 이용할 수 있습니다.',
+        message: 'Google Cloud CLI를 준비하지 못해 키 발급 페이지 안내를 열었습니다. 발급한 YouTube Data API v3 키를 입력하거나, 로그인 없이 공개 자료 수집을 이용할 수 있습니다.',
       };
       return;
     }
@@ -1418,7 +1437,7 @@ export function createYoutubeConnectController({
         message: '브라우저에서 Google 로그인 진행 중입니다. 로그인 후 어느 Google Cloud 프로젝트를 사용할지 먼저 확인합니다.',
       };
       if (openLoginWindow) {
-        const proc = spawnGcloudBrowserLoginFn();
+        const proc = spawnGcloudBrowserLoginFn({ workspaceDir: workspace });
         activeLogin = proc;
         const loginRes = await proc.done;
         if (activeLogin === proc) activeLogin = null;
@@ -1560,7 +1579,7 @@ export function createYoutubeConnectController({
         consentPreview: null,
         message: 'Google 로그인 만료가 감지되어 다시 로그인을 요청했습니다.',
       };
-      const proc = spawnGcloudBrowserLoginFn();
+      const proc = spawnGcloudBrowserLoginFn({ workspaceDir: workspace });
       activeLogin = proc;
       const loginRes = await proc.done;
       if (activeLogin === proc) activeLogin = null;
@@ -1573,6 +1592,24 @@ export function createYoutubeConnectController({
           completedAt: null,
           consentPreview: preview,
           message: 'Google 재로그인이 완료되었습니다. 새 로그인 세션의 계정과 사용할 Google Cloud 프로젝트·작업 동의를 다시 확인해 주세요.',
+        };
+        return;
+      }
+    }
+
+    if (setupRes?.subReason === 'PROJECT_QUOTA_EXCEEDED') {
+      const preview = await previewSetup({ refresh: true });
+      if (Array.isArray(preview?.projects) && preview.projects.length > 0) {
+        state = {
+          phase: 'awaiting_project_consent',
+          activeMode: 'option_a_login',
+          error: 'PROJECT_QUOTA_EXCEEDED',
+          completedAt: null,
+          consentPreview: preview,
+          message: redactSecrets(
+            setupRes?.message
+            || '이 Google 계정의 새 Cloud 프로젝트 생성 한도에 도달했습니다. 고급 설정에서 기존 프로젝트를 선택해 연결하거나 API 키 입력·무로그인 자동 수집을 이용해 주세요.',
+          ),
         };
         return;
       }
@@ -1594,6 +1631,51 @@ export function createYoutubeConnectController({
         setupRes?.message
         || 'Google Cloud 약관 동의 또는 프로젝트 권한 확인이 필요합니다. API 키를 직접 입력하거나 공개 자료 수집 옵션을 선택할 수 있습니다.',
       ),
+    };
+  }
+
+  async function runOptionDLlm() {
+    const { runLlmYoutubeFallbackCollect } = await import('./youtube-llm-collect.mjs');
+    state = {
+      ...state,
+      phase: 'syncing',
+      activeMode: 'option_d_llm',
+      error: '',
+      consentPreview: null,
+      message: '5순위 AI(LLM) 직접 수집으로 미수집 유튜브 영상 메타데이터·연결을 보강하고 있습니다...',
+    };
+    const res = await runLlmYoutubeFallbackCollect(workspace, { rootDir });
+    await runPostSyncRefresh();
+    if (res?.skipped && !res?.ok) {
+      state = {
+        ...state,
+        phase: 'partial',
+        activeMode: 'option_d_llm',
+        error: redactSecrets(String(res.reason || 'NO_HEADLESS_LLM_CLI_AVAILABLE')),
+        message: '로컬에 자동 실행할 LLM CLI(codex·claude·gemini)가 없습니다. AI 채팅 에이전트에서 youtube-missing-export → youtube-import로 미수집 보강을 실행하거나 Google 로그인으로 바로 연결하세요.',
+      };
+      return;
+    }
+    if (res?.skipped) {
+      state = {
+        ...state,
+        phase: 'completed',
+        activeMode: 'option_d_llm',
+        error: '',
+        completedAt: new Date().toISOString(),
+        message: '보강이 필요한 미수집 유튜브 영상이 없습니다.',
+      };
+      return;
+    }
+    const imported = Number(res?.importedCount || 0);
+    const rejected = Array.isArray(res?.rejected) ? res.rejected.length : 0;
+    state = {
+      ...state,
+      phase: imported > 0 ? 'completed' : 'partial',
+      activeMode: 'option_d_llm',
+      error: '',
+      completedAt: imported > 0 ? new Date().toISOString() : null,
+      message: `AI(LLM) 직접 보강 완료: ${imported}편 반영${rejected > 0 ? ` (검증 미통과 ${rejected}편 제외)` : ''}. 아래 6단계 현황에서 반영 결과를 확인하세요.`,
     };
   }
 
@@ -1642,7 +1724,7 @@ export function createYoutubeConnectController({
 
     const work = (mode === 'option_a_login'
       ? executeOptionA({ apiKey, openLoginWindow, forceRelogin, selectProject, confirmProjectSetup, projectId, createNewProject, approvedActions, accountFingerprint })
-      : runKeylessMode(mode)
+      : (mode === 'option_d_llm' ? runOptionDLlm() : runKeylessMode(mode))
     ).catch((err) => {
       state = {
         phase: 'error',

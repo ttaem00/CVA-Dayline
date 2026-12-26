@@ -74,6 +74,19 @@ const SHORT_ALIAS_ALLOWED_COMPOUNDS = {
 };
 const SHORT_ALIAS_REGEX_CACHE = new Map();
 
+export const IS_SHORT_ASCII_ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,5}$/i;
+const ASCII_WORD_ALIAS_REGEX_CACHE = new Map();
+
+export function buildAsciiWordAliasRegex(alias) {
+  const clean = String(alias || '').trim().toLocaleLowerCase('ko-KR');
+  let cached = ASCII_WORD_ALIAS_REGEX_CACHE.get(clean);
+  if (cached) return cached;
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  cached = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
+  ASCII_WORD_ALIAS_REGEX_CACHE.set(clean, cached);
+  return cached;
+}
+
 export function buildShortAliasRegex(alias) {
   const clean = String(alias || '').trim().toLocaleLowerCase('ko-KR');
   let cached = SHORT_ALIAS_REGEX_CACHE.get(clean);
@@ -88,8 +101,35 @@ export function buildShortAliasRegex(alias) {
 }
 
 export const SC2_STRIP_RE = /스타\s*캠페인\s*1\s*같이\s*보기\s*후\s*2|스타\s*1\s*같이\s*보기\s*후\s*2|스타크래프트\s*(?:2|II(?:\s*[:：]\s*자유의\s*날개)?)|starcraft\s*(?:2|II)|스타\s*2|자유의\s*날개/gi;
-export const FUTURE_WAIT_CLAUSE_RE = /(?:롤|스타\s*2?|스타크래프트(?:\s*2)?|마크|마인크래프트|옵치|오버워치|메이플(?:스토리)?|명조|데바데|구스\s*구스\s*덕|구구덕|디피컬트|배그|축구|월즈)\s*(?:전까지|기다리면서|대기하면서)/gi;
+export const FUTURE_WAIT_CLAUSE_RE = /(?:롤|스타\s*2?|스타크래프트(?:\s*2)?|마크|마인크래프트|옵치|오버워치|메이플(?:스토리)?|명조|데바데|구스\s*구스\s*덕|구구덕|디피컬트|배그|축구|월즈)\s*(?:전까지|기다리면서|기다리며|대기하면서)/gi;
 export const LOL_WAIT_STRIP_RE = FUTURE_WAIT_CLAUSE_RE;
+const DEFERRED_WAIT_TAIL_RE = /^\s*(?:(?:(?:경기|방송|시작)\s*)?(?:전까지|전에|기다리면서|기다리며|대기하면서|대기방)|(?:경기|방송|시작)\s*전(?=\s))(?=[^가-힣a-z0-9]|$)/i;
+
+export function isAliasOnlyInDeferredWaitContext(rawText, aliases = []) {
+  const raw = String(rawText || '').trim();
+  if (!raw || !Array.isArray(aliases) || !aliases.length) return false;
+  const cleaned = [...new Set(aliases.map(a => String(a || '').trim()).filter(a => a.length >= 1))]
+    .sort((a, b) => b.length - a.length);
+  if (!cleaned.length) return false;
+  let totalMatches = 0;
+  let waitMatches = 0;
+  for (const alias of cleaned) {
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const shortExcl = SHORT_ALIAS_SUFFIX_EXCLUDES[alias.toLocaleLowerCase('ko-KR')] || '';
+    const leftBound = alias.length <= 2 ? '(?:^|[^가-힣a-z0-9])' : '';
+    const re = new RegExp(`${leftBound}(${escaped})${shortExcl}`, 'gi');
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const start = m.index + (m[0].length - m[1].length);
+      const after = raw.slice(start + m[1].length);
+      // Skip matches embedded inside a longer Korean/Latin word unless followed by a known wait/josa tail
+      if (after && /^[가-힣a-z0-9]/i.test(after) && !DEFERRED_WAIT_TAIL_RE.test(after)) continue;
+      totalMatches += 1;
+      if (DEFERRED_WAIT_TAIL_RE.test(after)) waitMatches += 1;
+    }
+  }
+  return totalMatches > 0 && waitMatches === totalMatches;
+}
 
 const SCHEDULE_TIMED_SLOT_RE = /\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?\s+[가-힣a-z0-9]/gi;
 export function isScheduleAnnouncementOnlyText(text, durationSec = null) {
@@ -316,13 +356,18 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
       const hit = aliases.some(alias => {
         const a = String(alias || '').trim();
         if (!a) return false;
+        if (IS_SHORT_ASCII_ALIAS_RE.test(a)) {
+          return buildAsciiWordAliasRegex(a).test(targetLower);
+        }
         if (a.length <= 2) {
           return buildShortAliasRegex(a).test(targetLower);
         }
         const key = normalizeCategoryKey(a);
         return key.length >= 2 && targetNorm.includes(key);
       });
-      if (hit) found.push(canonical);
+      if (hit && !isAliasOnlyInDeferredWaitContext(targetRaw, expandCategoryAliases(canonical))) {
+        found.push(canonical);
+      }
     }
     if (/인생\s*게임/.test(rawWithoutFutureWait) && !found.includes('더 게임 오브 라이프 포 닌텐도 스위치')) {
       found.push('더 게임 오브 라이프 포 닌텐도 스위치');
@@ -440,7 +485,17 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
       const canon = canonicalCategory(category || '') || '';
       const cleanT = cleanSegmentClauseText(segTitle);
       if (!canon && !cleanT) return;
-      const existing = canon ? segments.find(s => s.category === canon) : null;
+      const nonTalkBroadcastCats = [...new Set(
+        (Array.isArray(categories) ? categories : []).map(c => canonicalCategory(c)).filter(c => c && c !== 'talk')
+      )];
+      let existing = canon ? segments.find(s => s.category === canon) : null;
+      if (!existing && !canon && segments.length > 0) {
+        const normCleanT = normalizeCategoryKey(cleanT);
+        existing = segments.find(s => {
+          const st = normalizeCategoryKey(s.title || '');
+          return Boolean(st && normCleanT && (st.includes(normCleanT) || normCleanT.includes(st)));
+        }) || (nonTalkBroadcastCats.length === 1 ? segments.find(s => s.category === nonTalkBroadcastCats[0]) : null) || null;
+      }
       if (existing) {
         if (!existing.title && cleanT) existing.title = cleanT;
         else if (cleanT && existing.source === 'change' && source === 'clause') {
@@ -536,21 +591,63 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
       }
     }
 
-    return segments.sort((a, b) => (a.startOffsetSec ?? 999999) - (b.startOffsetSec ?? 999999));
+    return sortSegmentsChronologically(segments);
+  }
+
+  function sortSegmentsChronologically(list) {
+    if (!Array.isArray(list) || list.length < 2) return list;
+    const n = list.length;
+    const eff = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = list[i]?.startOffsetSec;
+      eff[i] = Number.isFinite(v) && v >= 0 ? v : null;
+    }
+    for (let i = 0; i < n; i++) {
+      if (eff[i] !== null) continue;
+      let prev = null;
+      for (let p = i - 1; p >= 0; p--) { if (eff[p] !== null) { prev = eff[p]; break; } }
+      let next = null;
+      for (let q = i + 1; q < n; q++) { if (eff[q] !== null) { next = eff[q]; break; } }
+      if (prev === null && next !== null) {
+        eff[i] = next >= 600 ? 0 : 999999 + i;
+      } else if (prev !== null && next !== null && next >= prev) {
+        eff[i] = prev + (next - prev) * ((i + 1) / (n + 1));
+      } else if (prev !== null) {
+        eff[i] = prev + 999999 + i;
+      } else {
+        eff[i] = 999999 + i;
+      }
+    }
+    return list
+      .map((seg, idx) => ({ seg, key: eff[idx], idx }))
+      .sort((a, c) => (a.key - c.key) || (a.idx - c.idx))
+      .map(x => x.seg);
+  }
+
+  function parseTimestampChapters(text) {
+    const lines = String(text || '').split(/\r?\n/);
+    const chapters = [];
+    for (const line of lines) {
+      const m = /^\s*(?:[-*•]\s*)?\[?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\]?\s+([^\n]{2,140})$/.exec(line);
+      if (!m) continue;
+      const hours = Number(m[1] || 0);
+      const mins = Number(m[2] || 0);
+      const secs = Number(m[3] || 0);
+      if (!Number.isFinite(hours) || !Number.isFinite(mins) || !Number.isFinite(secs) || mins >= 60 || secs >= 60) continue;
+      const startOffsetSec = hours * 3600 + mins * 60 + secs;
+      const label = m[4].trim();
+      if (!label) continue;
+      const cats = detectTextCategories(label).map(c => canonicalCategory(c)).filter(c => c && c !== 'talk');
+      chapters.push({ startOffsetSec, title: cleanSegmentClauseText(label) || label, categories: [...new Set(cats)] });
+    }
+    return chapters.length >= 2 ? chapters : [];
   }
 
   function extractTimestampChapterCategories(text) {
-    const lines = String(text || '').split(/\r?\n/);
-    const labels = [];
-    for (const line of lines) {
-      const m = /^\s*(?:[-*•]\s*)?\[?(?:(?:\d{1,2}:)?\d{1,2}:\d{2})\]?\s+([^\n]{2,140})$/.exec(line);
-      if (m) labels.push(m[1].trim());
-    }
-    if (labels.length < 2) return [];
+    const chapters = parseTimestampChapters(text);
     const out = [];
-    for (const label of labels) {
-      for (const cat of detectTextCategories(label)) {
-        const canon = canonicalCategory(cat);
+    for (const ch of chapters) {
+      for (const canon of ch.categories) {
         if (canon && canon !== 'talk' && !out.includes(canon)) out.push(canon);
       }
     }
@@ -573,6 +670,8 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
     cleanSegmentClauseText,
     splitTopLevelClauses,
     detectTextCategories,
+    isAliasOnlyInDeferredWaitContext,
+    parseTimestampChapters,
     extractTimestampChapterCategories,
     filterEffectiveBroadcastChanges,
     buildBroadcastContentSegments,
@@ -597,6 +696,7 @@ export const matchesCategoryFilter = defaultEngine.matchesCategoryFilter;
 export const cleanSegmentClauseText = defaultEngine.cleanSegmentClauseText;
 export const splitTopLevelClauses = defaultEngine.splitTopLevelClauses;
 export const detectTextCategories = defaultEngine.detectTextCategories;
+export const parseTimestampChapters = defaultEngine.parseTimestampChapters;
 export const extractTimestampChapterCategories = defaultEngine.extractTimestampChapterCategories;
 export const filterEffectiveBroadcastChanges = defaultEngine.filterEffectiveBroadcastChanges;
 export const buildBroadcastContentSegments = defaultEngine.buildBroadcastContentSegments;

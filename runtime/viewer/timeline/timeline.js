@@ -54,6 +54,7 @@
     return core.length < 2;
   };
   const resolveBroadcastCardTitle = (b, copy) => {
+    if (copy?.contextualSegment && copy.title && !isPlaceholderTitle(copy.title)) return stripChannelPrefix(copy.title);
     if (copy?.isWutheringStory && copy.title) return stripChannelPrefix(copy.title);
     const bTitle = stripChannelPrefix(b?.title || "");
     const cTitle = stripChannelPrefix(copy?.title || "");
@@ -231,11 +232,13 @@
   const STORY_CATEGORIES = new Set(
     Object.values(STORY_ACTIVITY_RULES).map(r => r?.category).filter(Boolean)
   );
-  const storyRuleFor = (evIds = [], isLegacyStory = false) => {
+  const storyRuleFor = (evIds = [], isLegacyStory = false, b = null) => {
     for (const id of evIds) {
-      if (STORY_ACTIVITY_RULES[id]) return { id, ...STORY_ACTIVITY_RULES[id] };
+      if (!STORY_ACTIVITY_RULES[id]) continue;
+      if (b && V.storyRuleMatchesBroadcast && !V.storyRuleMatchesBroadcast(b, id, STORY_ACTIVITY_RULES[id], activePack)) continue;
+      return { id, ...STORY_ACTIVITY_RULES[id] };
     }
-    if (isLegacyStory && PRIMARY_STORY_ID && (!templateMode || evIds.includes(PRIMARY_STORY_ID))) {
+    if (isLegacyStory && PRIMARY_STORY_ID && (!templateMode || evIds.includes(PRIMARY_STORY_ID)) && (!b || !V.storyRuleMatchesBroadcast || V.storyRuleMatchesBroadcast(b, PRIMARY_STORY_ID, PRIMARY_STORY_RULE, activePack))) {
       return { id: PRIMARY_STORY_ID, ...(PRIMARY_STORY_RULE || {}) };
     }
     return null;
@@ -1425,13 +1428,14 @@
             durationSec: targetInfo.primary.durationSeconds || sb.durationSeconds
           });
         }
-        const additionalPlayableVods = (sb.links?.additionalVods || []).filter(av => av && av.url && av.playbackStatus === "playable");
-        if (verifiedVod?.playbackStatus === "playable") {
+        const additionalPlayableVods = (sb.links?.additionalVods || []).filter(av => av && av.url && (av.playbackStatus === "playable" || av.playbackStatus === "restricted"));
+        if (verifiedVod?.url && (verifiedVod.playbackStatus === "playable" || verifiedVod.playbackStatus === "restricted")) {
           const sbSc = V.representativeScene(sb, "");
+          const isRestrictedVod = verifiedVod.playbackStatus === "restricted";
           pushUniqueVod({
             target: verifiedVod,
             label: `${datePrefix}${additionalPlayableVods.length ? "1부 · " : ""}${stripChannelPrefix(verifiedVod.title || sb.title || sbTitle)}`,
-            sourceText: [additionalPlayableVods.length ? "치지직 다시보기 1부" : "치지직 다시보기", formatViews(sb.metrics?.vodViews?.value || sb.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
+            sourceText: [additionalPlayableVods.length ? "치지직 다시보기 1부" : "치지직 다시보기", isRestrictedVod ? "로그인·연령 확인" : "", formatViews(sb.metrics?.vodViews?.value || sb.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
             iconName: "chzzk",
             cls: "is-chzzk",
             thumbObj: displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail,
@@ -1442,10 +1446,11 @@
         additionalPlayableVods.forEach((av, idx) => {
           const partLabel = av.partLabel || `${idx + 2}부`;
           const sbSc = V.representativeScene(sb, "");
+          const isRestrictedPart = av.playbackStatus === "restricted";
           pushUniqueVod({
             target: av,
             label: `${datePrefix}${partLabel} · ${stripChannelPrefix(av.title || sb.title || sbTitle)}`,
-            sourceText: [`치지직 다시보기 ${partLabel}`, formatViews(av.metrics?.vodViews?.value || av.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
+            sourceText: [`치지직 다시보기 ${partLabel}`, isRestrictedPart ? "로그인·연령 확인" : "", formatViews(av.metrics?.vodViews?.value || av.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
             iconName: "chzzk",
             cls: "is-chzzk",
             thumbObj: displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail,
@@ -1658,9 +1663,14 @@
       }
 
       if (vodEntries.length) {
+        const originDateStr = station.isEditCard && sourceBroadcasts[0]?.broadcastDate
+          ? sourceBroadcasts[0].broadcastDate.replaceAll("-", ".")
+          : "";
         const group = el("div", "related-links");
         group.append(el("strong", "related-links-label", templateMode
-          ? totalReplaySources > 1 ? `원본 다시보기 · ${totalReplaySources}회차` : "원본 다시보기"
+          ? (totalReplaySources > 1
+              ? `원본 방송 · 다시보기 · ${totalReplaySources}회차`
+              : (originDateStr ? `원본 방송 · 다시보기 (${originDateStr})` : "원본 다시보기"))
           : totalReplaySources > 1 ? `원본 다시보기 VOD (${totalReplaySources}회차)` : "다시보기 VOD"));
         for (const v of vodEntries) {
           const anchor = buildVideoCardAnchor({
@@ -1676,6 +1686,26 @@
             ariaLabel: `${v.sourceText} ${v.label} (새 탭)`
           });
           if (anchor) group.append(anchor);
+        }
+        if (station.isEditCard && sourceBroadcasts[0]) {
+          const primarySb = sourceBroadcasts[0];
+          const jumpRow = el("div", "mt-origin-actions");
+          jumpRow.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;";
+          if (stationByKey.has(primarySb.id)) {
+            const jumpBtn = button("secondary-link mt-jump-origin-btn", `원방송 회차 카드로 이동 (${dateLabel(primarySb.time)})`, () => {
+              const targetSt = stationByKey.get(primarySb.id);
+              focusStation(primarySb.id, true);
+              openPopover(targetSt, ensureStationCardMounted(primarySb.id));
+            });
+            jumpRow.append(jumpBtn);
+          }
+          if (primarySb.broadcastDate) {
+            const calHref = `../?month=${primarySb.broadcastDate.slice(0, 7)}&date=${primarySb.broadcastDate}${isViewerPreviewQueryTl ? "&viewer=1" : ""}`;
+            const calLink = el("a", "secondary-link mt-origin-cal-link", "달력에서 이날 방송 보기 ↗");
+            calLink.href = calHref;
+            jumpRow.append(calLink);
+          }
+          if (jumpRow.children.length) group.append(jumpRow);
         }
         if (extraSourceCount > 0) {
           group.append(el("p", "mt-modal-extra-note", `외 ${extraSourceCount}개 원방송 회차가 연결되어 있습니다. 아래 기간 탐색 링크에서 전체 목록을 볼 수 있습니다.`));
@@ -1949,7 +1979,9 @@
             const copy = viewerCopy(b), sc = V.representativeScene(b, "");
             const verifiedVod = b.links?.vod?.matchStatus === "verified" ? b.links.vod : null;
             const playableReplays = (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held" && r.playbackStatus !== "restricted");
-            const activeReplay = playableReplays.find(r => r.relationScope !== "same_day_shared") || playableReplays[0] || null;
+            const activeReplay = playableReplays.find(r => r.relationScope !== "same_day_shared" && r.relationScope !== "combined_day_broadcast")
+              || (!verifiedVod || verifiedVod.playbackStatus !== "playable" ? playableReplays[0] : null)
+              || null;
             const eventIds = (b.eventIds || []).filter(id => !model.eventMap.get(id)?.isDerivedCollab && !model.eventMap.get(id)?.isSuppressedMicroCollab);
             const requestedEvent = templateMode && kindFilter
               ? eventIds.find(id => isKindCompatibleWithEvent(kindFilter, id, model.eventMap.get(id))) : "";
@@ -1958,7 +1990,7 @@
             // Only an explicitly configured primary episode belongs to the legacy story lane.
             // Other campaigns retain their own event, label, color and selection target.
             const isWutheringStory = Boolean(copy.isWutheringStory && (!templateMode || (PRIMARY_STORY_ID && evId === PRIMARY_STORY_ID)));
-            const storyRule = storyRuleFor(templateMode ? [evId] : b.eventIds || [], isWutheringStory);
+            const storyRule = storyRuleFor(templateMode ? [evId] : b.eventIds || [], isWutheringStory, b);
             const storyShortLabel = storyRule?.shortLabel || "";
             const storyCategory = storyRule?.category || "";
             const storyLaneColor = storyRule?.accentColor || PRIMARY_STORY_RULE?.accentColor || "#5ec9d6";
@@ -1977,8 +2009,8 @@
             const hitTier = computeHitTier({ isEditCard: false, viewCount: bViews, broadcast: b, replayHitCut: replayHitWeight });
             if (kindFilter === "hit" && !hitTier) continue;
 
-            const partCount = templateMode ? (b.links?.additionalVods || []).filter(v => v.url && v.playbackStatus === "playable").length : 0;
-            const hasChzzkPlay = verifiedVod?.playbackStatus === "playable" || partCount > 0;
+            const partCount = templateMode ? (b.links?.additionalVods || []).filter(v => v.url && (v.playbackStatus === "playable" || v.playbackStatus === "restricted")).length : 0;
+            const hasChzzkPlay = Boolean(verifiedVod?.url && (verifiedVod?.playbackStatus === "playable" || verifiedVod?.playbackStatus === "restricted")) || partCount > 0;
             const hasYtReplay = Boolean(activeReplay && activeReplay.relationScope !== "same_day_shared");
             const primaryPlatform = hasChzzkPlay ? "chzzk" : (activeReplay ? "youtube_replay" : (linkedEdits.length ? "youtube" : "chzzk"));
             const preferWuwaLane = isWutheringStory && (!state.event || !evId || state.event !== evId);
@@ -1998,10 +2030,11 @@
               primaryPlatform,
               hasYtReplay,
               hasEdits: linkedEdits.length > 0,
-              vodParts: partCount + Number(verifiedVod?.playbackStatus === "playable"),
+              vodParts: partCount + Number(Boolean(verifiedVod?.url && (verifiedVod?.playbackStatus === "playable" || verifiedVod?.playbackStatus === "restricted"))),
               hasLoki: Boolean(b.links?.loki?.matchStatus === "verified"),
               kindLabel: hasChzzkPlay ? "치지직 다시보기" : (hasYtReplay ? "YouTube 풀 다시보기" : templateMode ? "방송 기록" : "다시보기"),
               durationSeconds: b.durationSeconds || activeReplay?.durationSeconds || 0,
+              partCount: copy.orderedSegments?.length || 0,
               broadcast: b, edit: null, edits: linkedEdits,
               time: b.time, sortTime: b.startedAt ? Date.parse(b.startedAt) : b.time,
               monthKey: coordDate.slice(0, 7), dateText: dateLabel(b.time), longDate: dateLong(b.time),
@@ -2016,8 +2049,9 @@
               arcColor: preferWuwaLane ? storyLaneColor : (evId ? (eventColorMap.get(evId) || "#F1AC95") : (classification === "collab" ? "#e88ca5" : (classification === "tournament" ? "#FFB44B" : "#9CAAB8"))),
               thumbObj: displayThumbnail(b, sc) || b.vodThumbnail || b.thumbnail,
               fallbackThumb: b.vodThumbnail || b.thumbnail || null,
-              fallbackYtUrl: V.fallbackYoutubeReplayThumbUrl ? V.fallbackYoutubeReplayThumbUrl(b, mediaContext) : null,
-              thumbUrl: V.preferredBroadcastMedia ? V.preferredBroadcastMedia(b, { ...mediaContext, allowEditThumb: false })?.thumbUrl : null
+              fallbackYtUrl: (V.fallbackYoutubeReplayThumbUrl ? V.fallbackYoutubeReplayThumbUrl(b, { ...mediaContext, activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null, activeEventId: state.event || "" }) : null) || ((activeReplay && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(activeReplay, b, { activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null }))) ? (activeReplay.thumbnailUrl || null) : null),
+              thumbUrl: (V.preferredBroadcastMedia ? V.preferredBroadcastMedia(b, { ...mediaContext, allowEditThumb: false, activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null, activeEventId: state.event || "" })?.thumbUrl : null)
+                || ((!(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(b, mediaContext)) && (!verifiedVod || verifiedVod.playbackStatus === "restricted") && activeReplay && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(activeReplay, b, { activeCategory: state.category || "", activeEvent: model.eventMap.get(state.event) || null }))) ? (activeReplay.thumbnailUrl || null) : null)
             });
           }
         }
@@ -2207,6 +2241,12 @@
       }
       function choose(val) {
         state.category = val || "";
+        if (state.category) {
+          state = { ...V.presetViewport(dataForQuery, state, 12), event: "" };
+          if (["server", "tournament", "server_tournament", "collab"].includes(kindFilter) || (kindFilter === "story" && !STORY_CATEGORIES.has(state.category))) {
+            kindFilter = "";
+          }
+        }
         activeStationKey = "";
         setOpen(false);
         render({ refit: true });
@@ -3042,9 +3082,10 @@
         if (st.broadcast?.isKey && !st.isEditCard) meta.append(el("span", "mt-card-diamond"));
         meta.append(el("span", "mt-card-date", st.dateText));
         const gameHint = st.storyShortLabel && state.category !== st.storyCategory ? st.storyShortLabel : "";
+        const partHint = !st.isEditCard && st.partCount >= 2 ? `외 ${st.partCount - 1}부` : "";
         const likesHint = st.isEditCard ? formatLikesMeta(st.viewCount, st.likeCount) : "";
         const unavailHint = st.isUnplayable ? "비공개·재생 불가" : "";
-        const extraText = [st.vodParts > 1 ? `다시보기 ${st.vodParts}편` : "", gameHint, formatViews(st.viewCount), likesHint, unavailHint].filter(Boolean).join(" · ");
+        const extraText = [st.vodParts > 1 ? `다시보기 ${st.vodParts}편` : "", gameHint, partHint, formatViews(st.viewCount), likesHint, unavailHint].filter(Boolean).join(" · ");
         if (extraText) meta.append(el("span", "mt-card-extra", ` · ${extraText}`));
         cap.append(meta);
         surface.append(cap);
@@ -3506,6 +3547,69 @@
       }
       syncThemeAria(next);
     });
+    const streamerMeta = model?.channelPack?.streamer || activePack?.streamer || window.DAYLINE_CHANNEL_PACK?.streamer || {};
+    const resolveSubpageBrandAvatar = raw => {
+      const s = String(raw || "").trim();
+      if (!s || s.includes("..")) return "";
+      if (/^\.\/(?:assets|images)\/[\w./-]+$/i.test(s)) return "." + s;
+      if (/^(?:assets|images)\/[\w./-]+$/i.test(s)) return "../" + s;
+      return "";
+    };
+    const compactChannelPillLabel = (rawLabel, fallbackShort) => {
+      const t = String(rawLabel || "").trim();
+      if (!t) return fallbackShort;
+      if (t.length <= 6) return t;
+      if (/유튜브|youtube/i.test(t)) return "유튜브";
+      if (/다시보기/.test(t)) return "다시보기";
+      if (/카페/.test(t)) return "팬카페";
+      return t.slice(0, 6);
+    };
+    const mtBrandImg = document.querySelector("a.mt-brand > img");
+    const mtSubAvatar = resolveSubpageBrandAvatar(streamerMeta.brandAvatar);
+    if (mtBrandImg && mtSubAvatar && !/dayline-symbol\.svg$/i.test(mtSubAvatar)) {
+      const isProfilePhoto = /(?:^|\/)images\//i.test(mtSubAvatar);
+      mtBrandImg.classList.toggle("is-custom-mascot", !isProfilePhoto);
+      mtBrandImg.classList.toggle("is-channel-avatar", isProfilePhoto);
+      mtBrandImg.addEventListener("error", () => {
+        mtBrandImg.src = "../period/assets/dayline-symbol.svg";
+        mtBrandImg.classList.remove("is-custom-mascot", "is-channel-avatar");
+      }, { once: true });
+      mtBrandImg.src = mtSubAvatar;
+    }
+    const mtHeaderActions = document.querySelector(".mt-header-actions");
+    if (mtHeaderActions && !document.getElementById("mt-channel-pills")) {
+      const linksCfg = streamerMeta.links || {};
+      const chzzkHref = linksCfg.chzzkUrl || streamerMeta.chzzkUrl || (streamerMeta.channelId ? `https://chzzk.naver.com/live/${streamerMeta.channelId}` : "");
+      const ytHref = linksCfg.youtubeUrl || streamerMeta.youtubeUrl || "";
+      const ytFullLbl = String(linksCfg.youtubeLabel || streamerMeta.youtubeLabel || "YouTube").trim() || "YouTube";
+      const replayHref = linksCfg.replayUrl || streamerMeta.replayUrl || "";
+      const replayFullLbl = String(linksCfg.replayLabel || streamerMeta.replayLabel || "다시보기").trim() || "다시보기";
+      const cafeHref = linksCfg.cafeUrl || streamerMeta.cafeUrl || "";
+      const cafeFullLbl = String(linksCfg.cafeLabel || streamerMeta.cafeLabel || "팬카페").trim() || "팬카페";
+      const pillSpecs = [
+        [chzzkHref, "chzzk", "치지직", "치지직 채널 (새 탭)"],
+        [ytHref, "youtube", compactChannelPillLabel(ytFullLbl, "YouTube"), `${ytFullLbl} (새 탭)`],
+        cafeHref
+          ? [cafeHref, "cafe", compactChannelPillLabel(cafeFullLbl, "팬카페"), `${cafeFullLbl} (새 탭)`]
+          : [replayHref, "youtube", compactChannelPillLabel(replayFullLbl, "다시보기"), `${replayFullLbl} (새 탭)`]
+      ].filter(([url]) => Boolean(D.externalUrl(url)));
+      if (pillSpecs.length) {
+        const group = el("div", "mt-channel-pills");
+        group.id = "mt-channel-pills";
+        for (const [url, ic, shortLbl, ariaLbl] of pillSpecs) {
+          const a = link(url, "", `mt-channel-pill is-${ic}`);
+          if (a) {
+            a.append(icon(ic, "tiny platform-icon"), el("span", "mt-channel-pill-label", shortLbl));
+            a.setAttribute("aria-label", ariaLbl);
+            a.title = ariaLbl.replace(/\s*\(새 탭\)$/, "");
+            group.append(a);
+          }
+        }
+        const themeBtn = $("mt-theme-btn");
+        if (themeBtn) mtHeaderActions.insertBefore(group, themeBtn);
+        else mtHeaderActions.prepend(group);
+      }
+    }
     if (canToggleViewerTl) {
       const mtActions = document.querySelector('.mt-header-actions');
       if (mtActions && !document.getElementById('timeline-viewer-toggle')) {
