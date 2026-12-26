@@ -13,10 +13,10 @@
   <link id="dayline-fonts-css" rel="stylesheet" href="../assets/fonts/fonts.css?v=7e406e2de8" media="print">
   <link rel="stylesheet" href="styles.css?v=4729b503c7">
   <link rel="stylesheet" href="atlas.css?v=46784e4258">
-  <link rel="stylesheet" href="watch-focus.css?v=3b03e393a4">
+  <link rel="stylesheet" href="watch-focus.css?v=83517048b9">
   <script src="../channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
-  <script src="../viewer-shared.bundle.min.js?v=6bafd1028f" defer></script>
-  <script src="period.bundle.min.js?v=fc32abd331" defer></script>
+  <script src="../viewer-shared.bundle.min.js?v=1d2100fd2a" defer></script>
+  <script src="period.bundle.min.js?v=a290d2ee80" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#broadcast-list">영상 목록으로 건너뛰기</a>
@@ -130,11 +130,11 @@
           </div>
           <div id="recap-month-bar" class="recap-month-bar" role="group" aria-label="월별 연말결산 정주행 이동"></div>
           <div class="map-layout"><div id="map-labels" class="map-labels" aria-hidden="true"></div><div id="map-scroller" class="map-scroller" tabindex="0" aria-describedby="map-gesture-help" role="region" aria-label="방송과 활동의 날짜 지도. 좌우 키로 이동하고 더하기 또는 빼기 키로 확대하거나 축소할 수 있습니다."><div id="map-canvas" class="map-canvas"><div id="map-thumbnails" class="map-thumbnails" role="group" aria-label="기간 내 핵심 영상 카드"></div><div id="map-points" class="map-points" role="group" aria-label="핵심 방송 날짜"></div><div id="map-months" class="map-months" role="group" aria-label="월별 확대"></div><div id="map-events" class="map-events" role="group" aria-label="확인된 활동 날짜와 기간"></div><div id="map-heatmap" class="map-heatmap" role="group" aria-label="날짜별 종합 점수"></div><div id="map-axis" class="map-axis" aria-hidden="true"></div><div id="map-cursor" class="map-cursor" aria-hidden="true" hidden></div></div></div></div>
+          <aside id="atlas-spotlight" class="atlas-spotlight" aria-live="polite" aria-label="선택한 영상 미리보기" hidden></aside>
           <div class="map-bottom"><div class="scale-tools"><span class="score-basis-badge">종합 점수 (0–100)</span><button id="heatmap-info" class="icon-button" type="button" aria-label="지도와 종합 점수 안내" aria-haspopup="dialog" aria-controls="info-dialog"><svg class="icon tiny"><use href="#i-info"/></svg></button></div><div class="atlas-links"><button id="atlas-activities" class="text-button" type="button" aria-controls="group-panel" hidden>활동</button><button id="atlas-scenes" class="text-button" type="button" aria-controls="info-dialog" hidden>장면</button></div></div>
           <div class="response-status"><p id="response-readout" class="response-readout" aria-live="polite"></p><button id="response-peak" class="text-button" type="button" hidden></button></div>
           <div class="map-overview"><div id="overview-track" class="overview-track" role="slider" tabindex="0" aria-label="1년 안에서 현재 날짜 범위 이동" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div id="overview-window" class="overview-window" aria-hidden="true"></div></div><div class="overview-dates sr-only"><span id="overview-start"></span><span id="overview-end"></span></div></div>
         </div>
-        <aside id="atlas-spotlight" class="atlas-spotlight" aria-live="polite" aria-label="선택한 영상 미리보기" hidden></aside>
         <div id="map-guide" hidden><div class="map-meaning"><span><i class="meaning-point" aria-hidden="true"></i>핵심 방송</span><span><i class="meaning-day" aria-hidden="true"></i>하루 활동</span><span><i class="meaning-range" aria-hidden="true"></i>확인된 기간</span><span><i class="meaning-key-cap" aria-hidden="true"></i>핵심 방송의 막대</span></div><div class="heat-legend"><strong id="response-title" class="sr-only">종합 점수</strong><span id="response-scale"></span><span id="heat-colors" class="heat-colors" aria-label="막대 높이와 같은 값의 낮은 구간에서 높은 구간 순서"><span>낮음</span><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i><span>높음</span></span><span class="missing-key"><i class="reaction-missing" aria-hidden="true"></i><span id="response-missing-label">미산정</span></span></div><p id="response-caption" class="response-caption"></p></div>
         <p class="sr-only" id="map-gesture-help">마름모나 핵심 영상 카드를 선택해 방송을 고르세요. Ctrl/Alt + 휠, +/− 키로 확대하고 ←/→ 키로 이동할 수 있습니다. 가까운 점은 목록에서 각각 선택할 수 있습니다.</p>
         <p id="map-comparison-note" class="comparison-note" hidden></p>
@@ -186,6 +186,7 @@
             <div class="list-toolbar">
               <div class="sort-switch" role="group" aria-label="영상 정렬"><button type="button" data-sort="recommended" aria-pressed="true">추천순</button><button type="button" data-sort="views" aria-pressed="false">조회수순</button><button type="button" data-sort="oldest" aria-pressed="false">정주행순 (1월→12월)</button><button type="button" data-sort="date" aria-pressed="false">최신순</button></div>
               <div id="unified-kind-chips" class="list-filters is-synced-top" role="group" aria-label="영상 버전 전환"><button type="button" class="scene-filter" data-u-kind="" aria-pressed="true">함께 보기</button><button type="button" class="scene-filter" data-u-kind="youtube_edit" aria-pressed="false">유튜브 버전</button><button type="button" class="scene-filter" data-u-kind="youtube_short" aria-pressed="false" hidden>쇼츠</button><button type="button" class="scene-filter" data-u-kind="replay" aria-pressed="false">다시보기 버전</button><button id="chrono-merge-btn" class="scene-filter chrono-merge-btn" type="button" aria-pressed="false">날짜순 합쳐보기</button><button id="scene-filter" class="scene-filter" type="button" aria-pressed="false" hidden>장면 있음 <span id="scene-filter-count"></span></button></div>
+              <div id="toolbar-filter-reset" class="toolbar-filter-reset" role="status" aria-live="polite" hidden></div>
             </div>
             <div id="list-section-jumps" class="list-section-jumps" role="navigation" aria-label="영상 섹션 바로가기" hidden><button id="jump-edits-btn" type="button" class="section-jump-chip is-edit" hidden><svg class="icon tiny platform-icon is-youtube" aria-hidden="true"><use href="#i-youtube"/></svg><span>편집 영상</span><span id="jump-edits-count" class="section-jump-count">0편</span></button><button id="jump-replays-btn" type="button" class="section-jump-chip is-replay" hidden><svg class="icon tiny platform-icon is-chzzk" aria-hidden="true"><use href="#i-chzzk"/></svg><span>다시보기 VOD</span><span id="jump-replays-count" class="section-jump-count">0편</span></button></div>
             <p id="response-profile-note" class="response-profile-note" hidden></p>

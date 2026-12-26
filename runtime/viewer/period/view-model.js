@@ -23,6 +23,7 @@
   };
   const resolveBroadcastCardTitle = (b, copy = null) => {
     if (!b) return "방송 정보";
+    if (copy?.contextualSegment && copy.title && !isPlaceholderRecordTitle(copy.title)) return stripBroadcasterWrap(copy.title);
     if (copy?.isWutheringStory && copy.title) return stripBroadcasterWrap(copy.title);
     const rawTitle = stripBroadcasterWrap(b.title);
     const copyTitle = stripBroadcasterWrap(copy?.title);
@@ -953,6 +954,37 @@
     }
     return Boolean(e.publishedDate && e.publishedDate >= startDate && e.publishedDate <= endDate);
   }
+  const IS_SHORT_ASCII_ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,5}$/i;
+  const asciiWordAliasRegexCache = new Map();
+  function buildAsciiWordAliasRegex(alias) {
+    const clean = String(alias || "").trim().toLocaleLowerCase("ko-KR");
+    let re = asciiWordAliasRegexCache.get(clean);
+    if (!re) {
+      const esc = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re = new RegExp(`(?:^|[^a-z0-9])${esc}(?:$|[^a-z0-9])`, "i");
+      asciiWordAliasRegexCache.set(clean, re);
+    }
+    return re;
+  }
+  function buildVodSeekUrl(rawUrl, seekSec) {
+    const clean = D.externalUrl(rawUrl);
+    if (!clean) return null;
+    const sec = Math.floor(Number(seekSec));
+    if (!Number.isFinite(sec) || sec < 60) return clean;
+    try {
+      const u = new URL(clean);
+      const host = u.hostname.toLowerCase();
+      if (host === "chzzk.naver.com" && u.pathname.startsWith("/video/")) {
+        u.searchParams.set("currentTime", String(sec));
+        return u.href;
+      }
+      if (host === "www.youtube.com" || host === "youtube.com" || host === "m.youtube.com" || host === "youtu.be") {
+        u.searchParams.set("t", `${sec}s`);
+        return u.href;
+      }
+    } catch {}
+    return clean;
+  }
   const shortAliasRegexCache = new Map();
   const shortAliasExcludes = {
     "롤": "(?!링|러|케이|모델|플레|체)",
@@ -1190,8 +1222,13 @@
     const normTxt = isSc1 ? e._normTitleHintNoSc2 : (isLol ? e._normTitleHintNoLolWait : e._normTitleHint);
     const lowerTxt = isSc1 ? e._lowerTitleHintNoSc2 : (isLol ? e._lowerTitleHintNoLolWait : e._lowerTitleHint);
     return categoryAliasesFor(category).some(alias => {
-      if (alias.length <= 2) {
-        const cleanAlias = alias.toLocaleLowerCase("ko-KR");
+      const cleanRaw = String(alias || "").trim();
+      if (!cleanRaw) return false;
+      if (IS_SHORT_ASCII_ALIAS_RE.test(cleanRaw)) {
+        return buildAsciiWordAliasRegex(cleanRaw).test(lowerTxt);
+      }
+      if (cleanRaw.length <= 2) {
+        const cleanAlias = cleanRaw.toLocaleLowerCase("ko-KR");
         let re = shortAliasRegexCache.get(cleanAlias);
         if (!re) {
           const esc = cleanAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1202,7 +1239,7 @@
         }
         return re.test(lowerTxt);
       }
-      const k = categoryKey(alias);
+      const k = categoryKey(cleanRaw);
       return k.length >= 2 && normTxt.includes(k);
     });
   }
@@ -1923,6 +1960,9 @@
         return categoryAliasesFor(cat).some(a => {
           const al = String(a || "").trim();
           if (!al) return false;
+          if (IS_SHORT_ASCII_ALIAS_RE.test(al)) {
+            return buildAsciiWordAliasRegex(al).test(lowerTxt);
+          }
           if (al.length <= 2) {
             const esc = al.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             return new RegExp(`(?:^|[^가-힣a-z0-9])${esc}(?:$|[^가-힣a-z0-9]|은|는|이|가|을|를|도|만|내전|솔랭|듀오|입중계|관전|대회)`, "i").test(lowerTxt);
@@ -2442,10 +2482,19 @@
     const state={...input},domain=domainFor(data);
     if(!month||month===state.monthScope){
       const previous=Number.isFinite(state.monthReturnStart)&&Number.isFinite(state.monthReturnEnd)?clampViewport(domain,state.monthReturnStart,state.monthReturnEnd):initialViewport(data);
-      state.monthScope="";delete state.monthReturnStart;delete state.monthReturnEnd;return withViewport(state,previous);
+      state.monthScope="";
+      if(typeof state.monthReturnAllRecords==="boolean"){state.allRecords=state.monthReturnAllRecords;delete state.monthReturnAllRecords;}
+      delete state.monthReturnStart;delete state.monthReturnEnd;
+      return withViewport(state,previous);
     }
-    if(!state.monthScope){state.monthReturnStart=state.viewStart;state.monthReturnEnd=state.viewEnd;}
-    state.monthScope=month;const start=D.day(month+"-01"),next=new Date(start);next.setUTCMonth(next.getUTCMonth()+1);
+    if(!state.monthScope){
+      state.monthReturnStart=state.viewStart;
+      state.monthReturnEnd=state.viewEnd;
+      state.monthReturnAllRecords=Boolean(state.allRecords);
+    }
+    state.monthScope=month;
+    state.allRecords=true;
+    const start=D.day(month+"-01"),next=new Date(start);next.setUTCMonth(next.getUTCMonth()+1);
     return withViewport(state,clampViewport(domain,start,next.getTime()));
   }
   const NON_GAME_CATEGORY_KEYS = new Set([
@@ -3265,8 +3314,12 @@
     const lowerTxt = targetTxt.toLocaleLowerCase("ko-KR");
     const aliases = [...new Set([...categoryAliasesFor(category), ...String(category).split(/\s+/).filter(tok => tok.length >= 2 && !/^\d{4}$/.test(tok) && tok !== "FIFA" && tok !== "더" && tok !== "게임")])];
     for (const alias of aliases) {
-      if (alias.length <= 2) {
-        const cleanAlias = alias.toLocaleLowerCase("ko-KR");
+      const cleanRaw = String(alias || "").trim();
+      if (!cleanRaw) continue;
+      if (IS_SHORT_ASCII_ALIAS_RE.test(cleanRaw)) {
+        if (buildAsciiWordAliasRegex(cleanRaw).test(lowerTxt)) return true;
+      } else if (cleanRaw.length <= 2) {
+        const cleanAlias = cleanRaw.toLocaleLowerCase("ko-KR");
         let re = shortAliasRegexCache.get(cleanAlias);
         if (!re) {
           const esc = cleanAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -3277,7 +3330,7 @@
         }
         if (re.test(lowerTxt)) return true;
       } else {
-        const k = categoryKey(alias);
+        const k = categoryKey(cleanRaw);
         if (k.length >= 2 && normTxt.includes(k)) return true;
       }
     }
@@ -4529,123 +4582,252 @@
   }
   function broadcastSegments(b) {
     if (!b) return [];
-    if (Array.isArray(b.contentSegments) && b.contentSegments.length) return b.contentSegments;
-    const out = [];
-    for (const ch of (Array.isArray(b.contentChanges) ? b.contentChanges : [])) {
-      const cat = ch?.category || "";
-      if (!cat || cat === "talk") continue;
-      if (!out.some(s => canonicalCategoryKey(s.category) === canonicalCategoryKey(cat))) {
-        out.push({
-          category: cat,
+    const rawList = (Array.isArray(b.contentSegments) && b.contentSegments.length)
+      ? b.contentSegments
+      : (Array.isArray(b.contentChanges) ? b.contentChanges : []).filter(ch => ch?.category && ch.category !== "talk").map(ch => ({
+          category: ch.category,
           eventIds: [],
           title: String(ch.title || "").trim(),
           startOffsetSec: Number.isFinite(ch.startOffsetSec) ? ch.startOffsetSec : null,
           durationSec: Number.isFinite(ch.durationSec) ? ch.durationSec : null,
           source: "change"
+        }));
+    const nonTalkBroadcastCats = [...new Set((Array.isArray(b.categories) ? b.categories : []).filter(c => c && c !== "talk").map(c => canonicalCategoryKey(c)))];
+    const deduped = [];
+    for (const rawSeg of rawList) {
+      if (!rawSeg) continue;
+      const cat = String(rawSeg.category || "").trim();
+      const catKey = cat ? canonicalCategoryKey(cat) : "";
+      const titleText = String(rawSeg.title || "").trim();
+      const normT = categoryKey(titleText);
+      const evIds = Array.isArray(rawSeg.eventIds) ? [...rawSeg.eventIds] : [];
+      let existing = catKey ? deduped.find(s => s.category && canonicalCategoryKey(s.category) === catKey) : null;
+      if (!existing && !catKey && deduped.length > 0) {
+        existing = deduped.find(s => {
+          const st = categoryKey(s.title || "");
+          return Boolean(st && normT && (st.includes(normT) || normT.includes(st)));
+        }) || (nonTalkBroadcastCats.length === 1 ? deduped.find(s => s.category && canonicalCategoryKey(s.category) === nonTalkBroadcastCats[0]) : null) || null;
+      }
+      if (existing) {
+        if (!existing.title && titleText) existing.title = titleText;
+        else if (titleText && existing.source === "change" && rawSeg.source === "clause") {
+          existing.title = titleText;
+          existing.source = "clause";
+        }
+        if (existing.startOffsetSec == null && Number.isFinite(rawSeg.startOffsetSec)) existing.startOffsetSec = Math.floor(rawSeg.startOffsetSec);
+        if (!existing.durationSec && Number.isFinite(rawSeg.durationSec)) existing.durationSec = rawSeg.durationSec;
+        if (!existing.editTitleHint && rawSeg.editTitleHint) existing.editTitleHint = rawSeg.editTitleHint;
+        for (const eid of evIds) if (eid && !existing.eventIds.includes(eid)) existing.eventIds.push(eid);
+      } else {
+        deduped.push({
+          ...rawSeg,
+          category: cat,
+          title: titleText,
+          eventIds: [...new Set(evIds.filter(Boolean))],
+          startOffsetSec: Number.isFinite(rawSeg.startOffsetSec) ? Math.floor(rawSeg.startOffsetSec) : null,
+          durationSec: Number.isFinite(rawSeg.durationSec) ? rawSeg.durationSec : null,
         });
       }
     }
-    return out;
+    // Backfill missing startOffsetSec from gameChapters or single-category verifiedIntervals
+    for (const seg of deduped) {
+      if (!seg.category || seg.category === "talk" || Number.isFinite(seg.startOffsetSec)) continue;
+      const segKey = canonicalCategoryKey(seg.category);
+      const chMatch = (b.gameChapters || []).find(ch => ch?.category && canonicalCategoryKey(ch.category) === segKey && Number.isFinite(ch?.offsetSeconds) && ch.offsetSeconds >= 0);
+      if (chMatch) {
+        seg.startOffsetSec = Math.floor(chMatch.offsetSeconds);
+        continue;
+      }
+      const ivStarts = [];
+      for (const ed of (b.links?.edits || [])) {
+        if (!ed || ed.matchStatus === "held" || !Array.isArray(ed.verifiedIntervals) || !ed.verifiedIntervals.length) continue;
+        const rawCats = [...new Set([...(ed.ownCategories || []), ...(ed.categories || [])].filter(c => c && c !== "talk").map(c => canonicalCategoryKey(c)))];
+        if (rawCats.length === 1 && rawCats[0] === segKey) {
+          for (const iv of ed.verifiedIntervals) {
+            const sec = Number.isFinite(iv?.sourceSeekSec) ? iv.sourceSeekSec : (Number.isFinite(iv?.sourceStart) ? Math.floor(iv.sourceStart) : null);
+            if (sec != null && sec >= 0) ivStarts.push(sec);
+          }
+        }
+      }
+      if (ivStarts.length) seg.startOffsetSec = Math.min(...ivStarts);
+    }
+    return deduped.sort((a, c) => (a.startOffsetSec ?? 999999) - (c.startOffsetSec ?? 999999));
   }
-  function segmentMatchesEvent(seg, evId, ev, model = null) {
-    if (!seg || !evId) return false;
-    if (Array.isArray(seg.eventIds) && seg.eventIds.includes(evId)) return true;
-    const cat = seg.category || "";
+  function isWatchpartySegmentTitle(txt) {
+    const s = String(txt || "");
+    if (!s) return false;
+    if (DIRECT_GAMEPLAY_CUE_RE.test(s) && !GENERIC_WATCHPARTY_SEGMENT_RE.test(s)) return false;
+    return GENERIC_WATCHPARTY_SEGMENT_RE.test(s) || (ESPORTS_MATCH_HEADER_RE.test(s) && !DIRECT_GAMEPLAY_CUE_RE.test(s));
+  }
+  function scoreSegmentForEvent(seg, evId, ev, model = null) {
+    if (!seg || !evId) return 0;
     const t = String(seg.title || "");
-    if (ev?.category && cat && canonicalCategoryKey(cat) === canonicalCategoryKey(ev.category)) return true;
+    const cat = seg.category || "";
+    const wpEventIds = taxSet(model, "watchpartyActivityIds");
+    const isWpEvent = wpEventIds.has(evId) || /(?:watchparty|costream|watch)/i.test(evId) || GENERIC_WATCHPARTY_SEGMENT_RE.test(String(ev?.title || ""));
+    if (!isWpEvent && isWatchpartySegmentTitle(t)) return 0;
+    if (Array.isArray(seg.eventIds) && seg.eventIds.includes(evId)) return 100;
+    if (ev?.category && cat && canonicalCategoryKey(cat) === canonicalCategoryKey(ev.category)) return 80;
+    let score = 0;
     const foldedId = taxObj(model, "collabEventFoldMap")[evId] || evId;
     const compat = taxObj(model, "editCollabCompatRules")?.[foldedId] || taxObj(model, "editCollabCompatRules")?.[evId];
     if (compat) {
-      const cats = new Set([
-        ...(compat.categories || []),
-        ...(compat.extraCategories || []),
-        ...(compat.useVarietyCollabCats ? (activePack(model).taxonomy?.varietyGameCollabCats || []) : []),
-        ...(compat.useGonggemdongCats ? (activePack(model).taxonomy?.gonggemdongCats || []) : [])
-      ]);
-      if (cat && [...cats].some(c => canonicalCategoryKey(c) === canonicalCategoryKey(cat))) return true;
       const re = compileSafeRe(compat.titlePattern);
-      if (re && re.test(t)) return true;
+      const titleHit = Boolean(re && re.test(t));
+      if (titleHit) score = Math.max(score, 70);
+      else if (cat) {
+        const cats = new Set([
+          ...(compat.categories || []),
+          ...(compat.extraCategories || []),
+          ...(compat.useVarietyCollabCats ? (activePack(model).taxonomy?.varietyGameCollabCats || []) : []),
+          ...(compat.useGonggemdongCats ? (activePack(model).taxonomy?.gonggemdongCats || []) : [])
+        ]);
+        if ([...cats].some(c => canonicalCategoryKey(c) === canonicalCategoryKey(cat))) {
+          score = Math.max(score, re ? 15 : 45);
+        }
+      }
     }
     const segRule = taxObj(model, "segmentEventRules")?.[evId];
     if (segRule) {
-      const ruleCats = Array.isArray(segRule.categories) ? segRule.categories : [];
-      if (cat && ruleCats.some(c => canonicalCategoryKey(c) === canonicalCategoryKey(cat))) return true;
       const re = compileSafeRe(segRule.titlePattern);
-      if (re && re.test(t)) return true;
+      if (re && re.test(t)) score = Math.max(score, 75);
+      else if (cat && (Array.isArray(segRule.categories) ? segRule.categories : []).some(c => canonicalCategoryKey(c) === canonicalCategoryKey(cat))) {
+        score = Math.max(score, re ? 15 : 40);
+      }
     }
-    return false;
+    return score;
+  }
+  function segmentMatchesEvent(seg, evId, ev, model = null) {
+    return scoreSegmentForEvent(seg, evId, ev, model) > 0;
+  }
+  function findBestMatchingSegment(segs, evId, ev, model = null) {
+    let best = null;
+    let bestScore = 0;
+    for (const s of segs) {
+      const sc = scoreSegmentForEvent(s, evId, ev, model);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = s;
+      }
+    }
+    return best;
   }
   function formatOffsetHint(sec) {
-    if (!Number.isFinite(sec) || sec < 1200) return "";
+    if (!Number.isFinite(sec) || sec < 60) return "";
     const m = Math.round(sec / 60);
     const h = Math.floor(m / 60), rem = m % 60;
     return h > 0 ? (rem > 0 ? `${h}시간 ${rem}분경 진행` : `${h}시간경 진행`) : `${m}분경 진행`;
+  }
+  function buildOrderedSegmentsMeta(nonTalkSegs, matchedSeg = null) {
+    return nonTalkSegs.map((s, idx) => ({
+      partIndex: idx + 1,
+      totalParts: nonTalkSegs.length,
+      category: s.category || "",
+      categoryLabel: s.category ? categoryLabel(s.category) : "",
+      title: String(s.title || (s.category ? categoryLabel(s.category) : "")).trim(),
+      startOffsetSec: Number.isFinite(s.startOffsetSec) ? Math.floor(s.startOffsetSec) : null,
+      editTitleHint: s.editTitleHint || "",
+      isMatched: Boolean(matchedSeg && s === matchedSeg)
+    }));
   }
   function contextualBroadcastCopy(b, baseCopy, state = {}, eventMap = null) {
     if (!b || !baseCopy) return baseCopy;
     const cat = String(state?.category || "").trim();
     const evId = String(state?.event || "").trim();
-    if (!cat && !evId) return baseCopy;
     const segs = broadcastSegments(b);
     const nonTalkCats = (b.categories || []).filter(c => c !== "talk");
     const nonTalkSegs = segs.filter(s => s.category !== "talk");
+    const orderedBase = nonTalkSegs.length >= 2 ? buildOrderedSegmentsMeta(nonTalkSegs, null) : [];
+    const withOrder = obj => (orderedBase.length >= 2 && !obj.orderedSegments ? { ...obj, orderedSegments: orderedBase } : obj);
+    if (!cat && !evId) return withOrder(baseCopy);
     const isMultiContent = nonTalkSegs.length >= 2 || nonTalkCats.length >= 2 || Boolean(baseCopy.isWutheringStory);
     const storyRules = taxObj(null, "storyActivityRules");
     const primaryStoryEntry = Object.entries(storyRules).find(([, r]) => r?.isPrimaryStory) || null;
     const primaryStoryId = primaryStoryEntry?.[0] || "";
     const primaryStoryCategory = primaryStoryEntry?.[1]?.category || "";
 
+    const formatFlowWatchLead = (matchedSeg, partIndex) => {
+      const offsetHint = formatOffsetHint(matchedSeg?.startOffsetSec);
+      if (nonTalkSegs.length >= 2) {
+        const flowParts = nonTalkSegs.slice(0, 4).map((s, i) => {
+          const nm = String(s.title || categoryLabel(s.category) || "").trim();
+          const shortNm = nm.length > 22 ? nm.slice(0, 21) + "…" : nm;
+          return s === matchedSeg ? `★ ${i + 1}부 ${shortNm}` : `${i + 1}부 ${shortNm}`;
+        });
+        return [partIndex ? `${partIndex}부` : "", offsetHint, `순서: ${flowParts.join(" → ")}`].filter(Boolean).join(" · ");
+      }
+      return offsetHint || baseCopy.watchLead;
+    };
+
     if (cat) {
-      if (!hasCategory(b, cat)) return baseCopy;
+      if (!hasCategory(b, cat)) return withOrder(baseCopy);
       const targetKey = canonicalCategoryKey(cat);
       const isPrimaryStoryCat = Boolean(primaryStoryCategory && targetKey === canonicalCategoryKey(primaryStoryCategory));
-      if (!isMultiContent && !(baseCopy.isWutheringStory && !isPrimaryStoryCat)) return baseCopy;
-      const seg = segs.find(s => s.category && canonicalCategoryKey(s.category) === targetKey);
-      if (isPrimaryStoryCat) return baseCopy;
+      if (!isMultiContent && !(baseCopy.isWutheringStory && !isPrimaryStoryCat)) return withOrder(baseCopy);
+      const seg = segs.find(s => s.category && canonicalCategoryKey(s.category) === targetKey) || null;
+      if (isPrimaryStoryCat) return withOrder(baseCopy);
       const fallbackTitle = !baseCopy.isWutheringStory ? "" : (segs.find(s => !s.category || !primaryStoryCategory || canonicalCategoryKey(s.category) !== canonicalCategoryKey(primaryStoryCategory))?.title || categoryLabel(cat));
       const chosenTitle = String(seg?.title || fallbackTitle || "").trim();
-      if (!chosenTitle || chosenTitle === baseCopy.title) return baseCopy;
-      const companionSegs = nonTalkSegs.filter(s => s !== seg && s.title && s.title !== chosenTitle).slice(0, 2);
-      const companionText = companionSegs.length ? `함께 진행: ${companionSegs.map(s => s.title).join(" · ")}` : "";
-      const offsetHint = formatOffsetHint(seg?.startOffsetSec);
-      const watchLead = [offsetHint, companionText].filter(Boolean).join(" · ") || baseCopy.watchLead;
+      const orderedSegments = nonTalkSegs.length >= 2 ? buildOrderedSegmentsMeta(nonTalkSegs, seg) : [];
+      const matchedIdx = seg ? nonTalkSegs.indexOf(seg) : -1;
+      const partIndex = matchedIdx >= 0 ? matchedIdx + 1 : null;
+      const segmentSeekSec = Number.isFinite(seg?.startOffsetSec) && seg.startOffsetSec >= 60 ? Math.floor(seg.startOffsetSec) : null;
+      if (!chosenTitle || chosenTitle === baseCopy.title) {
+        return {
+          ...baseCopy,
+          ...(orderedSegments.length >= 2 ? { orderedSegments } : {}),
+          ...(segmentSeekSec != null ? { segmentSeekSec } : {}),
+        };
+      }
       return {
         ...baseCopy,
         title: chosenTitle,
-        watchLead,
+        watchLead: formatFlowWatchLead(seg, partIndex) || baseCopy.watchLead,
         isWutheringStory: false,
-        contextualSegment: seg || null
+        contextualSegment: seg ? { ...seg, partIndex, totalParts: nonTalkSegs.length } : null,
+        ...(orderedSegments.length >= 2 ? { orderedSegments } : {}),
+        ...(segmentSeekSec != null ? { segmentSeekSec } : {}),
       };
     }
 
     const ctxOverride = b.originalVodId ? curObj(null, "contextualBroadcastOverrides")?.[String(b.originalVodId)]?.[evId] : null;
     if (evId && evId !== primaryStoryId && (isMultiContent || Boolean(ctxOverride))) {
       const ev = eventMap?.get?.(evId) || null;
-      const seg = segs.find(s => segmentMatchesEvent(s, evId, ev)) || null;
+      const seg = findBestMatchingSegment(segs, evId, ev);
+      const orderedSegments = nonTalkSegs.length >= 2 ? buildOrderedSegmentsMeta(nonTalkSegs, seg) : [];
+      const matchedIdx = seg ? nonTalkSegs.indexOf(seg) : -1;
+      const partIndex = matchedIdx >= 0 ? matchedIdx + 1 : null;
+      const segmentSeekSec = Number.isFinite(seg?.startOffsetSec) && seg.startOffsetSec >= 60 ? Math.floor(seg.startOffsetSec) : null;
       const chosenTitle = String(seg?.title || "").trim();
       if (ctxOverride && (!chosenTitle || chosenTitle === baseCopy.title)) {
         return {
           ...baseCopy,
           title: ctxOverride.title || baseCopy.title,
-          watchLead: ctxOverride.watchLead || baseCopy.watchLead,
+          watchLead: ctxOverride.watchLead || formatFlowWatchLead(seg, partIndex) || baseCopy.watchLead,
           isWutheringStory: false,
-          contextualSegment: seg
+          contextualSegment: seg ? { ...seg, partIndex, totalParts: nonTalkSegs.length } : null,
+          ...(orderedSegments.length >= 2 ? { orderedSegments } : {}),
+          ...(segmentSeekSec != null ? { segmentSeekSec } : {}),
         };
       }
-      if (!chosenTitle || chosenTitle === baseCopy.title) return baseCopy;
-      const companionSegs = nonTalkSegs.filter(s => s !== seg && s.title && s.title !== chosenTitle).slice(0, 2);
-      const companionText = companionSegs.length ? `함께 진행: ${companionSegs.map(s => s.title).join(" · ")}` : "";
-      const offsetHint = formatOffsetHint(seg?.startOffsetSec);
-      const watchLead = [offsetHint, companionText].filter(Boolean).join(" · ") || baseCopy.watchLead;
+      if (!chosenTitle || chosenTitle === baseCopy.title) {
+        return {
+          ...baseCopy,
+          ...(orderedSegments.length >= 2 ? { orderedSegments } : {}),
+          ...(segmentSeekSec != null ? { segmentSeekSec } : {}),
+        };
+      }
       return {
         ...baseCopy,
         title: chosenTitle,
-        watchLead,
+        watchLead: formatFlowWatchLead(seg, partIndex) || baseCopy.watchLead,
         isWutheringStory: false,
-        contextualSegment: seg
+        contextualSegment: seg ? { ...seg, partIndex, totalParts: nonTalkSegs.length } : null,
+        ...(orderedSegments.length >= 2 ? { orderedSegments } : {}),
+        ...(segmentSeekSec != null ? { segmentSeekSec } : {}),
       };
     }
-    return baseCopy;
+    return withOrder(baseCopy);
   }
   function eventLayout(events, period, width, opts = {}) {
     // V4's event-level interval layout + dedicated single-line Wuthering Story track.
@@ -4878,7 +5060,7 @@
   }
   const apiRef = { metricTypes, title, resolveBroadcastCardTitle, why, categoryLabel, categoryNames, hasCategory, categoryAliasesFor, categoryChapter, approvedPreviewOrigin, imagePath, thumbnailFor, scenes, knownMetric, metricForDisplay, metrics, normalize, stateFromQuery, queryFromState,
     withChannelPack,
-    seekSec, hasPlayableChzzkVod, isUnplayableDeadVideo, youtubeThumbUrl, compactThumbUrl, cardThumbSrcset, youtubeThumbSrcset, resolveIntervalEditUrl, resolveIntervalSourceUrl, normalizeDisplayRole, isUsableWatchProse, conciseWatchContext, resolveTargetVideo,
+    seekSec, buildVodSeekUrl, hasPlayableChzzkVod, isUnplayableDeadVideo, youtubeThumbUrl, compactThumbUrl, cardThumbSrcset, youtubeThumbSrcset, resolveIntervalEditUrl, resolveIntervalSourceUrl, normalizeDisplayRole, isUsableWatchProse, conciseWatchContext, resolveTargetVideo,
     collectEdits, collectShorts, collectReplays, replayUploadsInScope, computeConcaveAnnualKeyBudget, editBroadcastDates, describeEditDate, editInPeriod, editMatchesCategory, editMatchesScope, filterScopedEdits, categoryFacetCounts, emptyRecoveryOptions, monthSummaryCounts, activityFullWindow,
     DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, isEffectiveAllRecords, useAllReplaysInScope, useAllEditsInScope,
     resolveWatchpartyFlag, isPlayableGameCategory, isAliasOnlyInDeferredWaitContext, isCategoryPlayInBroadcast, storyRuleMatchesBroadcast, videoMatchesActiveScope, resolveContextualVod, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, hasEditPopularitySignal, hasShortPopularitySignal, hasBroadcastPopularitySignal, isContentCuratedBroadcast, isContentCuratedEdit, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, resolveEditDisplayMap,

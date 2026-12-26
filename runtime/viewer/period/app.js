@@ -560,6 +560,8 @@
     let chronoMerged=false, prevSortBeforeActivity=null, prevViewportBeforeActivity=null, mobileEventsExpanded=false, spotlightDismissed=false;
     const initParams = new URLSearchParams(location.search);
     let recapSummaryOpen = initParams.get("recap") !== "0";
+    let recapEventsExpanded = false;
+    let recapEventKindFilter = "all";
     let presenterMode = initParams.get("present") === "1";
     let picksOnlyFilter = false;
     const visitedRandomIds = new Set();
@@ -592,15 +594,20 @@
       const m = s.match(/(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
       return m ? m[1] : null;
     };
+    const setBtnIconLabel = (btn, iconName, label, iconCls = "tiny") => {
+      btn.replaceChildren();
+      if (iconName) btn.append(icon(iconName, iconCls));
+      if (label) btn.append(el("span", "", label));
+    };
     const createInlineYoutubePreviewControl = (videoIdOrUrl, startSec = 0, mountContainer = null, triggerCls = "spotlight-btn inline-yt-trigger") => {
       const vid = extractYoutubeVideoId(videoIdOrUrl);
       if (!vid || !mountContainer) return null;
       let activeWrap = null;
-      const btn = button(triggerCls, "▶ 여기서 미리보기", () => {
+      const btn = button(triggerCls, null, () => {
         if (activeWrap && activeWrap.isConnected) {
           activeWrap.remove();
           activeWrap = null;
-          btn.textContent = "▶ 여기서 미리보기";
+          setBtnIconLabel(btn, "play", "미리보기", "tiny");
           btn.setAttribute("aria-pressed", "false");
           return;
         }
@@ -611,7 +618,7 @@
         const closeBtn = button("inline-yt-player-close", "플레이어 닫기 ×", () => {
           wrap.remove();
           activeWrap = null;
-          btn.textContent = "▶ 여기서 미리보기";
+          setBtnIconLabel(btn, "play", "미리보기", "tiny");
           btn.setAttribute("aria-pressed", "false");
         });
         bar.append(closeBtn);
@@ -627,15 +634,25 @@
         wrap.append(bar, iframe);
         mountContainer.append(wrap);
         activeWrap = wrap;
-        btn.textContent = "■ 미리보기 닫기";
+        setBtnIconLabel(btn, "close", "미리보기 닫기", "tiny");
         btn.setAttribute("aria-pressed", "true");
       });
+      setBtnIconLabel(btn, "play", "미리보기", "tiny");
       btn.setAttribute("aria-pressed", "false");
       return btn;
     };
     const makePickMeta = (id, kind, label, broadcastId = "", videoId = "") => ({
       id, kind, label: String(label || id).slice(0, 80), broadcastId, videoId, at: Date.now()
     });
+    const syncPickBtnUi = (btn, picked) => {
+      btn.setAttribute("aria-pressed", String(picked));
+      if (btn.classList.contains("qd-pick-btn")) {
+        btn.replaceChildren(icon("bookmark", "tiny"));
+        btn.title = picked ? "결산 픽 해제" : "결산 픽 담기";
+      } else {
+        setBtnIconLabel(btn, "bookmark", picked ? "픽 담김" : "결산 픽", "tiny");
+      }
+    };
     const toggleRecapPick = (meta) => {
       if (!meta?.id) return;
       if (recapPicks.has(meta.id)) recapPicks.delete(meta.id);
@@ -644,20 +661,19 @@
       saveRecapPicks();
       renderRecapPicksTray();
       document.querySelectorAll(`[data-pick-id="${CSS.escape ? CSS.escape(meta.id) : meta.id}"]`).forEach(btn => {
-        const picked = recapPicks.has(meta.id);
-        btn.setAttribute("aria-pressed", String(picked));
-        btn.textContent = picked ? "⭐ 픽됨" : "☆ 결산 픽";
+        syncPickBtnUi(btn, recapPicks.has(meta.id));
       });
       if (picksOnlyFilter) renderList();
     };
     const createPickToggleBtn = (meta, cls = "pick-toggle-btn") => {
       const picked = recapPicks.has(meta.id);
-      const btn = button(cls, picked ? "⭐ 픽됨" : "☆ 결산 픽", (ev) => {
+      const btn = button(cls, null, (ev) => {
         ev?.stopPropagation?.();
+        ev?.preventDefault?.();
         toggleRecapPick(meta);
       });
       btn.dataset.pickId = meta.id;
-      btn.setAttribute("aria-pressed", String(picked));
+      syncPickBtnUi(btn, picked);
       btn.setAttribute("aria-label", `${meta.label} 결산 픽 ${picked ? "해제" : "담기"}`);
       return btn;
     };
@@ -1119,9 +1135,50 @@
 
       if (activeEvents.length) {
         const evBlock = el("div", "recap-stage-block");
-        evBlock.append(el("span", "recap-stage-block-label", `올해의 주요 활동 · 시리즈 (${activeEvents.length}개 중 상위 ${Math.min(10, activeEvents.length)}개)`));
+        const isServerStory = it => ["server", "story"].includes(it.ev.activityType) || it.kindCls === "is-server" || it.kindCls === "is-story";
+        const isTournament = it => it.ev.activityType === "tournament" || it.kindCls === "is-tournament";
+        const isCollabOrWatch = it => !isServerStory(it) && !isTournament(it);
+        const corePrioritySort = (a, b) => {
+          const scoreTier = it => it.ev.isDerivedCollab ? 3 : (isServerStory(it) ? 0 : (isTournament(it) ? 1 : 2));
+          return (scoreTier(a) - scoreTier(b)) || (b.count - a.count) || a.title.localeCompare(b.title, "ko");
+        };
+        const orderedAllEvents = [...activeEvents].sort(corePrioritySort);
+        const filteredEvents = recapEventKindFilter === "server_story"
+          ? orderedAllEvents.filter(isServerStory)
+          : (recapEventKindFilter === "tournament"
+            ? orderedAllEvents.filter(isTournament)
+            : (recapEventKindFilter === "collab_watch" ? orderedAllEvents.filter(isCollabOrWatch) : orderedAllEvents));
+
+        const evHead = el("div", "recap-ev-head");
+        evHead.append(el("span", "recap-stage-block-label", `올해의 주요 활동 · 시리즈 (${activeEvents.length}개)`));
+        const evTabs = el("div", "recap-ev-tabs");
+        evTabs.setAttribute("role", "group");
+        evTabs.setAttribute("aria-label", "활동 종류 필터");
+        const ssCount = orderedAllEvents.filter(isServerStory).length;
+        const trCount = orderedAllEvents.filter(isTournament).length;
+        const cwCount = orderedAllEvents.filter(isCollabOrWatch).length;
+        for (const [kVal, kLabel] of [
+          ["all", `전체 ${activeEvents.length}`],
+          ...(ssCount ? [["server_story", `서버·스토리 ${ssCount}`]] : []),
+          ...(trCount ? [["tournament", `대회 ${trCount}`]] : []),
+          ...(cwCount ? [["collab_watch", `합방·활동 ${cwCount}`]] : [])
+        ]) {
+          const tb = button("recap-ev-tab" + (recapEventKindFilter === kVal ? " is-active" : ""), kLabel, () => {
+            recapEventKindFilter = kVal;
+            renderRecapStageBanner(win);
+          });
+          tb.setAttribute("aria-pressed", String(recapEventKindFilter === kVal));
+          evTabs.append(tb);
+        }
+        evHead.append(evTabs);
+        evBlock.append(evHead);
+
+        const defaultLimit = 16;
+        const shownEvents = (recapEventsExpanded || recapEventKindFilter !== "all")
+          ? filteredEvents
+          : filteredEvents.slice(0, defaultLimit);
         const evList = el("div", "recap-event-pills");
-        for (const item of activeEvents.slice(0, 10)) {
+        for (const item of shownEvents) {
           const pill = button("recap-event-pill " + item.kindCls, null, () => setEvent(item.id));
           pill.setAttribute("aria-pressed", String(state.event === item.id));
           pill.title = `${item.title} · 다시보기 ${item.bCount}편 · 유튜브 ${item.eCount}편`;
@@ -1131,6 +1188,19 @@
             el("span", "recap-game-chip-count", `${item.count}편`)
           );
           evList.append(pill);
+        }
+        if (recapEventKindFilter === "all" && filteredEvents.length > defaultLimit) {
+          const hiddenCount = filteredEvents.length - defaultLimit;
+          const expandBtn = button(
+            "recap-ev-expand-btn",
+            recapEventsExpanded ? "접기 ▴" : `+${hiddenCount}개 더 보기 ▾`,
+            () => {
+              recapEventsExpanded = !recapEventsExpanded;
+              renderRecapStageBanner(win);
+            }
+          );
+          expandBtn.setAttribute("aria-expanded", String(recapEventsExpanded));
+          evList.append(expandBtn);
         }
         evBlock.append(evList);
         memoryGrid.append(evBlock);
@@ -2339,6 +2409,24 @@
       box.replaceChildren();
       const event=model.eventMap.get(state.event);
       const q=(state.search||"").trim();
+      const toolbarReset = $("toolbar-filter-reset");
+      const activeScopeText = scopeLabel();
+      if (toolbarReset) {
+        const hasToolbarFilter = Boolean(event || state.category || q || state.monthScope || state.playMode || state.videoKind || unifiedReplayOnly || state.playableOnly || state.sceneOnly);
+        toolbarReset.replaceChildren();
+        toolbarReset.hidden = !hasToolbarFilter;
+        if (hasToolbarFilter) {
+          if (activeScopeText) toolbarReset.append(el("span", "toolbar-filter-reset-label", activeScopeText));
+          toolbarReset.append(button("toolbar-filter-reset-btn", "필터 해제 ×", () => {
+            cancelGestures();
+            unifiedReplayOnly = false;
+            mapKeyKind = "all";
+            quickKindMode = "all";
+            clearScope(true);
+            update(true);
+          }));
+        }
+      }
       if(!event&&!state.category&&!q){
         box.hidden=true;
         return;
@@ -2895,7 +2983,13 @@
         cardWrap.style.left = bubble.left + "px";
         cardWrap.style.top = (bubble.top || 0) + "px";
         cardWrap.style.width = bubble.width + "px";
-        const mainBtn = button("atlas-bubble-main", null, () => spec.onSelect(mainBtn));
+        const mainBtn = button("atlas-bubble-main", null, () => {
+          if (bubble.selected && !spotlightDismissed && !$("atlas-spotlight")?.hidden) {
+            openDetailSheet(mainBtn, "map");
+          } else {
+            spec.onSelect(mainBtn);
+          }
+        });
         mainBtn.dataset.returnKey = spec.returnKey;
         mainBtn.dataset.sourceZone = "map";
         if (spec.broadcastId) mainBtn.dataset.broadcast = spec.broadcastId;
@@ -3601,8 +3695,12 @@
           const storyCat = storyRule?.category || primaryStoryCategory;
           const rowDateSub = recordsOnly && b.durationSeconds > 0 ? compactSeconds(b.durationSeconds) : storyShort && state.category !== storyCat ? `방송 · ${storyShort}` : "방송일";
           const repScene=V.representativeScene(b,"");
-          const playUrl=(useYoutubeReplay?target?.playbackStatus!=="restricted":isAccessibleChzzkVod(target))?target?.url:null;
-          const secondaryReplayUrl=(!useYoutubeReplay&&activeReplay&&activeReplay.playbackStatus!=="restricted"&&activeReplay.relationScope!=="same_day_shared")?activeReplay.url:null;
+          const rawPlayUrl=(useYoutubeReplay?target?.playbackStatus!=="restricted":isAccessibleChzzkVod(target))?target?.url:null;
+          const segSeekSec=Number.isFinite(copy.segmentSeekSec)&&copy.segmentSeekSec>=60?Math.floor(copy.segmentSeekSec):null;
+          const playUrl=(rawPlayUrl&&segSeekSec&&V.buildVodSeekUrl)?V.buildVodSeekUrl(rawPlayUrl,segSeekSec):rawPlayUrl;
+          const effectivePlayText=segSeekSec?`${compactSeconds(segSeekSec)} 구간`:playText;
+          const secondaryReplayRaw=(!useYoutubeReplay&&activeReplay&&activeReplay.playbackStatus!=="restricted"&&activeReplay.relationScope!=="same_day_shared")?activeReplay.url:null;
+          const secondaryReplayUrl=(secondaryReplayRaw&&segSeekSec&&V.buildVodSeekUrl)?V.buildVodSeekUrl(secondaryReplayRaw,segSeekSec):secondaryReplayRaw;
           replayItems.push({
             kindGroup:"replay",
             id:b.id,
@@ -3616,11 +3714,12 @@
             isoDate:D.iso(b.time),
             title:rowCleanTitle,
             why:cleanBroadcastWhy(V.conciseWatchContext(b,copy,model.eventMap), rowCleanTitle),
+            orderedSegments:copy.orderedSegments||null,
             kindLabel,
             kindCls,
             playBtnCls,
             playIcon,
-            playText,
+            playText:effectivePlayText,
             tier:tierInfo.tier,
             tierLabel:tierInfo.label,
             score:null,
@@ -3635,8 +3734,8 @@
             playUrl,
             secondaryReplayUrl,
             viewsTitle:replayViewsTooltip(b),
-            segmentPlayUrl:null,
-            segmentSeekSec:null,
+            segmentPlayUrl:segSeekSec?playUrl:null,
+            segmentSeekSec:segSeekSec,
             thumbObj:displayThumbnail(b,repScene)||b.vodThumbnail||b.thumbnail,
             fallbackThumb:b.vodThumbnail||b.thumbnail||null,
             fallbackYtUrl:V.fallbackYoutubeReplayThumbUrl?V.fallbackYoutubeReplayThumbUrl(b,getActiveMediaContext()):null,
@@ -3786,6 +3885,23 @@
       }
       titleLine.append(document.createTextNode(it.title));
       text.append(titleLine);
+      if(Array.isArray(it.orderedSegments)&&it.orderedSegments.length>=2){
+        const segStrip=el("div","row-segment-steps");
+        it.orderedSegments.slice(0,4).forEach((sg,idx)=>{
+          if(idx>0)segStrip.append(el("span","segment-step-arrow","→"));
+          const shortNm=sg.title.length>20?sg.title.slice(0,19)+"…":sg.title;
+          const lbl=`${sg.partIndex}부 ${shortNm}`;
+          const segSeek=Number.isFinite(sg.startOffsetSec)&&sg.startOffsetSec>=60?sg.startOffsetSec:null;
+          const segUrl=(segSeek&&it.broadcast?.links?.vod?.url&&isAccessibleChzzkVod(it.broadcast.links.vod)&&V.buildVodSeekUrl)
+            ? V.buildVodSeekUrl(it.broadcast.links.vod.url,segSeek):null;
+          const node=segUrl?link(segUrl,"","segment-step-pill"+(sg.isMatched?" is-matched":"")):el("span","segment-step-pill"+(sg.isMatched?" is-matched":""));
+          node.title=`${sg.partIndex}부 · ${sg.title}`+(segSeek?` (${compactSeconds(segSeek)}~)`:"");
+          node.append(el("span","",lbl));
+          if(segSeek)node.append(el("span","seg-time",compactSeconds(segSeek)));
+          segStrip.append(node);
+        });
+        text.append(segStrip);
+      }
       if(it.why)text.append(el("span","row-why",it.why));
 
       const metricChips=buildMetricChips({
@@ -4812,6 +4928,35 @@
       paintRelations();
     }
 
+    function appendSpotlightSegmentFlow(body, orderedSegments, activeVod) {
+      if (!Array.isArray(orderedSegments) || orderedSegments.length < 2) return;
+      const strip = el("div", "spotlight-segment-flow");
+      orderedSegments.slice(0, 4).forEach((sg, idx) => {
+        if (idx > 0) strip.append(el("span", "segment-step-arrow", "→"));
+        const shortNm = sg.title.length > 22 ? sg.title.slice(0, 21) + "…" : sg.title;
+        const segSeek = Number.isFinite(sg.startOffsetSec) && sg.startOffsetSec >= 60 ? sg.startOffsetSec : null;
+        const segUrl = (segSeek && activeVod?.url && V.buildVodSeekUrl) ? V.buildVodSeekUrl(activeVod.url, segSeek) : null;
+        const pill = segUrl
+          ? link(segUrl, "", "segment-step-pill" + (sg.isMatched ? " is-matched" : ""))
+          : el("span", "segment-step-pill" + (sg.isMatched ? " is-matched" : ""));
+        pill.title = `${sg.partIndex}부 · ${sg.title}` + (segSeek ? ` (${compactSeconds(segSeek)}~)` : "");
+        pill.append(el("span", "", `${sg.isMatched ? "★ " : ""}${sg.partIndex}부 ${shortNm}`));
+        if (segSeek) pill.append(el("span", "seg-time", compactSeconds(segSeek)));
+        strip.append(pill);
+      });
+      body.append(strip);
+    }
+    function flashSpotlightIntoView() {
+      const box = $("atlas-spotlight");
+      if (!box || box.hidden) return;
+      box.classList.remove("is-spotlight-flash");
+      void box.offsetWidth;
+      box.classList.add("is-spotlight-flash");
+      const rect = box.getBoundingClientRect();
+      if (rect.bottom > window.innerHeight - 16 || rect.top < 64) {
+        box.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "nearest" });
+      }
+    }
     function renderAtlasSpotlight(opts = {}) {
       const box = $("atlas-spotlight");
       if (!box) return;
@@ -4825,7 +4970,7 @@
       }
       const curSpotlightKey = standalone
         ? `yt:${standalone.videoId || standalone.url}`
-        : `b:${b.id}|c:${state.category || ""}|e:${state.event || ""}|v:${state.focusedVideo || ""}`;
+        : `b:${b.id}|c:${state.category || ""}|e:${state.event || ""}|v:${state.focusedVideo || ""}|vk:${state.videoKind || ""}`;
       if (curSpotlightKey === lastSpotlightKey && !opts.day && !box.hidden && box.childElementCount > 0) {
         return;
       }
@@ -4835,16 +4980,17 @@
       if (standalone) {
         const thumbUrl = V.youtubeThumbUrl(standalone);
         if (thumbUrl) {
-          const tw = el("a", "atlas-spotlight-thumb");
-          tw.href = D.externalUrl(standalone.url) || "#"; tw.target = "_blank"; tw.rel = "noopener noreferrer";
+          const tw = (standalone.url && !V.isUnplayableDeadVideo(standalone)) ? link(standalone.url, "", "atlas-spotlight-thumb") : el("div", "atlas-spotlight-thumb");
           const img = el("img"); img.src = V.compactThumbUrl ? V.compactThumbUrl(thumbUrl, "card") : thumbUrl; img.alt = ""; img.referrerPolicy = "no-referrer";
           tw.append(img);
+          const pBadge = el("span", "atlas-spotlight-thumb-platform"); pBadge.append(icon("youtube", "platform-icon")); tw.append(pBadge);
+          if (tw.tagName === "A") { const pOv = el("span", "atlas-spotlight-thumb-play"); pOv.setAttribute("aria-hidden", "true"); pOv.append(icon("play", "icon solid")); tw.append(pOv); }
           if (Number.isFinite(standalone.durationSeconds) && standalone.durationSeconds > 0) tw.append(el("span", "atlas-spotlight-dur", compactSeconds(standalone.durationSeconds)));
           box.append(tw);
         }
         const body = el("div", "atlas-spotlight-body");
         const meta = el("div", "atlas-spotlight-meta");
-        meta.append(el("span", "", V.describeEditDate ? V.describeEditDate(standalone).inlineLabel : (standalone.publishedDate || "")), el("span", "meta-chip", "YouTube 편집본"));
+        meta.append(el("span", "spotlight-kicker", "YouTube 편집본"), el("span", "", V.describeEditDate ? V.describeEditDate(standalone).inlineLabel : (standalone.publishedDate || "")));
         if (Number.isFinite(standalone.metrics?.views?.value) && standalone.metrics.views.value > 0) meta.append(el("span", "meta-chip is-views", formatViews(standalone.metrics.views.value)));
         body.append(meta, el("h3", "atlas-spotlight-title", stripChannelPrefix(standalone.title)));
         const hook = editHookText(standalone, null);
@@ -4853,15 +4999,19 @@
         const acts = el("div", "atlas-spotlight-actions");
         const navRow = el("div", "spotlight-nav-row");
         navRow.append(createPickToggleBtn(makePickMeta(`yt:${standalone.videoId || standalone.url}`, "edit", stripChannelPrefix(standalone.title), "", standalone.videoId || "")));
-        navRow.append(button("spotlight-btn is-close", "×", () => { spotlightDismissed = true; box.hidden = true; }));
+        const closeBtn = button("spotlight-btn is-close", null, () => { spotlightDismissed = true; box.hidden = true; });
+        closeBtn.setAttribute("aria-label", "미리보기 닫기"); closeBtn.append(icon("close", "tiny"));
+        navRow.append(closeBtn);
         const ctaRow = el("div", "spotlight-cta-row");
         if (standalone.url && !V.isUnplayableDeadVideo(standalone)) {
-          const playA = link(standalone.url, "YouTube 재생 ↗", "spotlight-btn is-primary");
-          if (playA) ctaRow.append(playA);
+          const playA = link(standalone.url, "", "spotlight-btn is-yt-edit-cta");
+          if (playA) { playA.append(icon("youtube", "platform-icon"), el("span", "", "YouTube 재생 ↗")); ctaRow.append(playA); }
           const ytPrev = createInlineYoutubePreviewControl(standalone.videoId || standalone.url, 0, box);
           if (ytPrev) ctaRow.append(ytPrev);
         }
-        ctaRow.append(button("spotlight-btn", "상세·구간 열기", () => openDetailSheet($("atlas-spotlight"), "map")));
+        const detailBtn = button("spotlight-btn is-detail-cta", null, () => openDetailSheet($("atlas-spotlight"), "map"));
+        setBtnIconLabel(detailBtn, "list", "상세·구간 열기", "tiny");
+        ctaRow.append(detailBtn);
         acts.append(navRow, ctaRow);
         box.append(acts);
         return;
@@ -4879,20 +5029,39 @@
       const scopedEdits = (b.links?.edits || []).filter(e =>
         e && e.matchStatus !== "held" && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(e, b, ctxMedia))
       );
+      const segSeekSec = Number.isFinite(copy.segmentSeekSec) && copy.segmentSeekSec >= 60 ? Math.floor(copy.segmentSeekSec) : null;
+      const vodPlayHref = activeVod?.url ? ((segSeekSec && V.buildVodSeekUrl) ? V.buildVodSeekUrl(activeVod.url, segSeekSec) : activeVod.url) : null;
+      const rep = scopedReplays[0] || null;
+      const repHref = rep?.url ? ((segSeekSec && V.buildVodSeekUrl) ? V.buildVodSeekUrl(rep.url, segSeekSec) : rep.url) : null;
+      const topEdit = scopedEdits[0] || null;
+      const thumbHref = vodPlayHref || (state.videoKind === "youtube_edit" ? topEdit?.url : null) || repHref || topEdit?.url || null;
       const selThumb = resolveSelectionThumb(b, V.representativeScene(b, state.scene), targetInfo);
       const displayDur = (segVod && Number.isFinite(segVod.durationSeconds) && segVod.durationSeconds > 0)
         ? segVod.durationSeconds
         : b.durationSeconds;
       if (selThumb?.path) {
-        const tw = el("div", "atlas-spotlight-thumb");
+        const tw = thumbHref ? link(thumbHref, "", "atlas-spotlight-thumb") : el("div", "atlas-spotlight-thumb");
         const img = el("img"); img.src = V.compactThumbUrl ? V.compactThumbUrl(selThumb.path, "card") : selThumb.path; img.alt = ""; img.referrerPolicy = "no-referrer";
         tw.append(img);
-        if (Number.isFinite(displayDur) && displayDur > 0) tw.append(el("span", "atlas-spotlight-dur", compactSeconds(displayDur)));
+        const thumbIconName = (selThumb.ytUrl && !activeVod) ? "youtube" : "chzzk";
+        const pBadge = el("span", "atlas-spotlight-thumb-platform"); pBadge.append(icon(thumbIconName, "platform-icon")); tw.append(pBadge);
+        if (tw.tagName === "A") { const pOv = el("span", "atlas-spotlight-thumb-play"); pOv.setAttribute("aria-hidden", "true"); pOv.append(icon("play", "icon solid")); tw.append(pOv); }
+        if (segSeekSec) {
+          tw.append(el("span", "atlas-spotlight-dur is-seek", `▶ ${compactSeconds(segSeekSec)}~`));
+        } else if (Number.isFinite(displayDur) && displayDur > 0) {
+          tw.append(el("span", "atlas-spotlight-dur", compactSeconds(displayDur)));
+        }
         box.append(tw);
       }
       const body = el("div", "atlas-spotlight-body");
       const meta = el("div", "atlas-spotlight-meta");
-      meta.append(el("span", "", `방송 ${dateLong(b.time)}`));
+      const kickerText = copy.contextualSegment?.partIndex
+        ? `★ ${copy.contextualSegment.partIndex}부 구간 매칭`
+        : "선택한 방송";
+      meta.append(
+        el("span", "spotlight-kicker" + (copy.contextualSegment?.partIndex ? " is-matched-part" : ""), kickerText),
+        el("span", "", `방송 ${dateLong(b.time)}`)
+      );
       const ctxCat = (state.category && V.hasCategory(b, state.category))
         ? V.categoryLabel(state.category)
         : (copy.contextualSegment?.category
@@ -4902,9 +5071,15 @@
       const pv = pureReplayViews(b);
       if (pv > 0) meta.append(el("span", "meta-chip is-views", formatViews(pv)));
       if ((b.gameChapters || []).length) meta.append(el("span", "meta-chip", `챕터 ${b.gameChapters.length}개`));
-      if (scopedEdits.length) meta.append(el("span", "meta-chip is-edits", `편집 ${scopedEdits.length}편`));
+      if (scopedEdits.length) {
+        const ytChip = el("span", "meta-chip is-yt-chip");
+        ytChip.append(icon("youtube", "platform-icon"), el("span", "", `편집 ${scopedEdits.length}편`));
+        meta.append(ytChip);
+      }
       body.append(meta, el("h3", "atlas-spotlight-title", stripChannelPrefix(copy.title)));
-      const why = cleanBroadcastWhy(copy.watchLead || b.whatHappened || "", stripChannelPrefix(copy.title));
+      appendSpotlightSegmentFlow(body, copy.orderedSegments, activeVod);
+      const rawWhy = copy.orderedSegments?.length >= 2 ? (b.whatHappened || "") : (copy.watchLead || b.whatHappened || "");
+      const why = cleanBroadcastWhy(rawWhy, stripChannelPrefix(copy.title));
       if (why) body.append(el("p", "atlas-spotlight-why", why));
       box.append(body);
       const acts = el("div", "atlas-spotlight-actions");
@@ -4913,34 +5088,56 @@
       const stepBackDelta = state.sort === "date" ? 1 : -1;
       const stepFwdDelta = state.sort === "date" ? -1 : 1;
       const prevBtn = button("spotlight-btn", "◀", () => { const prevId = V.adjacent(rows, b.id, stepBackDelta); if (prevId) selectBroadcast(prevId, prevBtn, "", "", true, "", { sourceZone: "map" }); });
-      prevBtn.disabled = !V.adjacent(rows, b.id, stepBackDelta); prevBtn.setAttribute("aria-label", "이전 방송");
+      prevBtn.disabled = !V.adjacent(rows, b.id, stepBackDelta); prevBtn.setAttribute("aria-label", "이전 방송"); prevBtn.title = "이전 방송 (단축키 ←)";
       const nextBtn = button("spotlight-btn", "▶", () => { const nextId = V.adjacent(rows, b.id, stepFwdDelta); if (nextId) selectBroadcast(nextId, nextBtn, "", "", true, "", { sourceZone: "map" }); });
-      nextBtn.disabled = !V.adjacent(rows, b.id, stepFwdDelta); nextBtn.setAttribute("aria-label", "다음 방송");
+      nextBtn.disabled = !V.adjacent(rows, b.id, stepFwdDelta); nextBtn.setAttribute("aria-label", "다음 방송"); nextBtn.title = "다음 방송 (단축키 →)";
       steps.append(prevBtn, nextBtn);
       navRow.append(steps);
-      const rep = scopedReplays[0] || null;
-      const spYt = rep?.videoId || extractYoutubeVideoId(rep?.url) || scopedEdits[0]?.videoId || extractYoutubeVideoId(scopedEdits[0]?.url) || null;
+      const spYt = topEdit?.videoId || extractYoutubeVideoId(topEdit?.url) || rep?.videoId || extractYoutubeVideoId(rep?.url) || null;
       navRow.append(createPickToggleBtn(makePickMeta(b.id, "broadcast", stripChannelPrefix(copy.title), b.id, spYt || "")));
-      navRow.append(button("spotlight-btn is-close", "×", () => { spotlightDismissed = true; box.hidden = true; }));
+      const closeBtn = button("spotlight-btn is-close", null, () => { spotlightDismissed = true; box.hidden = true; });
+      closeBtn.setAttribute("aria-label", "미리보기 닫기"); closeBtn.append(icon("close", "tiny"));
+      navRow.append(closeBtn);
 
       const ctaRow = el("div", "spotlight-cta-row");
       if (opts.day?.broadcasts?.length > 1) {
         ctaRow.append(button("spotlight-btn", `이날 ${opts.day.broadcasts.length}편 모두 보기`, () => openGroup(opts.day.broadcasts, box)));
       }
-      if (activeVod) {
-        const va = link(activeVod.url, chzzkActionLabel(activeVod, "치지직") + " ↗", "spotlight-btn is-primary");
-        if (va) ctaRow.append(va);
+      if (activeVod && vodPlayHref) {
+        const va = link(vodPlayHref, "", "spotlight-btn is-chzzk-cta");
+        if (va) {
+          va.append(icon("chzzk", "platform-icon"), el("span", "", segSeekSec ? `${compactSeconds(segSeekSec)} 구간 재생 ↗` : `${chzzkActionLabel(activeVod, "치지직 다시보기")} ↗`));
+          ctaRow.append(va);
+        }
       }
-      if (rep) { const ra = link(rep.url, "YT 다시보기 ↗", "spotlight-btn"); if (ra) ctaRow.append(ra); }
+      if (topEdit?.url && !V.isUnplayableDeadVideo(topEdit)) {
+        const ea = link(topEdit.url, "", "spotlight-btn is-yt-edit-cta");
+        if (ea) {
+          ea.append(icon("youtube", "platform-icon"), el("span", "", scopedEdits.length > 1 ? `YT 편집본 (${scopedEdits.length}) ↗` : "YT 편집본 ↗"));
+          ctaRow.append(ea);
+        }
+      }
+      if (rep && repHref) {
+        const ra = link(repHref, "", "spotlight-btn is-yt-replay-cta");
+        if (ra) {
+          ra.append(icon("youtube", "platform-icon"), el("span", "", segSeekSec ? "YT 구간 재생 ↗" : "YT 풀영상 ↗"));
+          ctaRow.append(ra);
+        }
+      }
       if (spYt) {
-        const spPrev = createInlineYoutubePreviewControl(spYt, 0, box);
+        const spPrev = createInlineYoutubePreviewControl(spYt, (spYt === rep?.videoId && segSeekSec) ? segSeekSec : 0, box);
         if (spPrev) ctaRow.append(spPrev);
       }
       if (b.links?.loki?.matchStatus === "verified" && b.links.loki.url) {
-        const la = link(b.links.loki.url, "AI 요약 ↗", "spotlight-btn");
-        if (la) ctaRow.append(la);
+        const la = link(b.links.loki.url, "", "spotlight-btn is-loki-cta");
+        if (la) {
+          la.append(icon("story", "tiny"), el("span", "", "AI 요약 ↗"));
+          ctaRow.append(la);
+        }
       }
-      ctaRow.append(button("spotlight-btn", "상세·구간 열기", () => openDetailSheet(box, "map")));
+      const detailBtn = button("spotlight-btn is-detail-cta", null, () => openDetailSheet(box, "map"));
+      setBtnIconLabel(detailBtn, "list", "상세·구간 열기", "tiny");
+      ctaRow.append(detailBtn);
       acts.append(navRow, ctaRow);
       box.append(acts);
     }
@@ -4961,6 +5158,8 @@
       save("replace");
       if (!fromMapOrContext) {
         openDetailSheet(trigger, zone);
+      } else {
+        flashSpotlightIntoView();
       }
       announce(stripChannelPrefix(editObj.title) + " 선택.");
     }
@@ -4990,6 +5189,7 @@
       state=next;update(true);
       if(fromMapOrContext){
         renderAtlasSpotlight({ force: true });
+        flashSpotlightIntoView();
       }else{
         openDetailSheet(trigger, zone);
       }
@@ -5408,6 +5608,10 @@
         if (Number.isFinite(item.duration) && item.duration > 0) {
           mediaWrap.append(el("span", "quick-card-badge", compactSeconds(item.duration)));
         }
+        const qPickMeta = item.type === "edit_video"
+          ? makePickMeta(`yt:${item.videoId || item.playUrl}`, "edit", item.title, item.broadcastId || "", item.videoId || "")
+          : makePickMeta(item.broadcastId, "broadcast", item.title, item.broadcastId, "");
+        mediaWrap.append(createPickToggleBtn(qPickMeta, "qd-pick-btn"));
         if (mediaWrap.tagName === "A") {
           mediaWrap.setAttribute("aria-label", `${item.title} · ${item.kindLabel} 재생 (새 탭)`);
         }

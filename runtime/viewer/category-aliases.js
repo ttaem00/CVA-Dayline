@@ -74,6 +74,19 @@ const SHORT_ALIAS_ALLOWED_COMPOUNDS = {
 };
 const SHORT_ALIAS_REGEX_CACHE = new Map();
 
+export const IS_SHORT_ASCII_ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,5}$/i;
+const ASCII_WORD_ALIAS_REGEX_CACHE = new Map();
+
+export function buildAsciiWordAliasRegex(alias) {
+  const clean = String(alias || '').trim().toLocaleLowerCase('ko-KR');
+  let cached = ASCII_WORD_ALIAS_REGEX_CACHE.get(clean);
+  if (cached) return cached;
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  cached = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
+  ASCII_WORD_ALIAS_REGEX_CACHE.set(clean, cached);
+  return cached;
+}
+
 export function buildShortAliasRegex(alias) {
   const clean = String(alias || '').trim().toLocaleLowerCase('ko-KR');
   let cached = SHORT_ALIAS_REGEX_CACHE.get(clean);
@@ -343,6 +356,9 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
       const hit = aliases.some(alias => {
         const a = String(alias || '').trim();
         if (!a) return false;
+        if (IS_SHORT_ASCII_ALIAS_RE.test(a)) {
+          return buildAsciiWordAliasRegex(a).test(targetLower);
+        }
         if (a.length <= 2) {
           return buildShortAliasRegex(a).test(targetLower);
         }
@@ -469,7 +485,17 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
       const canon = canonicalCategory(category || '') || '';
       const cleanT = cleanSegmentClauseText(segTitle);
       if (!canon && !cleanT) return;
-      const existing = canon ? segments.find(s => s.category === canon) : null;
+      const nonTalkBroadcastCats = [...new Set(
+        (Array.isArray(categories) ? categories : []).map(c => canonicalCategory(c)).filter(c => c && c !== 'talk')
+      )];
+      let existing = canon ? segments.find(s => s.category === canon) : null;
+      if (!existing && !canon && segments.length > 0) {
+        const normCleanT = normalizeCategoryKey(cleanT);
+        existing = segments.find(s => {
+          const st = normalizeCategoryKey(s.title || '');
+          return Boolean(st && normCleanT && (st.includes(normCleanT) || normCleanT.includes(st)));
+        }) || (nonTalkBroadcastCats.length === 1 ? segments.find(s => s.category === nonTalkBroadcastCats[0]) : null) || null;
+      }
       if (existing) {
         if (!existing.title && cleanT) existing.title = cleanT;
         else if (cleanT && existing.source === 'change' && source === 'clause') {
@@ -568,18 +594,30 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
     return segments.sort((a, b) => (a.startOffsetSec ?? 999999) - (b.startOffsetSec ?? 999999));
   }
 
-  function extractTimestampChapterCategories(text) {
+  function parseTimestampChapters(text) {
     const lines = String(text || '').split(/\r?\n/);
-    const labels = [];
+    const chapters = [];
     for (const line of lines) {
-      const m = /^\s*(?:[-*•]\s*)?\[?(?:(?:\d{1,2}:)?\d{1,2}:\d{2})\]?\s+([^\n]{2,140})$/.exec(line);
-      if (m) labels.push(m[1].trim());
+      const m = /^\s*(?:[-*•]\s*)?\[?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\]?\s+([^\n]{2,140})$/.exec(line);
+      if (!m) continue;
+      const hours = Number(m[1] || 0);
+      const mins = Number(m[2] || 0);
+      const secs = Number(m[3] || 0);
+      if (!Number.isFinite(hours) || !Number.isFinite(mins) || !Number.isFinite(secs) || mins >= 60 || secs >= 60) continue;
+      const startOffsetSec = hours * 3600 + mins * 60 + secs;
+      const label = m[4].trim();
+      if (!label) continue;
+      const cats = detectTextCategories(label).map(c => canonicalCategory(c)).filter(c => c && c !== 'talk');
+      chapters.push({ startOffsetSec, title: cleanSegmentClauseText(label) || label, categories: [...new Set(cats)] });
     }
-    if (labels.length < 2) return [];
+    return chapters.length >= 2 ? chapters : [];
+  }
+
+  function extractTimestampChapterCategories(text) {
+    const chapters = parseTimestampChapters(text);
     const out = [];
-    for (const label of labels) {
-      for (const cat of detectTextCategories(label)) {
-        const canon = canonicalCategory(cat);
+    for (const ch of chapters) {
+      for (const canon of ch.categories) {
         if (canon && canon !== 'talk' && !out.includes(canon)) out.push(canon);
       }
     }
@@ -603,6 +641,7 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
     splitTopLevelClauses,
     detectTextCategories,
     isAliasOnlyInDeferredWaitContext,
+    parseTimestampChapters,
     extractTimestampChapterCategories,
     filterEffectiveBroadcastChanges,
     buildBroadcastContentSegments,
@@ -627,6 +666,7 @@ export const matchesCategoryFilter = defaultEngine.matchesCategoryFilter;
 export const cleanSegmentClauseText = defaultEngine.cleanSegmentClauseText;
 export const splitTopLevelClauses = defaultEngine.splitTopLevelClauses;
 export const detectTextCategories = defaultEngine.detectTextCategories;
+export const parseTimestampChapters = defaultEngine.parseTimestampChapters;
 export const extractTimestampChapterCategories = defaultEngine.extractTimestampChapterCategories;
 export const filterEffectiveBroadcastChanges = defaultEngine.filterEffectiveBroadcastChanges;
 export const buildBroadcastContentSegments = defaultEngine.buildBroadcastContentSegments;

@@ -733,7 +733,7 @@ export async function getPeriodMeta(db, params = new URLSearchParams(), now = Da
       : minFromWindow;
 
     const fpStr = [
-      'adaptive-v7',
+      'adaptive-v8',
       `${reCnt}:${reMaxe}:${reSd}`,
       row.cur || '',
       row.iv || '',
@@ -795,6 +795,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const {
     canonicalCategory,
     detectTextCategories,
+    parseTimestampChapters,
     extractTimestampChapterCategories,
     filterEffectiveBroadcastChanges,
     buildBroadcastContentSegments,
@@ -3358,6 +3359,81 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       durationSeconds: b.durationSeconds
     });
     if (updatedCtx) b.viewerContext = updatedCtx;
+  }
+
+  // Enrich contentSegments across ALL broadcasts:
+  // 1) Merge parsed timestamp chapters from description/whatHappened/non-shared full replays.
+  // 2) Backfill missing startOffsetSec from matching gameChapters or verifiedIntervals.
+  // 3) Attach concise editTitleHint onto bare edit_backprop segments.
+  for (const b of broadcasts) {
+    const segs = Array.isArray(b.contentSegments) ? [...b.contentSegments] : [];
+    const chapterSources = [b.whatHappened || ''];
+    for (const rep of b.links?.youtubeReplays || []) {
+      if (!rep || rep.matchStatus === 'held' || rep.relationScope === 'same_day_shared' || rep.relationScope === 'combined_day_broadcast') continue;
+      const repVid = videosByKey.get(`youtube:${rep.videoId}`);
+      if (repVid?._rawChapterText) chapterSources.push(repVid._rawChapterText);
+    }
+    const chzzkVidObj = b.originalVodId ? videosByKey.get(`chzzk:${b.originalVodId}`) : null;
+    if (chzzkVidObj?._rawChapterText) chapterSources.push(chzzkVidObj._rawChapterText);
+    for (const txt of chapterSources) {
+      for (const tch of parseTimestampChapters(txt)) {
+        const chCat = tch.categories[0] || '';
+        const existing = chCat ? segs.find(s => canonicalCategory(s?.category || '') === chCat) : null;
+        if (existing) {
+          if (existing.startOffsetSec == null && Number.isFinite(tch.startOffsetSec)) existing.startOffsetSec = tch.startOffsetSec;
+          if ((existing.source === 'edit_backprop' || !existing.title) && tch.title) existing.title = tch.title;
+        } else if (chCat && !segs.some(s => s.startOffsetSec === tch.startOffsetSec)) {
+          segs.push({
+            category: chCat,
+            eventIds: [],
+            title: tch.title || categoryDisplayLabel(chCat) || chCat,
+            startOffsetSec: tch.startOffsetSec,
+            durationSec: null,
+            source: 'chapter'
+          });
+        }
+      }
+    }
+    for (const seg of segs) {
+      if (!seg?.category || seg.category === 'talk') continue;
+      const segCat = canonicalCategory(seg.category);
+      if (seg.startOffsetSec == null) {
+        const chMatch = (b.gameChapters || []).find(ch => canonicalCategory(ch?.category || '') === segCat && Number.isFinite(ch?.offsetSeconds) && ch.offsetSeconds >= 0);
+        if (chMatch) {
+          seg.startOffsetSec = Math.floor(chMatch.offsetSeconds);
+        } else {
+          const ivStarts = [];
+          for (const ed of b.links?.edits || []) {
+            if (!ed || ed.matchStatus === 'held' || !Array.isArray(ed.verifiedIntervals) || !ed.verifiedIntervals.length) continue;
+            const ec = ecByVideoId.get(ed.videoId);
+            const rawCats = [...new Set([...(ec?.ownCategories || ed.ownCategories || []), ...(ec?.categories || ed.categories || [])].map(c => canonicalCategory(c)).filter(c => c && c !== 'talk'))];
+            if (rawCats.length === 1 && rawCats[0] === segCat) {
+              for (const iv of ed.verifiedIntervals) {
+                const sec = Number.isFinite(iv?.sourceSeekSec) ? iv.sourceSeekSec : (Number.isFinite(iv?.sourceStart) ? Math.floor(iv.sourceStart) : null);
+                if (sec != null && sec >= 0) ivStarts.push(sec);
+              }
+            }
+          }
+          if (ivStarts.length) seg.startOffsetSec = Math.min(...ivStarts);
+        }
+      }
+      if (seg.source === 'edit_backprop' && !seg.editTitleHint) {
+        const matchingEdit = (b.links?.edits || []).find(ed => {
+          if (!ed || ed.matchStatus === 'held' || /하이라이트|핫클립|총집편/.test(ed.title || '')) return false;
+          const ec = ecByVideoId.get(ed.videoId);
+          const rawCats = [...new Set([...(ec?.ownCategories || ed.ownCategories || []), ...(ec?.categories || ed.categories || [])].map(c => canonicalCategory(c)).filter(c => c && c !== 'talk'))];
+          return rawCats.length === 1 && rawCats[0] === segCat;
+        });
+        if (matchingEdit?.title) {
+          const cleaned = cleanSegmentClauseText(matchingEdit.title);
+          if (cleaned) seg.editTitleHint = cleaned.length > 42 ? cleaned.slice(0, 41) + '…' : cleaned;
+        }
+      }
+    }
+    if (segs.length) {
+      segs.sort((a, c) => (a.startOffsetSec ?? 999999) - (c.startOffsetSec ?? 999999));
+      b.contentSegments = segs;
+    }
   }
 
   // Standalone / catalog YouTube full replays (date_only or unmatched to broadcastRecords, e.g. 2025-11/2026 replays)

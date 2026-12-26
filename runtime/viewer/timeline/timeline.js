@@ -2033,6 +2033,7 @@
               hasLoki: Boolean(b.links?.loki?.matchStatus === "verified"),
               kindLabel: hasChzzkPlay ? "치지직 다시보기" : (hasYtReplay ? "YouTube 풀 다시보기" : templateMode ? "방송 기록" : "다시보기"),
               durationSeconds: b.durationSeconds || activeReplay?.durationSeconds || 0,
+              partCount: copy.orderedSegments?.length || 0,
               broadcast: b, edit: null, edits: linkedEdits,
               time: b.time, sortTime: b.startedAt ? Date.parse(b.startedAt) : b.time,
               monthKey: coordDate.slice(0, 7), dateText: dateLabel(b.time), longDate: dateLong(b.time),
@@ -3080,9 +3081,10 @@
         if (st.broadcast?.isKey && !st.isEditCard) meta.append(el("span", "mt-card-diamond"));
         meta.append(el("span", "mt-card-date", st.dateText));
         const gameHint = st.storyShortLabel && state.category !== st.storyCategory ? st.storyShortLabel : "";
+        const partHint = !st.isEditCard && st.partCount >= 2 ? `외 ${st.partCount - 1}부` : "";
         const likesHint = st.isEditCard ? formatLikesMeta(st.viewCount, st.likeCount) : "";
         const unavailHint = st.isUnplayable ? "비공개·재생 불가" : "";
-        const extraText = [st.vodParts > 1 ? `다시보기 ${st.vodParts}편` : "", gameHint, formatViews(st.viewCount), likesHint, unavailHint].filter(Boolean).join(" · ");
+        const extraText = [st.vodParts > 1 ? `다시보기 ${st.vodParts}편` : "", gameHint, partHint, formatViews(st.viewCount), likesHint, unavailHint].filter(Boolean).join(" · ");
         if (extraText) meta.append(el("span", "mt-card-extra", ` · ${extraText}`));
         cap.append(meta);
         surface.append(cap);
