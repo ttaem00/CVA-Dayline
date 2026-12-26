@@ -3012,14 +3012,15 @@ dialog.mt-day-modal::backdrop {
 @media (min-width: 1120px) and (max-width: 1720px) {
   .mt-header {
     flex-wrap: nowrap;
-    gap: 6px 8px;
-    padding: 8px 12px;
+    gap: 6px 6px;
+    padding: 8px 10px;
   }
   .mt-header-left, .mt-header-center, .mt-header-actions {
     flex-wrap: nowrap;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
   }
+  .mt-header-center { flex: 1 1 auto; justify-content: center; overflow: visible; }
   .mt-brand > strong { font-size: 16px; }
   .mt-brand-by { display: none; }
   .mt-nav-tab {
@@ -3036,12 +3037,16 @@ dialog.mt-day-modal::backdrop {
     display: none;
   }
   .mt-combo-trigger {
-    max-width: 110px;
-    padding: 3px 8px;
+    max-width: 96px;
+    padding: 3px 6px;
     font-size: 11px;
   }
-  .mt-search-box input { width: 96px; }
+  .mt-search-box { flex: 0 1 130px; min-width: 72px; }
+  .mt-search-box input { width: 100%; min-width: 0; }
   .mt-header-actions { flex-shrink: 0; }
+}
+@media (min-width: 1120px) and (max-width: 1540px) {
+  .mt-header-center .mt-period-label { display: none; }
 }
 
 .mt-brand > img.is-custom-mascot { width: 36px; height: 31px; border-radius: 0; object-fit: contain; }

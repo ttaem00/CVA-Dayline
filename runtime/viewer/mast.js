@@ -115,8 +115,12 @@ if (headerEl) {
     const brandImg = existingBrand?.querySelector('img');
     if (brandImg) {
       brandImg.src = avatarSrc;
+      brandImg.classList.toggle('is-channel-avatar', /\/channel-avatar\./i.test(avatarSrc));
       if (avatarSrc !== './assets/dayline-symbol.svg') {
-        brandImg.addEventListener('error', () => { brandImg.src = './assets/dayline-symbol.svg'; }, { once: true });
+        brandImg.addEventListener('error', () => {
+          brandImg.src = './assets/dayline-symbol.svg';
+          brandImg.classList.remove('is-channel-avatar');
+        }, { once: true });
       }
     }
     const navEl = headerEl.querySelector('.nav');
