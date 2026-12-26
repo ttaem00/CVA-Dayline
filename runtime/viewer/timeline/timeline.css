@@ -3057,9 +3057,10 @@ dialog.mt-day-modal::backdrop {
 .mt-channel-pill:hover { border-color: var(--accent); color: var(--accent); background: var(--soft); }
 .mt-channel-pill.is-cafe .icon { color: #13aa64; }
 :root[data-theme="dark"] .mt-channel-pill.is-cafe .icon { color: #34d399; }
-@media (max-width: 1460px) {
+@media (max-width: 1580px) {
   .mt-channel-pill { width: 32px; padding: 0; }
   .mt-channel-pill-label { display: none; }
 }
+.mt-header { max-width: 100%; box-sizing: border-box; }
 .mt-header-actions:has(#timeline-viewer-toggle, #timeline-studio-link) .mt-channel-pill { width: 32px; padding: 0; }
 .mt-header-actions:has(#timeline-viewer-toggle, #timeline-studio-link) .mt-channel-pill-label { display: none; }

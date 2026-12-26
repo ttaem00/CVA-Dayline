@@ -50,8 +50,10 @@ const icon = id => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" 
 const blank = 'target="_blank" rel="noopener noreferrer"';
 
 function safeUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
   try {
-    const u = new URL(String(raw || ''), location.href);
+    const u = new URL(s, location.href);
     return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';
   } catch {
     return '';
@@ -97,7 +99,8 @@ const channels = channelItems.length
   : '';
 
 const avatarSrc = safeImageSrc(pack.brandAvatar) || './assets/dayline-symbol.svg';
-const brand = `<a class="brand" href="./" ${cafe ? blank : ''}><img src="${text(avatarSrc)}" alt=""><span>CVA <b>DAYLINE</b></span></a>`;
+const avatarCls = /\/channel-avatar\./i.test(avatarSrc) ? ' class="is-channel-avatar"' : '';
+const brand = `<a class="brand" href="./" ${cafe ? blank : ''}><img src="${text(avatarSrc)}"${avatarCls} alt=""><span>CVA <b>DAYLINE</b></span></a>`;
 const nav = `<nav class="nav" aria-label="DAYLINE 탐색"><button class="current" id="preview-calendar-nav" aria-pressed="true">방송 달력</button><button id="preview-archive-nav" aria-pressed="false">기록 찾기</button><a id="preview-period-nav" href="./period/" title="기간 탐색" aria-label="기간 탐색">기간 탐색</a><a id="preview-timeline-nav" href="./timeline/" title="타임라인" aria-label="타임라인">타임라인</a></nav>`;
 const studioBtn = (!cafe && isLoopbackHost && isLocalStudioMode && !isViewerOnly && !isWidgetMode)
   ? `<a id="preview-studio-link" class="small studio-jump" href="./studio/">✏️ 편집 화면</a>`

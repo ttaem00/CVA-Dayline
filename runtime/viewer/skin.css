@@ -32,6 +32,7 @@ header{min-height:82px;gap:20px}
 .brand{gap:9px;font-weight:930;letter-spacing:-.045em;font-size:21px;white-space:nowrap}
 .brand b{font-weight:930;color:#e18b0c}
 .brand img{width:46px;height:40px;object-fit:contain}
+.brand img.is-channel-avatar{width:34px;height:34px;border-radius:50%;object-fit:cover;flex-shrink:0}
 .nav{margin-left:26px;gap:34px;font-size:16px;font-weight:720;color:var(--soft)}
 .nav>*{position:relative;line-height:2.3}
 .nav .current,nav a:hover,.nav button:hover{color:var(--ink)}
