@@ -280,6 +280,35 @@ export function extractRelatedReplayChannelsFromHtml(html, { mainChannelId = '',
   );
 }
 
+async function scanYoutubeReplayCandidates(mainChannelId, streamerName = '', { fetchFn = fetch } = {}) {
+  if (!mainChannelId) return [];
+  for (const tab of ['', 'channels', 'about']) {
+    try {
+      const targetUrl = tab
+        ? `https://www.youtube.com/channel/${mainChannelId}/${tab}`
+        : `https://www.youtube.com/channel/${mainChannelId}`;
+      const res = await fetchFn(targetUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'Accept-Language': 'ko-KR,ko;q=0.9,en;q=0.8',
+        },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) {
+        const html = await res.text();
+        const detected = extractRelatedReplayChannelsFromHtml(html, {
+          mainChannelId,
+          streamerName,
+        });
+        if (detected.length > 0) return detected;
+      }
+    } catch {
+      // Non-fatal: continue with next tab or return empty list.
+    }
+  }
+  return [];
+}
+
 export async function discoverStreamerChannels({
   chzzkInput = '',
   youtubeInput = '',
@@ -302,33 +331,7 @@ export async function discoverStreamerChannels({
       detectedFrom: 'user_provided',
     }];
   } else if (youtubeMain.channelId) {
-    for (const tab of ['', 'channels', 'about']) {
-      try {
-        const targetUrl = tab
-          ? `https://www.youtube.com/channel/${youtubeMain.channelId}/${tab}`
-          : `https://www.youtube.com/channel/${youtubeMain.channelId}`;
-        const res = await fetchFn(targetUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-            'Accept-Language': 'ko-KR,ko;q=0.9,en;q=0.8',
-          },
-          signal: AbortSignal.timeout(15_000),
-        });
-        if (res.ok) {
-          const html = await res.text();
-          const detected = extractRelatedReplayChannelsFromHtml(html, {
-            mainChannelId: youtubeMain.channelId,
-            streamerName: resolvedName,
-          });
-          if (detected.length > 0) {
-            replayCandidates = detected;
-            break;
-          }
-        }
-      } catch {
-        // Non-fatal: continue with next tab or return empty list for manual prompt.
-      }
-    }
+    replayCandidates = await scanYoutubeReplayCandidates(youtubeMain.channelId, resolvedName, { fetchFn });
   }
 
   return {
@@ -792,7 +795,37 @@ export async function initWorkspace(workspaceDir, options = {}) {
   const youtubeChannelId = ytMainResolved.channelId;
 
   const ytVodInput = options.youtubeVodChannelId || options.youtubeVodUrl || '';
-  const ytVodResolved = await resolveYoutubeChannelIdentity(ytVodInput, lookup);
+  let ytVodResolved = await resolveYoutubeChannelIdentity(ytVodInput, lookup);
+  if (!ytVodInput && !ytVodResolved.channelId && youtubeChannelId && options.autoDiscoverReplay !== false) {
+    const existingCfgPath = join(paths.channelPackDir, 'streamer.config.json');
+    let hasExistingVodId = false;
+    try {
+      if (existsSync(existingCfgPath)) {
+        const prevCfg = JSON.parse(await readFile(existingCfgPath, 'utf8'));
+        hasExistingVodId = Boolean(prevCfg?.youtubeVodChannelId);
+      }
+    } catch {
+      hasExistingVodId = false;
+    }
+    if (!hasExistingVodId) {
+      const baseNameHint = String(options.name || chzzkResolved.channelName || ytMainResolved.channelName || '')
+        .replace(/[【\[][^】\]]*[】\]]/g, '')
+        .trim()
+        .split(/\s+/)[0] || '';
+      const candidates = await scanYoutubeReplayCandidates(youtubeChannelId, baseNameHint, { fetchFn: lookup.fetchFn });
+      const likely = candidates.filter((c) => c.likelyReplay && c.channelId && c.channelId !== youtubeChannelId);
+      const named = baseNameHint ? likely.find((c) => c.title.includes(baseNameHint)) : null;
+      const autoReplay = named || (likely.length === 1 && likely[0].detectedFrom === 'featured_channels' ? likely[0] : null);
+      if (autoReplay) {
+        ytVodResolved = {
+          channelId: autoReplay.channelId,
+          channelName: autoReplay.title || '',
+          avatarUrl: '',
+          canonicalUrl: autoReplay.url,
+        };
+      }
+    }
+  }
   const youtubeVodChannelId = ytVodResolved.channelId;
   if (options.publicOnly && youtubeChannelId && youtubeChannelId === youtubeVodChannelId) {
     throw new Error('RECAP_SAME_YOUTUBE_CHANNEL: 편집본과 다시보기가 같은 채널이면 --youtube 주소만 입력하세요.');

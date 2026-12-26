@@ -26,7 +26,22 @@ const SPECTATING_RE = /입중계|같이\s*보기|관전|시청(?!자)|중계/i;
 const PRACTICE_RE = /스크림|연습(?:경기|전|방송)?/;
 const SHARED_WORLD_RE = /입주|길드|거점전|역할극|롤플레[이잉]|\bRP\b/i;
 const gameKey = name => String(name || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-const NON_GAME_CATEGORIES = new Set(['talk', '종합', '종합 게임', '종합게임', '음악/노래', 'Just Chatting', '저챗', '소통', '기타'].map(gameKey));
+const NON_GAME_CATEGORIES = new Set([
+  'talk', '소통', '저챗', '저스트채팅', 'Just Chatting', '미분류', 'unclassified',
+  '종합', '종합 게임', '종합게임', '기타',
+  '음악/노래', '음악', '노래', '싱크룸', 'syncroom',
+  '그림/아트', '아트', '과학/기술', '먹방', '요리', '쿡방', '야외방송', '여행', '일상',
+  '운동/건강', '운세/타로', '독서', '공부', '예비군', 'asmr', '라디오', '시사/교양',
+  '스포츠', '축구', '야구', '농구', '배구', '골프', '테니스', '격투기', 'f1',
+  '애니메이션', '영화', '드라마', '예능', '같이보기',
+  '올림픽', '동계올림픽', '하계올림픽', '아시안게임',
+].map(gameKey));
+const SPORTS_TOURNAMENT_CAT_RE = /(?:^|\s)(?:동계|하계)?\s*올림픽|\d{4}\s*아시안\s*게임|^아시안\s*게임$|(?:FIFA|북중미|카타르|\d{4})[^가-힣A-Za-z0-9]*.*월드컵|^월드컵$/i;
+const isNonPlayableCategory = (rawCat = '') => {
+  const trimmed = String(rawCat || '').trim();
+  const gk = gameKey(trimmed);
+  return !trimmed || !gk || NON_GAME_CATEGORIES.has(gk) || SPORTS_TOURNAMENT_CAT_RE.test(trimmed);
+};
 
 // Earlier auto-extractions used the generated id as the only subtype marker.
 export function isStoryActivity(activityId, sourceIds) {
@@ -74,7 +89,7 @@ function sharedProgram(title) {
 
 export function allowsCampaignPart(broadcast, part, linked = false) {
   const category = gameKey(part?.category);
-  if (!category || NON_GAME_CATEGORIES.has(category)) return false;
+  if (isNonPlayableCategory(part?.category)) return false;
   const shared = [broadcast, ...(broadcast.changes || [])].filter(p => sharedProgram(p.title));
   if (!linked && !shared.length) return true;
   if (shared.some(p => gameKey(p.category) === category)) return false;
@@ -722,7 +737,7 @@ export async function extractAndSaveActivities(store, {
     for (const rawCat of rawCats) {
       const cat = String(rawCat || '').trim();
       const gk = gameKey(cat);
-      if (!cat || !gk || NON_GAME_CATEGORIES.has(gk) || seenGameKeys.has(gk)) continue;
+      if (isNonPlayableCategory(cat) || seenGameKeys.has(gk)) continue;
       seenGameKeys.add(gk);
       if (!seriesByGame.has(gk)) seriesByGame.set(gk, { label: cat, items: [] });
       seriesByGame.get(gk).items.push(b);
