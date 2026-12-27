@@ -3231,13 +3231,44 @@ dialog.mt-day-modal::backdrop {
   margin-top: 8px;
 }
 .mt-scene-jumps {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  display: block;
+  padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface-soft);
+}
+.mt-scene-jumps > summary.mt-scene-jumps-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.mt-scene-jumps > summary.mt-scene-jumps-summary::-webkit-details-marker { display: none; }
+.mt-scene-jumps > summary.mt-scene-jumps-summary:hover .related-links-label,
+.mt-scene-jumps > summary.mt-scene-jumps-summary:focus-visible .related-links-label { color: var(--accent); }
+.mt-scene-jumps-fold {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+details.mt-scene-jumps[open] .mt-scene-jumps-fold::after { content: "접기 ▴"; }
+details.mt-scene-jumps:not([open]) .mt-scene-jumps-fold::after { content: "펼치기 ▾"; }
+.mt-scene-jumps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
 }
 .mt-scene-jump-row {
   display: flex;

@@ -678,7 +678,7 @@ function buildExplorerHref(baseRel, {from='',to='',month='',months='',q='',categ
   if(tab)url.searchParams.set('tab',tab);
   if(playable)url.searchParams.set('playable','1');
   if(scenes)url.searchParams.set('scenes','1');
-  if(sort==='oldest')url.searchParams.set('sort','date');
+  if(sort==='oldest')url.searchParams.set('sort','oldest');
   if(broadcast)url.searchParams.set('broadcast',broadcast);
   if(video)url.searchParams.set('video',video);
   if(rev)url.searchParams.set('rev',rev);
@@ -710,8 +710,11 @@ function currentSearchNavContext(){
   return {...appliedExplorerFilters(),broadcast:requestedBroadcastRef,video:requestedVideoRef};
 }
 
+const explorerLinkSyncers=[];
+function syncExplorerLinks(){for(const fn of explorerLinkSyncers)fn();}
 function attachPeriodLinkSync(link,context,builder=buildPeriodHref){
   const sync=()=>{link.href=builder(context());};
+  explorerLinkSyncers.push(sync);
   sync();
   for(const event of ['focus','pointerdown','contextmenu','click'])link.addEventListener(event,sync);
 }
@@ -1324,6 +1327,7 @@ async function runSearch(append=false,reuseApplied=false,push=false){
     syncSearchUrl(true,push);
     revisionNotice.hidden=true;
     for(const [value,button]of sortButtons){button.setAttribute('aria-pressed',String(value===appliedSort));button.lastElementChild.hidden=value!==appliedSort;}currentSort.textContent=sortShortText(appliedSort);displayToggle.setAttribute('aria-label','표시 옵션 더보기 · '+sortLabelText(appliedSort));
+    syncExplorerLinks();
     shown=0;nextCursor=null;activeTimelineTarget=null;results.replaceChildren();title.textContent=appliedQuery?'‘'+appliedQuery+'’ 검색 결과':appliedCategory?categoryDisplayLabel(appliedCategory)+' 기록':'기록 찾기';
   }
   more.hidden=true;retry.hidden=true;error.textContent='';results.setAttribute('aria-busy','true');count.textContent=append?'결과를 더 불러오는 중…':'기록을 찾는 중…';
@@ -1354,6 +1358,7 @@ async function runSearch(append=false,reuseApplied=false,push=false){
         if(append)revisionNotice.hidden=false;
       }
       latestCorpusRevision=page.corpusRevision;
+      syncExplorerLinks();
     }
     if(!cachedPage&&page&&page.corpusRevision){
       const storeKey=buildSearchCacheKey(page.corpusRevision);

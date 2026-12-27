@@ -2405,7 +2405,7 @@
     let state = { selected:rawBroadcast || (!hasCustomScope && !rawVideo ? (data.defaultBroadcastId || "") : ""),
       explicitSelected:Boolean(rawBroadcast || rawVideo), focusedVideo:rawVideo, scene:p.get("scene") || "",
       event:p.get("event") || p.get("activity") || "", category, playMode:["play","watchparty"].includes(p.get("playMode"))?p.get("playMode"):"", search:p.get("q") || "", sceneOnly:p.get("scenes")==="1",
-      library, allRecords:p.has("scope") ? p.get("scope")==="all" : Boolean(library), videoKind:initialVideoKind, replayOnly, playableOnly:p.get("playable")==="1",
+      library, allRecords:p.has("scope") ? p.get("scope")==="all" : Boolean(library), videoKind:initialVideoKind, replayOnly, playableOnly:p.get("playable")==="1", merged:p.get("merged")==="1",
       replayWeight: p.has("rw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("rw"), DEFAULT_REPLAY_KEY_WEIGHT)) : DEFAULT_REPLAY_KEY_WEIGHT,
       customReplayWeight: p.has("rw"),
       youtubeWeight: p.has("yw") ? Math.max(MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight(p.get("yw"), DEFAULT_EDIT_KEY_WEIGHT)) : DEFAULT_EDIT_KEY_WEIGHT,
@@ -2479,7 +2479,7 @@
     else if(!state.allRecords && state.library)p.set("scope","recommended");
     if(state.replayOnly && !state.videoKind)p.set("ver","replay");
     if(state.monthScope&&Number.isFinite(state.monthReturnStart)&&Number.isFinite(state.monthReturnEnd)){p.set("monthFrom",String(Math.round(state.monthReturnStart)));p.set("monthTo",String(Math.round(state.monthReturnEnd)));}
-    if(state.sceneOnly)p.set("scenes","1");if(state.playableOnly)p.set("playable","1");if(hasCustomReplayWeight(state))p.set("rw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.replayWeight,DEFAULT_REPLAY_KEY_WEIGHT))));if(hasCustomEditWeight(state))p.set("yw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.youtubeWeight,DEFAULT_EDIT_KEY_WEIGHT))));if(state.archiveKind&&state.archiveKind!=="all")p.set("kind",state.archiveKind);if(state.sort!=="recommended")p.set("sort",state.sort);
+    if(state.sceneOnly)p.set("scenes","1");if(state.playableOnly)p.set("playable","1");if(state.merged)p.set("merged","1");if(hasCustomReplayWeight(state))p.set("rw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.replayWeight,DEFAULT_REPLAY_KEY_WEIGHT))));if(hasCustomEditWeight(state))p.set("yw",String(Math.max(MIN_PERIOD_KEY_WEIGHT,normalizeKeyWeight(state.youtubeWeight,DEFAULT_EDIT_KEY_WEIGHT))));if(state.archiveKind&&state.archiveKind!=="all")p.set("kind",state.archiveKind);if(state.sort!=="recommended")p.set("sort",state.sort);
     return p;
   }
   function exitMonthScope(input) {
@@ -2835,7 +2835,7 @@
   function clearFilters(data,input) {
     const state=(input.monthScope||typeof input.monthReturnAllRecords==="boolean")?selectMonth(data,input,""):{...input};
     delete state.monthReturnAllRecords;delete state.monthReturnStart;delete state.monthReturnEnd;
-    return {...state,event:"",category:"",monthScope:"",sceneOnly:false,allRecords:false,replayOnly:false,search:"",videoKind:"",playableOnly:false,replayWeight:DEFAULT_REPLAY_KEY_WEIGHT,customReplayWeight:false,youtubeWeight:DEFAULT_EDIT_KEY_WEIGHT,customYoutubeWeight:false};
+    return {...state,event:"",category:"",monthScope:"",sceneOnly:false,allRecords:false,replayOnly:false,search:"",videoKind:"",playableOnly:false,merged:false,replayWeight:DEFAULT_REPLAY_KEY_WEIGHT,customReplayWeight:false,youtubeWeight:DEFAULT_EDIT_KEY_WEIGHT,customYoutubeWeight:false};
   }
   function isLinklessRecordOnly(b) {
     if (!b || !String(b.id || "").startsWith("record:")) return false;
@@ -4449,24 +4449,27 @@
       });
 
     const bubbles = placed.map(p => {
-      const seenKeyOf = c => c.entryKind === "youtube" ? (c.primaryBroadcast?.id || "") : (c.broadcast?.id || "");
+      const broadcastIdOf = c => c.entryKind === "youtube" ? (c.primaryBroadcast?.id || "") : (c.broadcast?.id || "");
+      const uniqueMemberKeyOf = c => c.entryKind === "youtube"
+        ? `yt:${c.edit?.videoId || c.edit?.id || c.edit?.url || ""}`
+        : `b:${c.broadcast?.id || ""}`;
       const ordered = [...p.members].sort((a, b) =>
         (Number(isItemSelected(b)) - Number(isItemSelected(a)))
         || ((b._priorityBoost || 0) - (a._priorityBoost || 0))
         || (Number(Boolean(b.thumbUrl)) - Number(Boolean(a.thumbUrl)))
-        || (seenKeyOf(a) && seenKeyOf(a) === seenKeyOf(b) ? (Number(Boolean(b.hasYoutubeThumb)) - Number(Boolean(a.hasYoutubeThumb))) : 0)
+        || (broadcastIdOf(a) && broadcastIdOf(a) === broadcastIdOf(b) ? (Number(Boolean(b.hasYoutubeThumb)) - Number(Boolean(a.hasYoutubeThumb))) : 0)
         || (Number(a.entryKind === "replay" && isStandby(a)) - Number(b.entryKind === "replay" && isStandby(b)))
         || (b._weight - a._weight)
         || (b.maxViews - a.maxViews)
         || (a.time - b.time)
       );
       const featured = ordered[0];
-      const seenMemberBroadcasts = new Set();
+      const seenMemberKeys = new Set();
       const deduped = [];
       for (const m of ordered) {
-        const bKey = seenKeyOf(m);
-        if (bKey && seenMemberBroadcasts.has(bKey) && !isItemSelected(m)) continue;
-        if (bKey) seenMemberBroadcasts.add(bKey);
+        const mKey = uniqueMemberKeyOf(m);
+        if (mKey && seenMemberKeys.has(mKey)) continue;
+        if (mKey) seenMemberKeys.add(mKey);
         deduped.push(m);
       }
       const members = deduped.sort((a, b) => ((a.plotTime ?? a.time) - (b.plotTime ?? b.time)) || (b._weight - a._weight));
@@ -4508,9 +4511,7 @@
     const bubbleHeight = bubbles.length ? (rowCount * cardHeight + Math.max(0, rowCount - 1) * rowGap + 14) : 0;
 
     const editCoveredBroadcastIds = new Set(editDrawable.map(c => c.primaryBroadcast?.id).filter(Boolean));
-    const filteredReplayPoints = broadcastCandidates.filter(b =>
-      !editCoveredBroadcastIds.has(b.id) || (b.id === selectedId && !selectedVideoId)
-    );
+    const filteredReplayPoints = broadcastCandidates.filter(b => !editCoveredBroadcastIds.has(b.id));
     const pointEntries = [
       ...filteredReplayPoints.map(b => ({ time: b.time, plotTime: b.time, markerKey: b.id, item: { entryKind: "replay", broadcast: b, time: b.time, plotTime: b.time } })),
       ...editDrawable.map(c => ({ time: c.time, plotTime: c.plotTime, markerKey: `yt:${c.markerKey}`, item: c }))
