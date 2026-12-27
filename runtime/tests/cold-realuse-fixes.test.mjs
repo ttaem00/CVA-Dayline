@@ -189,3 +189,106 @@ test('Fix 3 & 4: prepareAnnualReview exports all >25 broadcasts and reports awai
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Item 2: keyless watch HTML extracts integer likeCount (120, 0, factoid fallback, hidden null) and persists distinctly', async () => {
+  const { extractYoutubeLikeCountFromWatchHtml, parseYoutubePlayerResponseHtml } = await import('../src/ytdlp-bootstrap.mjs');
+  const { upsertVideoSafely } = await import('../src/vodmatch-lite.mjs');
+
+  const makeWatchHtml = (microExtra = '', trailing = '') =>
+    `ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"LIKETEST001","channelId":"UC1234567890123456789012","title":"Like Test","lengthSeconds":"120","viewCount":"1000"},"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-11-01T10:00:00Z"${microExtra}}}}; ${trailing}`;
+
+  assert.equal(parseYoutubePlayerResponseHtml(makeWatchHtml(',"likeCount":"120"'), 'LIKETEST001').likeCount, 120);
+  assert.equal(parseYoutubePlayerResponseHtml(makeWatchHtml(',"likeCount":"0"'), 'LIKETEST001').likeCount, 0);
+  assert.equal(
+    parseYoutubePlayerResponseHtml(
+      makeWatchHtml('', '{"factoidRenderer":{"value":{"simpleText":"437"},"label":{"simpleText":"좋아요"},"accessibilityText":"좋아요 437개"}}'),
+      'LIKETEST001',
+    ).likeCount,
+    437,
+  );
+  assert.equal(extractYoutubeLikeCountFromWatchHtml(makeWatchHtml()), null);
+  assert.equal(parseYoutubePlayerResponseHtml(makeWatchHtml(), 'LIKETEST001').likeCount, null);
+
+  const dir = await makeTempDir('dayline-likes');
+  try {
+    const ws = path.join(dir, 'ws');
+    await initWorkspace(ws, {
+      name: 'LikePersist',
+      chzzkUrl: 'https://chzzk.naver.com/0123456789abcdef0123456789abcdef',
+      youtubeUrl: 'https://www.youtube.com/channel/UC1234567890123456789012',
+      provider: 'keyless',
+    });
+    const store = await openDaylineStore(ws);
+    try {
+      const nowMs = Date.parse('2026-12-27T12:00:00+09:00');
+      for (const [id, lc, offset] of [['LIKE1200001', 120, 0], ['LIKE0000001', 0, 1000], ['LIKENULL001', null, 2000]]) {
+        await upsertVideoSafely(store, {
+          platform: 'youtube',
+          videoId: id,
+          channelId: 'UC1234567890123456789012',
+          title: id,
+          publishedAt: '2026-11-01T10:00:00Z',
+          durationSeconds: 120,
+          videoKind: 'youtube_edit',
+          playbackStatus: 'playable',
+          metrics: { viewCount: 1000, likeCount: lc, commentCount: null, sourceId: 'public_watch' },
+        }, nowMs + offset);
+      }
+      const rows = Object.fromEntries(
+        store.sqlite.prepare(`SELECT video_id, like_count FROM dayline_video_observations WHERE video_id LIKE 'LIKE%'`).all()
+          .map((r) => [r.video_id, r.like_count]),
+      );
+      assert.equal(rows.LIKE1200001, 120);
+      assert.equal(rows.LIKE0000001, 0);
+      assert.equal(rows.LIKENULL001, null);
+    } finally {
+      store.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Item 1a: publicViewerOnly server and exportStaticSite omit internal vodmatchSummary diagnostics', async () => {
+  const { startDaylineServer } = await import('../src/server.mjs');
+  const { exportStaticSite } = await import('../src/export-static.mjs');
+  const dir = await makeTempDir('dayline-viewer-gate');
+  try {
+    const ws = path.join(dir, 'ws');
+    await initWorkspace(ws, {
+      name: 'ViewerGate',
+      chzzkUrl: 'https://chzzk.naver.com/0123456789abcdef0123456789abcdef',
+      youtubeUrl: 'https://www.youtube.com/channel/UC1234567890123456789012',
+      provider: 'keyless',
+    });
+
+    const pubSrv = await startDaylineServer({ workspace: ws, host: '127.0.0.1', port: 0, publicViewerOnly: true });
+    try {
+      const res = await fetch(`${pubSrv.origin}/api/period?months=12`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.viewerOnly, true);
+      assert.equal(body.vodmatchSummary, undefined);
+    } finally {
+      await pubSrv.close();
+    }
+
+    const opSrv = await startDaylineServer({ workspace: ws, host: '127.0.0.1', port: 0, publicViewerOnly: false });
+    try {
+      const res = await fetch(`${opSrv.origin}/api/period?months=12`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.notEqual(body.viewerOnly, true);
+      assert.ok(body.vodmatchSummary?.summaryKo, 'operator mode must keep vodmatchSummary');
+    } finally {
+      await opSrv.close();
+    }
+
+    const distDir = path.join(dir, 'dist');
+    await exportStaticSite({ workspace: ws, outDir: distDir });
+    const periodIndex = JSON.parse(await readFile(path.join(distDir, 'data', 'period-index.json'), 'utf8'));
+    assert.equal(periodIndex.vodmatchSummary, undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

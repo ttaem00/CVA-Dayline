@@ -87,7 +87,7 @@ const MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
-const HEAD_BOOT_CSP_HASH = "'sha256-LigMDjtd2uamhIJwYzkXHEWOS4OnhKxiypU00wTcL50='";
+const HEAD_BOOT_CSP_HASH = "'sha256-qMo+iSYIm/fMiEJw0zYJIZWYcS7+YM6mjkUtjzhMxmM='";
 
 export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -1592,6 +1592,13 @@ export async function startDaylineServer({
     || existsSync(join(paths.root, '.tools', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')),
   );
   const attachPeriodVodmatchSummary = async (wireObj, rawPayload, searchParams, channelPack) => {
+    if (publicViewerOnly) {
+      if (wireObj && typeof wireObj === 'object') {
+        wireObj.viewerOnly = true;
+        delete wireObj.vodmatchSummary;
+      }
+      return;
+    }
     try {
       let runnerBlocked = false;
       try {

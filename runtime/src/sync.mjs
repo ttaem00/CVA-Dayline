@@ -1561,8 +1561,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                     metrics: {
                       viewCount: detail.viewCount,
                       ...(Number(detail.viewCount) === 0 ? { zeroConfirmed: true } : {}),
-                      likeCount: null,
-                      commentCount: null,
+                      likeCount: detail.likeCount ?? null,
+                      commentCount: detail.commentCount ?? null,
                       sourceId: detail.sourceId || 'public_watch',
                     },
                   } : {}),
@@ -1914,8 +1914,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                   metrics: {
                     viewCount: detail.viewCount,
                     ...(Number(detail.viewCount) === 0 ? { zeroConfirmed: true } : {}),
-                    likeCount: null,
-                    commentCount: null,
+                    likeCount: detail.likeCount ?? null,
+                    commentCount: detail.commentCount ?? null,
                     sourceId: detail.sourceId || 'public_watch',
                   },
                 } : {}),
@@ -2270,8 +2270,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                   metrics: {
                     viewCount: Math.round(Number(vc)),
                     ...(Number(vc) === 0 ? { zeroConfirmed: true } : {}),
-                    likeCount: null,
-                    commentCount: null,
+                    likeCount: detail?.likeCount ?? null,
+                    commentCount: detail?.commentCount ?? null,
                   },
                 } : {}),
                 statsCheckedAt: new Date(nowMs).toISOString(),
@@ -2403,8 +2403,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                 item.metrics = {
                   viewCount: detail.viewCount,
                   ...(Number(detail.viewCount) === 0 ? { zeroConfirmed: true } : {}),
-                  likeCount: null,
-                  commentCount: null,
+                  likeCount: detail.likeCount ?? null,
+                  commentCount: detail.commentCount ?? null,
                   sourceId: detail.sourceId || 'public_watch',
                 };
               }
@@ -2586,8 +2586,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                     metrics: {
                       viewCount: Math.round(Number(vc)),
                       ...(Number(vc) === 0 ? { zeroConfirmed: true } : {}),
-                      likeCount: null,
-                      commentCount: null,
+                      likeCount: detail?.likeCount ?? null,
+                      commentCount: detail?.commentCount ?? null,
                     },
                   } : {}),
                   statsCheckedAt: new Date(nowMs).toISOString(),
