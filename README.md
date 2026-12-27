@@ -207,7 +207,7 @@ node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치�
 | **비게임·업로드일 구분** | `talk`·`저챗`·`미분류`·`드라마`·`애니메이션`·`노래`·`스포츠/월드컵`은 `story`/게임 시리즈 제외(다회차 관전만 `watchparty`) | 업로드일을 방송일로 가정, MV/커버곡을 방송에 억지 연결 |
 | **비대화형 Whisper 무단 실행 금지** | 치지직 전용 채널은 기본 `record_ai`로 진행하고, Whisper는 장시간 경고 안내 + 사용자 명시 승인 시 `--confirm-heavy-stt`로만 실행 | 사전 경고 없이 장시간 로컬 STT를 자동 실행 |
 | **LLM 단독 매칭 신뢰도 구분** | 파형·자막 검증 없는 LLM 단독 매칭은 `inferred`(추정 원방송, 가짜 시점 금지)로 유지하고, 핀포인트 VTT/오디오 통과 시에만 `verified_broadcast`로 승격 | LLM 단독 추론 결과를 `verified_broadcast`로 위장 |
-| **`COVER`/`M/V` vs `LIVE CLIP`** | `【COVER】`·`Official M/V`·`Band Ver.`·`BGM`·`歌ってみた`·`Teaser`는 `standalone`으로 격리하되, 방송 활동 `LIVE CLIP`은 보호해 원방송과 연결 | `【봉봉팜 LIVE CLIP】` 같은 실제 방송 무대 클립을 단독 음원으로 오분류 |
+| **`COVER`/`M/V` vs `LIVE CLIP`** | `【COVER】`·`Official M/V`·`Band Ver.`·`BGM`·`歌ってみた`·`Teaser`는 `standalone`으로 격리하되, 방송 활동 `LIVE CLIP`은 보호해 원방송과 연결 | `【활동명 LIVE CLIP】` 같은 실제 방송 무대 클립을 단독 음원으로 오분류 |
 | **정적 내보내기 보안** | `export-static` 결과물만 배포 (`.env.local`, `dayline.sqlite`, `.tools/`, `/studio/` 자동 제외) | 작업 폴더 전체를 공개 호스팅에 업로드 |
 
 `--serve`에서 처음으로 `ready`가 나오면 **`links.calendar`의 전체 주소를 여세요.** 방송이 있는 마지막 달이 보입니다. `no_records`에 `links.progress`가 있으면 그 주소에서 Studio의 수집 상태를 확인하세요. `statusUrl`은 같은 상태를 JSON으로 보여 줍니다. `youtubeResume`이 남아 있으면 명령을 중복 실행하지 말고 후속 결과를 기다리세요.
