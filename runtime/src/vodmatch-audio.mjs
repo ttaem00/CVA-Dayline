@@ -1318,6 +1318,7 @@ export function searchAudioSources(queryDesc, sources, {
   mode = 'blind_edit',
   captionHints = [],
   isShort = false,
+  isCompilation = false,
   maxMatches = 4,
   allowMicroAnchor = true,
   forceMicroAnchor = false,
@@ -1558,29 +1559,45 @@ export function searchAudioSources(queryDesc, sources, {
     || b.meanScore - a.meanScore,
   );
 
-  // Dominance gate across distinct broadcasts for blind modes.
-  if ((mode === 'blind_edit' || mode === 'blind_short') && openingBgmFiltered.length > 1) {
-    const top1 = openingBgmFiltered[0];
-    const rival = openingBgmFiltered.find((r) => r.broadcastKey !== top1.broadcastKey);
-    if (rival) {
-      const dominatesBySum = top1.scoreSum >= rival.scoreSum * 1.35;
-      const dominatesByMicro = top1.microAnchor
-        ? (dominatesBySum && (top1.meanScore >= rival.meanScore + 0.03 || top1.windowCount > rival.windowCount))
-        : false;
-      const dominatesByMean = !top1.microAnchor && top1.meanScore - rival.meanScore >= 0.08 && top1.indepWindows >= rival.indepWindows;
-      if (top1.microAnchor) {
-        if (!dominatesByMicro) return [];
-        return mode === 'blind_short' ? [top1] : [top1];
-      }
-      if (mode === 'blind_short') {
-        if (!dominatesBySum) return [];
-        return [top1];
-      }
-      if (!dominatesBySum && !dominatesByMean) {
-        return [];
-      }
+  // Deduplicate by broadcastKey (keeping the strongest source per broadcast) so a broadcast with
+  // both a YouTube replay and a Chzzk VOD never competes against itself or produces duplicate rows.
+  const dedupedByBroadcast = [];
+  const seenBroadcastKeys = new Set();
+  for (const res of openingBgmFiltered) {
+    const bk = String(res.broadcastKey || res.sourceId || '');
+    if (bk && seenBroadcastKeys.has(bk)) continue;
+    if (bk) seenBroadcastKeys.add(bk);
+    dedupedByBroadcast.push(res);
+  }
+
+  // Dominance gate across distinct broadcasts for blind modes and non-compilation targeted pinpoint.
+  const requireSingleDominant = mode === 'blind_edit'
+    || mode === 'blind_short'
+    || (mode === 'targeted' && !isCompilation);
+  if (requireSingleDominant && dedupedByBroadcast.length > 1) {
+    const top1 = dedupedByBroadcast[0];
+    const rival = dedupedByBroadcast[1];
+    const dominatesBySum = top1.scoreSum >= rival.scoreSum * 1.35;
+    const dominatesByMicro = top1.microAnchor
+      ? (dominatesBySum && (top1.meanScore >= rival.meanScore + 0.03 || top1.windowCount > rival.windowCount))
+      : false;
+    const dominatesByMean = !top1.microAnchor && top1.meanScore - rival.meanScore >= 0.08 && top1.indepWindows >= rival.indepWindows;
+    if (top1.microAnchor) {
+      return dominatesByMicro ? [top1] : [];
+    }
+    if (isShort || mode === 'blind_short') {
+      return dominatesBySum ? [top1] : [];
+    }
+    if (!dominatesBySum && !dominatesByMean) {
+      return [];
+    }
+    if (mode === 'targeted') {
+      return [top1];
     }
   }
 
-  return mode === 'blind_short' ? openingBgmFiltered.slice(0, 1) : openingBgmFiltered.slice(0, maxMatches);
+  if (mode === 'blind_short' || (mode === 'targeted' && !isCompilation)) {
+    return dedupedByBroadcast.slice(0, 1);
+  }
+  return dedupedByBroadcast.slice(0, maxMatches);
 }

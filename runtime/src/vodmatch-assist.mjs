@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile as nodeExecFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -254,7 +255,7 @@ function checkHostQuotes(packet, item, video, candidates, allBroadcasts, targets
     const minLen = /[가-힣]{2,}/u.test(String(q || '')) ? 2 : 4;
     return cited(q, texts, minLen);
   };
-  const isValidEditTarget = video.videoKind === 'youtube_edit' && (!streamer.youtubeChannelId || video.channelId === streamer.youtubeChannelId);
+  const isValidEditTarget = (video.videoKind === 'youtube_edit' || video.videoKind === 'youtube_short') && (!streamer.youtubeChannelId || video.channelId === streamer.youtubeChannelId);
   const isValidReplayTarget = video.videoKind === 'youtube_full_replay' && (
     (streamer.youtubeVodChannelId && video.channelId === streamer.youtubeVodChannelId) ||
     (streamer.youtubeChannelId && video.channelId === streamer.youtubeChannelId)
@@ -871,6 +872,10 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
   contextPacket,
   blocked = new Set(),
   nowMs = Date.now(),
+  verifyPinpoint = true,
+  pinpointVerifier = null,
+  ytDlpBin = '',
+  allowPinpointDownload = true,
 } = {}) {
   let raw = inputOrPath;
   if (typeof inputOrPath === 'string') {
@@ -943,12 +948,27 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
     const validDates = new Set(broadcasts.map(b => b.date));
 
     let applied = 0;
+    let verified = 0;
+    let inferred = 0;
     let nullConfirmed = 0;
     let standaloneLocked = 0;
     let curationOverridesUpdated = 0;
     const rejected = [];
     const explicitEditCategoriesPatch = Object.create(null);
+    const explicitEditCollabPatch = Object.create(null);
     const rejectedFalseEditRelationsPatch = Object.create(null);
+    let runPinpoint = null;
+    if (verifyPinpoint !== false) {
+      if (typeof pinpointVerifier === 'function') {
+        runPinpoint = pinpointVerifier;
+      } else {
+        try {
+          ({ verifyPinpointEditCandidates: runPinpoint } = await import('./vodmatch-vtt.mjs'));
+        } catch {
+          runPinpoint = null;
+        }
+      }
+    }
 
     // Check edit evidence against the unchanged replay before writing that
     // replay's own inference. An existing inferred link is not corroboration.
@@ -979,7 +999,9 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
         continue;
       }
 
-      if (String(item?.decision || '').trim().toLowerCase() === 'series_activity_only') {
+      const isSeriesOnlyIntent = String(item?.decision || '').trim().toLowerCase() === 'series_activity_only'
+        || (item?.seriesOnly === true && (!Array.isArray(item?.broadcastKeys) || item.broadcastKeys.length === 0) && !item?.broadcastKey);
+      if (isSeriesOnlyIntent) {
         const seriesActIds = Array.isArray(item?.explicitActivityIds)
           ? [...new Set(item.explicitActivityIds.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 8)
           : [];
@@ -999,6 +1021,11 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
           ).bind(JSON.stringify(nextMeta), videoId).run();
         });
         existingVid.meta = nextMeta;
+        explicitEditCollabPatch[videoId] = seriesActIds;
+        if (Array.isArray(item?.explicitCategories) && item.explicitCategories.length) {
+          explicitEditCategoriesPatch[videoId] = [...new Set(item.explicitCategories.map((c) => String(c || '').trim()).filter(Boolean))];
+        }
+        curationOverridesUpdated += 1;
         applied += 1;
         continue;
       }
@@ -1344,7 +1371,7 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
           const validChannel = existingVid.videoKind === 'youtube_full_replay'
             ? officialChapter(existingVid, b, item.contextEvidence, upload, streamer) &&
               await replayIsAvailable(store, streamer.channelId, videoId, [b.broadcastKey])
-            : existingVid.videoKind === 'youtube_edit' &&
+            : (existingVid.videoKind === 'youtube_edit' || existingVid.videoKind === 'youtube_short') &&
               (!streamer.youtubeChannelId || existingVid.channelId === streamer.youtubeChannelId);
           if (!validChannel || existingVid.playbackStatus !== 'playable' || comp.isCompilation ||
               (existingVid.meta.channelId && existingVid.meta.channelId !== existingVid.channelId) ||
@@ -1394,7 +1421,7 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
             const unparsedLink = !source && /(?:youtu\.be\/|youtube\.com\/(?:watch|live\/)|chzzk\.naver\.com\/video\/)/i
               .test(description);
             const local = item.contextEvidence.openingQuote !== undefined && !source && !unparsedLink &&
-              existingVid.videoKind === 'youtube_edit' && streamer.youtubeChannelId &&
+              (existingVid.videoKind === 'youtube_edit' || existingVid.videoKind === 'youtube_short') && streamer.youtubeChannelId &&
               existingVid.channelId === streamer.youtubeChannelId && existingVid.meta.channelId === streamer.youtubeChannelId
               ? {meta:existingVid.meta, cues:await readCachedCues(workspaceDir,paths,videoId)} : null;
             const position = item.contextEvidence.sourcePosition !== undefined;
@@ -1435,31 +1462,119 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
         ...(Array.isArray(prevMeta?.broadcastKeys) ? prevMeta.broadcastKeys : []),
         ...targets.map((t) => t.broadcastKey).filter(Boolean),
       ])].sort();
-      // The viewer uses status for confidence and the key list for multiplicity.
-      const nextMatchStatus = !contextPacket && !item.contextEvidence?.simulcast && !item.contextEvidence?.series && !item.contextEvidence?.datedPair && !item.contextEvidence?.categoryRun && !item.contextEvidence?.fixtures && !item.contextEvidence?.numberedReplays && (mergedDates.length > 1 || mergedKeys.length > 1) ? 'multi_broadcast' : 'inferred';
-      const nextMeta = {
-        ...prevMeta,
-        matchStatus: nextMatchStatus,
-        matchProof: 'llm_assist_high',
-        broadcastDates: mergedDates,
-        ...(mergedKeys.length ? { broadcastKeys: mergedKeys } : {}),
-      };
       const relKind = vidState.videoKind === 'youtube_full_replay' ? 'broadcast_replay' : 'broadcast_edit';
-      await saveMatch(async () => {
-        for (const t of new Map(targets.map(t=>[t.broadcastDate,t])).values()) {
-          const targetPrefix = targets.filter(other=>other.broadcastDate === t.broadcastDate && other.broadcastKey)
-            .map(other=>`target:${other.broadcastKey} `).join('');
-          const evText = `${targetPrefix}llm_assist:${t.broadcastKey || t.broadcastDate}:${(rationaleStr || 'clue_match').replace(/target:/gi,'').slice(0, 120)}`;
-          await store.DB.prepare(`
-            INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
-            VALUES ('youtube', ?, ?, ?, ?, ?)
-            ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence
-          `).bind(videoId, t.broadcastDate, relKind, ytUrl, evText).run();
+      // Layer 2 Pinpoint Verification in Wave 2 (--apply-review / applyVodMatchLinks)
+      let pinpointRes = null;
+      const canRunPinpoint = relKind === 'broadcast_edit' && runPinpoint && mergedKeys.length >= 1 && mergedKeys.length <= 3;
+      if (canRunPinpoint) {
+        try {
+          pinpointRes = await runPinpoint(workspaceDir, {
+            editVideoId: videoId,
+            candidateBroadcastKeys: mergedKeys.slice(0, 3),
+            rootDir,
+            ytDlpBin,
+            allowDownload: allowPinpointDownload,
+            isShort: vidState.videoKind === 'youtube_short' || Boolean(prevMeta?.isShort),
+            maxCandidates: 3,
+          });
+        } catch {
+          pinpointRes = null;
         }
-        await store.DB.prepare(
-          `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
-        ).bind(nextMatchStatus, JSON.stringify(nextMeta), videoId).run();
-      });
+      }
+      const verifiedMatches = (pinpointRes?.verified && Array.isArray(pinpointRes.matches) && pinpointRes.matches.length > 0)
+        ? pinpointRes.matches.filter((m) => m?.broadcastKey && m?.broadcastDate)
+        : [];
+      const pinpointDone = Boolean(pinpointRes && !['ffmpeg_unavailable', 'query_audio_unavailable'].includes(pinpointRes.reason));
+
+      let nextMatchStatus;
+      let nextMeta;
+      if (verifiedMatches.length > 0) {
+        const vDates = [...new Set(verifiedMatches.map((m) => m.broadcastDate))].sort();
+        const vKeys = [...new Set(verifiedMatches.map((m) => m.broadcastKey))].sort();
+        const ppMethod = pinpointRes.method || 'audio';
+        const hasIntervals = verifiedMatches.some((m) => Array.isArray(m.intervals) && m.intervals.length > 0);
+        nextMatchStatus = (verifiedMatches.length > 1 || vDates.length > 1) ? 'multi_broadcast' : 'verified_broadcast';
+        nextMeta = {
+          ...prevMeta,
+          matchStatus: nextMatchStatus,
+          matchProof: `pinpoint_${ppMethod}`,
+          broadcastDates: vDates,
+          broadcastKeys: vKeys,
+          pinpointAttempted: true,
+          ...(hasIntervals ? { intervalVerified: true } : {}),
+        };
+        const nowIso = new Date(nowMs).toISOString();
+        await saveMatch(async () => {
+          await store.DB.prepare(
+            `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
+          ).bind(videoId).run();
+          for (const vm of verifiedMatches) {
+            await store.DB.prepare(`
+              INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+              VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
+              ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence
+            `).bind(videoId, vm.broadcastDate, ytUrl, `target:${vm.broadcastKey} pinpoint_${ppMethod}:score:${vm.meanScore ?? 0}`).run();
+            for (const iv of (Array.isArray(vm.intervals) ? vm.intervals : [])) {
+              const ivId = `pp_${createHash('sha1').update(`${videoId}:${vm.sourceVideoId}:${iv.editStartSec}:${iv.sourceStartSec}`).digest('hex').slice(0, 16)}`;
+              await store.DB.prepare(`
+                INSERT INTO dayline_vodmatch_intervals
+                  (interval_id, edit_platform, edit_video_id, source_platform, source_video_id, broadcast_id,
+                   source_id, reference_asset_id, edit_start_sec, edit_end_sec, source_start_sec, source_end_sec,
+                   attribution_tier, assembly_job_id, assembly_revision, media_signature, status, updated_at)
+                VALUES (?, 'youtube', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'cva-dayline-pinpoint', 'v3.0', ?, 'verified', ?)
+                ON CONFLICT(interval_id) DO NOTHING
+              `).bind(
+                ivId,
+                videoId,
+                vm.sourcePlatform || 'youtube',
+                vm.sourceVideoId || '',
+                vm.broadcastKey,
+                `pinpoint-${ppMethod}`,
+                `${vm.sourcePlatform || 'youtube'}:${vm.sourceVideoId || ''}`,
+                Number(iv.editStartSec || 0),
+                Number(iv.editEndSec || 0),
+                Number(iv.sourceStartSec || 0),
+                Number(iv.sourceEndSec || 0),
+                verifiedMatches.length > 1 ? 'multi_broadcast_segments' : 'single_broadcast_primary',
+                `${ppMethod}:score:${vm.meanScore ?? 0}`,
+                nowIso,
+              ).run();
+            }
+          }
+          await store.DB.prepare(
+            `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
+          ).bind(nextMatchStatus, JSON.stringify(nextMeta), videoId).run();
+        });
+        verified += 1;
+      } else {
+        // The viewer uses status for confidence and the key list for multiplicity.
+        nextMatchStatus = !contextPacket && !item.contextEvidence?.simulcast && !item.contextEvidence?.series && !item.contextEvidence?.datedPair && !item.contextEvidence?.categoryRun && !item.contextEvidence?.fixtures && !item.contextEvidence?.numberedReplays && (mergedDates.length > 1 || mergedKeys.length > 1) ? 'multi_broadcast' : 'inferred';
+        nextMeta = {
+          ...prevMeta,
+          matchStatus: nextMatchStatus,
+          matchProof: 'llm_assist_high',
+          broadcastDates: mergedDates,
+          ...(mergedKeys.length ? { broadcastKeys: mergedKeys } : {}),
+          ...(pinpointDone ? { pinpointAttempted: true } : {}),
+          ...(pinpointRes?.reason ? { pinpointReason: pinpointRes.reason } : {}),
+        };
+        await saveMatch(async () => {
+          for (const t of new Map(targets.map(t=>[t.broadcastDate,t])).values()) {
+            const targetPrefix = targets.filter(other=>other.broadcastDate === t.broadcastDate && other.broadcastKey)
+              .map(other=>`target:${other.broadcastKey} `).join('');
+            const evText = `${targetPrefix}llm_assist:${t.broadcastKey || t.broadcastDate}:${(rationaleStr || 'clue_match').replace(/target:/gi,'').slice(0, 120)}`;
+            await store.DB.prepare(`
+              INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+              VALUES ('youtube', ?, ?, ?, ?, ?)
+              ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence
+            `).bind(videoId, t.broadcastDate, relKind, ytUrl, evText).run();
+          }
+          await store.DB.prepare(
+            `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`
+          ).bind(nextMatchStatus, JSON.stringify(nextMeta), videoId).run();
+        });
+        inferred += 1;
+      }
       vidState.meta = nextMeta;
       vidState.matchStatus = nextMatchStatus;
       linkedIds.add(videoId);
@@ -1469,10 +1584,11 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
     }
 
     let packUpdated = false;
-    if (Object.keys(explicitEditCategoriesPatch).length > 0 || Object.keys(rejectedFalseEditRelationsPatch).length > 0) {
+    if (Object.keys(explicitEditCategoriesPatch).length > 0 || Object.keys(explicitEditCollabPatch).length > 0 || Object.keys(rejectedFalseEditRelationsPatch).length > 0) {
       const packRes = await syncTaxonomyAndPackFiles(workspaceDir, {
         curationPatch: {
           ...(Object.keys(explicitEditCategoriesPatch).length ? { explicitEditCategories: explicitEditCategoriesPatch } : {}),
+          ...(Object.keys(explicitEditCollabPatch).length ? { explicitEditCollabTopics: explicitEditCollabPatch } : {}),
           ...(Object.keys(rejectedFalseEditRelationsPatch).length ? { rejectedFalseEditRelations: rejectedFalseEditRelationsPatch } : {}),
         },
         rootDir,
@@ -1480,7 +1596,7 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
       packUpdated = Boolean(packRes?.updated);
     }
 
-    return { ok: true, applied, nullConfirmed, standaloneLocked, curationOverridesUpdated, packUpdated, rejected };
+    return { ok: true, applied, verified, inferred, nullConfirmed, standaloneLocked, curationOverridesUpdated, packUpdated, rejected };
   } finally {
     store.close();
   }

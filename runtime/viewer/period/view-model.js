@@ -3132,7 +3132,30 @@
     }
     const pvMed = Math.max(15, empPvMed || 100);
     const vodToEditScale = Math.max(1.5, Math.min(20, editMed / Math.max(1, pvMed)));
-    return { editMed, pvMed, vodToEditScale };
+    const empShortMed = Number(model?.shortCohortBounds?.medianViews || lastShortCohortBounds?.medianViews);
+    const shortMed = empShortMed > 0 ? Math.max(30, empShortMed) : Math.max(editMed * 2.5, 25000);
+    const shortToEditScale = empShortMed > 0
+      ? Math.min(0.75, Math.max(0.08, editMed / Math.max(1, empShortMed)))
+      : 0.4;
+    return { editMed, pvMed, vodToEditScale, shortMed, shortToEditScale };
+  }
+  function softCapPopularityViews(v, med, capMult = 5) {
+    const val = Number(v);
+    if (!(val > 0)) return 0;
+    const ref = Math.max(15, Number(med) || 0);
+    const cap = ref * capMult;
+    if (val <= cap) return val;
+    return cap + ref * 2.0 * Math.log1p((val - cap) / cap);
+  }
+  function editPopularityViews(e, editMed, shortToEditScale = 0.4) {
+    if (!e || e.agentStandaloneLocked === true || e.matchStatus === "standalone") return { raw: 0, scaled: 0, effective: 0 };
+    const raw = Number.isFinite(e.metrics?.views?.matureValue)
+      ? e.metrics.views.matureValue
+      : (Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0);
+    if (!(raw > 0)) return { raw: 0, scaled: 0, effective: 0 };
+    const isShort = e.videoKind === "youtube_short" || Boolean(e.isShort);
+    const scaled = isShort ? raw * shortToEditScale : raw;
+    return { raw, scaled, effective: softCapPopularityViews(scaled, editMed, 5) };
   }
   const rankActivitiesCache = new WeakMap();
   const rankCategoriesCache = new WeakMap();
@@ -3146,11 +3169,12 @@
       ? `${evList.length}:${evList[0]?.id || ""}:${pool.length}:${pool[0]?.id || ""}:${edList.length}:${edList[0]?.videoId || edList[0]?.id || ""}:${opts.startDate || ""}:${opts.endDate || ""}:${opts.onlyEdits ? 1 : 0}:${opts.onlyReplays ? 1 : 0}`
       : "";
     if (modelMap && modelMap.has(cacheKey)) return modelMap.get(cacheKey);
-    const { editMed, pvMed, vodToEditScale } = cohortReferenceMedians(model, pool);
+    const { editMed, pvMed, vodToEditScale, shortToEditScale } = cohortReferenceMedians(model, pool);
     const ranked = evList.map(ev => {
       const bs = pool.filter(b => (b.eventIds || []).includes(ev.id));
       const domainStartDate = model?.domain?.startDate || (Number.isFinite(model?.domain?.start) ? D.iso(model.domain.start) : "");
       const es = edList.filter(e =>
+        e?.agentStandaloneLocked !== true && e?.matchStatus !== "standalone" &&
         editMatchesScope(e, model, { event: ev.id, category: "", search: "", monthScope: "", videoKind: "", playableOnly: false }) &&
         (!opts.startDate || editInPeriod(e, opts.startDate, opts.endDate, ev, domainStartDate))
       );
@@ -3158,12 +3182,19 @@
       const eCount = opts.onlyReplays ? 0 : es.length;
       const totalCount = bCount + eCount;
       const vodViews = bs.reduce((s, b) => s + broadcastPureViews(b), 0);
-      const ytViews = es.reduce((s, e) => s + (Number.isFinite(e.metrics?.views?.matureValue) ? e.metrics.views.matureValue : (Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0)), 0);
+      const effVodViews = bs.reduce((s, b) => s + softCapPopularityViews(broadcastPureViews(b), pvMed, 5), 0);
+      let ytViews = 0, scaledYtViews = 0, effYtViews = 0;
+      for (const e of es) {
+        const pv = editPopularityViews(e, editMed, shortToEditScale);
+        ytViews += pv.raw;
+        scaledYtViews += pv.scaled;
+        effYtViews += pv.effective;
+      }
       const keyCount = bs.filter(b => isSurfacedKeyBroadcast(b)).length;
       const isPinnedActivity = ev.activityType === "server"
         || (ev.activityType === "tournament" && Array.isArray(ev.ranges) && ev.ranges.some(r => Number.isFinite(r?.start) && Number.isFinite(r?.end) && (r.end - r.start) >= D.DAY));
-      const isMinor = !isPinnedActivity && ((bs.length + es.length <= 1 && ytViews < editMed * 0.85) || (keyCount === 0 && es.length === 0 && vodViews < pvMed * 3.5));
-      const popScore = ytViews + vodViews * vodToEditScale + bs.length * (pvMed * 2.4) + es.length * (editMed * 0.35) + keyCount * (pvMed * 2.2);
+      const isMinor = !isPinnedActivity && ((bs.length + es.length <= 1 && scaledYtViews < editMed * 0.85) || (keyCount === 0 && es.length === 0 && vodViews < pvMed * 3.5));
+      const popScore = effYtViews + effVodViews * vodToEditScale + bs.length * (pvMed * 2.4) + es.length * (editMed * 0.35) + keyCount * (pvMed * 2.2);
       return { ev, bCount, eCount, totalCount, vodViews, ytViews, keyCount, isMinor, popScore };
     }).sort((a, b) =>
       (Number(a.isMinor) - Number(b.isMinor)) ||
@@ -3191,7 +3222,7 @@
       ? `${catList.length}:${catList[0] || ""}:${pool.length}:${edList.length}:${edList[0]?.videoId || edList[0]?.id || ""}:${facetsSig}`
       : "";
     if (modelMap && modelMap.has(cacheKey)) return modelMap.get(cacheKey);
-    const { editMed, pvMed, vodToEditScale } = cohortReferenceMedians(model, pool);
+    const { editMed, pvMed, vodToEditScale, shortToEditScale } = cohortReferenceMedians(model, pool);
     const minorCatSet = nonGameOrWatchCats(model?.channelPack || null);
     const ranked = catList.map(cat => {
       const bs = pool.filter(b => hasCategory(b, cat));
@@ -3200,17 +3231,27 @@
         (b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted") ||
         (b.links?.youtubeReplays || []).some(r => r.matchStatus !== "held")
       ).length;
-      const es = edList.filter(e => editMatchesCategory(e, model, cat));
+      const es = edList.filter(e =>
+        e?.agentStandaloneLocked !== true && e?.matchStatus !== "standalone" &&
+        editMatchesCategory(e, model, cat)
+      );
       const vodViews = bs.reduce((s, b) => s + broadcastPureViews(b), 0);
-      const ytViews = es.reduce((s, e) => s + (Number.isFinite(e.metrics?.views?.matureValue) ? e.metrics.views.matureValue : (Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : 0)), 0);
+      const effVodViews = bs.reduce((s, b) => s + softCapPopularityViews(broadcastPureViews(b), pvMed, 5), 0);
+      let ytViews = 0, scaledYtViews = 0, effYtViews = 0;
+      for (const e of es) {
+        const pv = editPopularityViews(e, editMed, shortToEditScale);
+        ytViews += pv.raw;
+        scaledYtViews += pv.scaled;
+        effYtViews += pv.effective;
+      }
       const keyCount = bs.filter(b => isSurfacedKeyBroadcast(b)).length;
       const annualCount = facets?.get(cat)?.annualCount ?? (bs.length + es.length);
       const isMinor = minorCatSet.has(cat)
         || !isPlayableGameCategory(cat, model?.channelPack)
         || distinctDates < 2
         || (distinctDates < 3 && keyCount === 0 && es.length === 0)
-        || (playableCount + es.length < 3 && ytViews < editMed * 2.0 && vodViews < pvMed * 4.5);
-      const popScore = ytViews + vodViews * (vodToEditScale * 0.8) + playableCount * (pvMed * 2.2) + es.length * (editMed * 0.40) + keyCount * (pvMed * 2.0);
+        || (playableCount + es.length < 3 && scaledYtViews < editMed * 2.0 && vodViews < pvMed * 4.5);
+      const popScore = effYtViews + effVodViews * (vodToEditScale * 0.8) + playableCount * (pvMed * 2.2) + es.length * (editMed * 0.40) + keyCount * (pvMed * 2.0);
       return { cat, distinctDates, playableCount, eCount: es.length, vodViews, ytViews, keyCount, annualCount, isMinor, popScore };
     }).sort((a, b) =>
       (Number(a.isMinor) - Number(b.isMinor)) ||
@@ -5408,7 +5449,7 @@
     seekSec, buildVodSeekUrl, hasPlayableChzzkVod, isUnplayableDeadVideo, isStandaloneVideo, hasMeasuredLikes, hasPlayableLinkedHighlight, isLandmarkLeadBroadcast, youtubeThumbUrl, compactThumbUrl, cardThumbSrcset, youtubeThumbSrcset, resolveIntervalEditUrl, resolveIntervalSourceUrl, normalizeDisplayRole, isUsableWatchProse, conciseWatchContext, resolveTargetVideo,
     collectEdits, collectShorts, collectReplays, replayUploadsInScope, computeConcaveAnnualKeyBudget, editBroadcastDates, describeEditDate, editInPeriod, editMatchesCategory, editMatchesScope, filterScopedEdits, categoryFacetCounts, emptyRecoveryOptions, monthSummaryCounts, activityFullWindow,
     DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, isEffectiveAllRecords, useAllReplaysInScope, useAllEditsInScope,
-    resolveWatchpartyFlag, isPlayableGameCategory, isAliasOnlyInDeferredWaitContext, isCategoryPlayInBroadcast, storyRuleMatchesBroadcast, videoMatchesActiveScope, resolveContextualVod, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, hasEditPopularitySignal, hasShortPopularitySignal, hasBroadcastPopularitySignal, isContentCuratedBroadcast, isContentCuratedEdit, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, resolveEditDisplayMap,
+    resolveWatchpartyFlag, isPlayableGameCategory, isAliasOnlyInDeferredWaitContext, isCategoryPlayInBroadcast, storyRuleMatchesBroadcast, videoMatchesActiveScope, resolveContextualVod, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, hasEditPopularitySignal, hasShortPopularitySignal, hasBroadcastPopularitySignal, isContentCuratedBroadcast, isContentCuratedEdit, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, softCapPopularityViews, resolveEditDisplayMap,
     isCanonicalCollabEvent, classifyTopicGroup, broadcastSegments, contextualBroadcastCopy,
     domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, exitMonthScope, selectMonth, clearFilters, includeAllMatching, isLinklessRecordOnly, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, isDedicatedReplayThumbEligible, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, supplementMapEraCoverage, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents, cleanActivityDisplayTitle, resolveMonthlySignatureKeywords };
   return apiRef;

@@ -1207,7 +1207,13 @@ export async function startDaylineServer({
         const wirePayload = rawReq ? payload : engine.periodApi.compactPeriodPayload(payload);
         await attachPeriodVodmatchSummary(wirePayload, payload, url.searchParams, channelPack);
         const serialized = JSON.stringify(wirePayload);
-        if (!rawReq && cacheKey === '/api/period?months=12') {
+        const pStart = payload?.period?.startDate || '';
+        const pEnd = payload?.period?.endDate || '';
+        const qBcMatch = qBc && Array.isArray(payload?.broadcasts)
+          ? payload.broadcasts.find((b) => b?.id === qBc || b?.links?.additionalVods?.some((v) => `chzzk:${v.videoId}` === qBc))
+          : null;
+        const qBcWithinAnnual = !qBc || Boolean(qBcMatch && pStart && pEnd && qBcMatch.broadcastDate >= pStart && qBcMatch.broadcastDate <= pEnd);
+        if (!rawReq && !qFrom && !qEnd && targetMonths === 12 && qBcWithinAnnual) {
           recordPeriodM12Cache(rev, payload, serialized);
         }
         return sendCachedJson(res, req, rev, cacheKey, serialized, pubHeaders);
