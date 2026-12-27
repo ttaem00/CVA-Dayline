@@ -269,13 +269,14 @@ export async function selectResidualCaptionTargets(workspace, { from, end }, { r
     const vttDir = join(paths.stateDir, 'vtt-cache');
     const vttSet = await buildVttDirIndex(vttDir).catch(() => new Map());
     const attemptLedger = await readJson(join(vttDir, '.vtt-attempts.json'), {});
+    const includeShorts = streamer?.includeShorts !== false;
     const editRows = streamer?.youtubeChannelId
       ? store.sqlite.prepare(`
-          SELECT v.video_id, v.match_status, v.playback_status, v.metadata_json,
+          SELECT v.video_id, v.video_kind, v.match_status, v.playback_status, v.metadata_json,
                  EXISTS (SELECT 1 FROM dayline_archive_relations r WHERE r.platform=v.platform AND r.video_id=v.video_id AND r.relation='broadcast_edit') AS has_edit_rel,
                  EXISTS (SELECT 1 FROM dayline_vodmatch_intervals i WHERE i.edit_video_id=v.video_id AND i.status='verified') AS has_verified_iv
             FROM dayline_archive_videos v
-           WHERE v.platform='youtube' AND v.channel_id=? AND v.video_kind='youtube_edit'
+           WHERE v.platform='youtube' AND v.channel_id=? AND v.video_kind IN ('youtube_edit', 'youtube_short')
              AND v.playback_status='playable' AND v.published_on BETWEEN ? AND ?
              AND NOT COALESCE(json_extract(v.metadata_json,'$.withdrawn'),0)
         `).all(streamer.youtubeChannelId, from, end)
@@ -289,7 +290,8 @@ export async function selectResidualCaptionTargets(workspace, { from, end }, { r
     for (const row of editRows) {
       let meta = {};
       try { meta = JSON.parse(row.metadata_json || '{}'); } catch { meta = {}; }
-      if (meta.isShort || meta.isPrivate || meta.isUnlisted || meta.managerLocked) {
+      const isShort = row.video_kind === 'youtube_short' || Boolean(meta.isShort);
+      if ((!includeShorts && isShort) || meta.isPrivate || meta.isUnlisted || meta.managerLocked) {
         continue;
       }
       const id = row.video_id;
