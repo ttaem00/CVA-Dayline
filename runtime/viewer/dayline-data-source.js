@@ -1125,7 +1125,7 @@
     };
     const CACHE_FRESH_MS = 60_000;
     const CACHE_SWR_MAX_MS = 7 * 86_400_000;
-    const clientCacheRead = async (urlOrHref, maxAgeMs = CACHE_SWR_MAX_MS) => {
+    const clientCacheRead = async (urlOrHref, maxAgeMs = CACHE_SWR_MAX_MS, onIncompatiblePv = null) => {
       if (typeof caches === "undefined" || !caches?.open) return null;
       try {
         const keyUrl = resolveClientCacheUrl(urlOrHref);
@@ -1142,6 +1142,7 @@
         const staleRev = Boolean(knownRev && cachedRev && cachedRev !== knownRev);
         const data = await hit.json();
         if (keyUrl.includes("/api/period") && !isCompatiblePeriodPv(data)) {
+          onIncompatiblePv?.();
           if (typeof cache.delete === "function") void cache.delete(keyUrl).catch(() => {});
           return null;
         }
@@ -1159,16 +1160,17 @@
       const current = readStoredRevision();
       return Boolean(current && current !== startedRev && current !== rev);
     };
-    const clientCacheWrite = async (urlOrHref, data, rev = "", etag = "") => {
-      const effectiveRev = rev || data?.corpusRevision || "";
+    const clientCacheWrite = async (urlOrHref, dataOrBody, rev = "", etag = "") => {
+      const isStr = typeof dataOrBody === "string";
+      const effectiveRev = rev || (!isStr ? dataOrBody?.corpusRevision : "") || "";
       if (effectiveRev) writeStoredRevision(effectiveRev);
-      if (!hasBrowserCacheStorage() || !data || typeof data !== "object") return;
+      if (!hasBrowserCacheStorage() || (!isStr && (!dataOrBody || typeof dataOrBody !== "object"))) return;
       try {
         const keyUrl = resolveClientCacheUrl(urlOrHref);
         if (!/^https?:\/\//i.test(keyUrl)) return;
         const cache = await caches.open(CLIENT_CACHE_NAME);
         if (superseded(effectiveRev)) return;
-        await cache.put(keyUrl, new Response(JSON.stringify(data), {
+        await cache.put(keyUrl, new Response(isStr ? dataOrBody : JSON.stringify(dataOrBody), {
           status: 200,
           headers: {
             "Content-Type": "application/json",
@@ -1179,28 +1181,12 @@
         }));
       } catch {}
     };
-    const clientCacheWriteResponse = (urlOrHref, resClone, rev = "", etag = "") => {
-      const effectiveRev = rev || "";
-      if (effectiveRev) writeStoredRevision(effectiveRev);
-      if (!hasBrowserCacheStorage() || !resClone) return;
-      void (async () => {
-        try {
-          const keyUrl = resolveClientCacheUrl(urlOrHref);
-          if (!/^https?:\/\//i.test(keyUrl)) return;
-          const cache = await caches.open(CLIENT_CACHE_NAME);
-          if (superseded(effectiveRev)) return;
-          const body = resClone.body || await resClone.text();
-          await cache.put(keyUrl, new Response(body, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/json",
-              "X-Dayline-Stored-At": String(Date.now()),
-              ...(effectiveRev ? { "X-Corpus-Revision": String(effectiveRev) } : {}),
-              ...(etag ? { "X-Dayline-ETag": String(etag) } : {})
-            }
-          }));
-        } catch {}
-      })();
+    const parseJsonResponse = async res => {
+      if (typeof res.text === "function") {
+        const rawText = await res.text();
+        return { rawText, data: JSON.parse(rawText) };
+      }
+      return { rawText: null, data: await res.json() };
     };
 
     return {
@@ -1229,41 +1215,19 @@
         const href = apiHref("/api/period", queryParams);
         const resolvedHref = resolveClientCacheUrl(href);
         const g = typeof window !== "undefined" ? window : globalThis;
-        const boot = g?.__DAYLINE_PERIOD_BOOT__;
-        if (boot && (boot.href === href || resolvedHref === resolveClientCacheUrl(boot.href))) {
-          delete g.__DAYLINE_PERIOD_BOOT__;
-          try {
-            // Boot owns the revision. Its cached payload can predate a completed revalidation.
-            const bootData = await boot.promise;
-            if (isCompatiblePeriodPv(bootData)) {
-              return hydratePeriodPayload(bootData);
-            }
-            if (hasBrowserCacheStorage()) {
-              try {
-                const cache = await caches.open(CLIENT_CACHE_NAME);
-                if (typeof cache.delete === "function") {
-                  const m12Url = resolveClientCacheUrl(apiHref("/api/period", new URLSearchParams({ months: "12" })));
-                  await Promise.all([cache.delete(resolvedHref), m12Url !== resolvedHref ? cache.delete(m12Url) : Promise.resolve()]);
-                }
-              } catch {}
-            }
-            return fetchRawWire(signal, { etag: "" }).then(hydratePeriodPayload);
-          } catch (err) {
-            if (signal?.aborted) throw err;
-          }
-        }
         const qBc = queryParams.get("broadcast") || "";
         const reqMonths = !queryParams.has("from") && !queryParams.has("end")
           ? Number(queryParams.get("months") || (q.has("viewStart") ? 3 : 0))
           : 0;
+        let deletedIncompatiblePv = false;
         const fetchRawWire = (reqSignal, cachedHit = null) => {
           const startedRev = readStoredRevision();
-          const reqHeaders = {};
-          if (cachedHit?.etag) reqHeaders["If-None-Match"] = cachedHit.etag;
+          const hasValidator = Boolean(cachedHit?.etag);
+          const forceNoCache = Boolean(cachedHit);
           const fetchOpts = {
             credentials: "same-origin",
-            cache: cachedHit ? "no-cache" : "default",
-            ...(cachedHit?.etag ? { headers: reqHeaders } : {}),
+            cache: forceNoCache ? "no-cache" : "default",
+            ...(hasValidator ? { headers: { "If-None-Match": cachedHit.etag } } : {}),
             ...(reqSignal ? { signal: reqSignal } : {})
           };
           const handleFetchResponse = async res => {
@@ -1275,15 +1239,28 @@
               return cachedHit.data;
             }
             if (!res.ok) throw new Error(`HTTP_${res.status}`);
-            const revHeader = res.headers?.get?.("X-Corpus-Revision") || "";
-            const etagHeader = res.headers?.get?.("ETag") || "";
-            const resClone = hasBrowserCacheStorage() && typeof res.clone === "function" ? res.clone() : null;
-            const rawJson = await res.json();
+            let revHeader = res.headers?.get?.("X-Corpus-Revision") || "";
+            let etagHeader = res.headers?.get?.("ETag") || "";
+            let { rawText, data: rawJson } = await parseJsonResponse(res);
+            if (!isCompatiblePeriodPv(rawJson)) {
+              if (!forceNoCache) {
+                const retryOpts = {
+                  credentials: "same-origin",
+                  cache: "no-cache",
+                  ...(reqSignal ? { signal: reqSignal } : {})
+                };
+                const retryRes = await Promise.resolve(fetcher(href, retryOpts));
+                if (!retryRes.ok) throw new Error(`HTTP_${retryRes.status}`);
+                revHeader = retryRes.headers?.get?.("X-Corpus-Revision") || "";
+                etagHeader = retryRes.headers?.get?.("ETag") || "";
+                ({ rawText, data: rawJson } = await parseJsonResponse(retryRes));
+              }
+              if (!isCompatiblePeriodPv(rawJson)) return rawJson;
+            }
             const rev = revHeader || rawJson?.corpusRevision || "";
             if (isOutdatedReply(startedRev, rev)) return rawJson;
             if (hasBrowserCacheStorage()) {
-              if (resClone) clientCacheWriteResponse(href, resClone, rev, etagHeader);
-              else void clientCacheWrite(href, rawJson, rev, etagHeader);
+              void clientCacheWrite(href, rawText ?? rawJson, rev, etagHeader);
             } else if (rev) {
               writeStoredRevision(rev);
             }
@@ -1311,11 +1288,34 @@
           }
           return fetchRawWire(reqSignal, cachedHit).then(hydratePeriodPayload);
         };
+        const boot = g?.__DAYLINE_PERIOD_BOOT__;
+        if (boot && (boot.href === href || resolvedHref === resolveClientCacheUrl(boot.href))) {
+          delete g.__DAYLINE_PERIOD_BOOT__;
+          try {
+            // Boot owns the revision. Its cached payload can predate a completed revalidation.
+            const bootData = await boot.promise;
+            if (isCompatiblePeriodPv(bootData)) {
+              return hydratePeriodPayload(bootData);
+            }
+            if (hasBrowserCacheStorage()) {
+              try {
+                const cache = await caches.open(CLIENT_CACHE_NAME);
+                if (typeof cache.delete === "function") {
+                  const m12Url = resolveClientCacheUrl(apiHref("/api/period", new URLSearchParams({ months: "12" })));
+                  await Promise.all([cache.delete(resolvedHref), m12Url !== resolvedHref ? cache.delete(m12Url) : Promise.resolve()]);
+                }
+              } catch {}
+            }
+            return fetchRawWire(signal, { forceNoCache: true }).then(hydratePeriodPayload);
+          } catch (err) {
+            if (signal?.aborted) throw err;
+          }
+        }
         if (!hasBrowserCacheStorage()) {
           return networkLoad(signal);
         }
         return (async () => {
-          const cached = await clientCacheRead(href, CACHE_SWR_MAX_MS);
+          const cached = await clientCacheRead(href, CACHE_SWR_MAX_MS, () => { deletedIncompatiblePv = true; });
           if (cached && !cached.staleRev) {
             if (cached.age > CACHE_FRESH_MS) void networkLoad(undefined, cached).catch(() => {});
             return hydratePeriodPayload(cached.data);
@@ -1323,7 +1323,7 @@
           if (reqMonths) {
             const m12Href = apiHref("/api/period", new URLSearchParams({ months: "12" }));
             if (resolveClientCacheUrl(m12Href) !== resolvedHref) {
-              const m12Cached = await clientCacheRead(m12Href, CACHE_SWR_MAX_MS);
+              const m12Cached = await clientCacheRead(m12Href, CACHE_SWR_MAX_MS, () => { deletedIncompatiblePv = true; });
               const year = m12Cached?.data?.periods?.find?.(p => p.months === 12);
               const start = Number(q.get("viewStart")), end = Number(q.get("viewEnd"));
               const coversView = !q.has("viewStart") || (start < end && start >= Date.parse(year?.startDate)
@@ -1335,7 +1335,7 @@
               }
             }
           }
-          return networkLoad(signal, cached || null);
+          return networkLoad(signal, cached || (deletedIncompatiblePv ? { forceNoCache: true } : null));
         })();
       },
       async fetchSchedule({ signal = undefined } = {}) {

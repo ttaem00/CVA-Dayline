@@ -459,7 +459,7 @@
     },
     {
       "path": "runtime/src/export-static.mjs",
-      "sha256": "7c60befd888e1ee50fcce6f4a2e260563b9a5e2c1bcc6c8b0347248dc9d60984",
+      "sha256": "889337ef10d3e5df0f3aaed67c63c23a50aac9020ce92fb4e979a7ff84f45e97",
       "bytes": 66035
     },
     {
@@ -544,7 +544,7 @@
     },
     {
       "path": "runtime/src/server.mjs",
-      "sha256": "6ab13a992e8a4cd6cee7cb29d15fe4ca52b7c5f92b151b317479de696eef3062",
+      "sha256": "2658f1c4aa16879fe17a169f8eb458650f311bbd94b0c089f89dfd7c25751e87",
       "bytes": 83346
     },
     {
@@ -669,8 +669,8 @@
     },
     {
       "path": "runtime/tests/replay-thumb-and-automation.test.mjs",
-      "sha256": "a16337749bc4e1b4b8a34495f461ad1c4da71de27e2d124bbe540a0fb29d6ec7",
-      "bytes": 16096
+      "sha256": "6c796e900a8945fa29baac1dd91dcc87ab987e8020f32cb1c7d65cfeefd12c44",
+      "bytes": 19966
     },
     {
       "path": "runtime/tests/vodmatch-v25.test.mjs",
@@ -1389,12 +1389,12 @@
     },
     {
       "path": "runtime/viewer/cafe.bundle.min.js",
-      "sha256": "639dde5cc01dc83b7e37981b4ccd9bd582465c6ec0ab8ce0d6e045977a715df9",
-      "bytes": 205255
+      "sha256": "955cab22dbd66f0d95cf6d706109bc376bfd6ac0f5f7efe903eeb77e5c44a635",
+      "bytes": 205349
     },
     {
       "path": "runtime/viewer/cafe.html",
-      "sha256": "ba335a3357d54e22e30d7b2e4331d7b7686af94ac47a8d465a3b3895ca4f159f",
+      "sha256": "c6da863e59e024c87af4f86ed67497ba55646e4c2c1a2e5c9f656bf0146cd4ca",
       "bytes": 8624
     },
     {
@@ -1404,8 +1404,8 @@
     },
     {
       "path": "runtime/viewer/calendar.bundle.min.js",
-      "sha256": "0b7f1acaa2e9b8a0a96e196a321fad314daa3d4d6eb09a63efc1aa8da9afbfee",
-      "bytes": 286277
+      "sha256": "30741d81c962ab1a6b769a4a38e5595cd5068ff91ed205b7ec243f3d8001cfa3",
+      "bytes": 286360
     },
     {
       "path": "runtime/viewer/card-contrast.js",
@@ -1479,8 +1479,8 @@
     },
     {
       "path": "runtime/viewer/dayline-data-source.js",
-      "sha256": "140cdd813fade2a84c32cf41bb9ede051e55c48d411ae624becd5b4f7d9730a0",
-      "bytes": 78558
+      "sha256": "e448a9b278fcd14f3e56b26abcd607fab7b0600c7a5c1bada16adc8e42df29f7",
+      "bytes": 78824
     },
     {
       "path": "runtime/viewer/dayline-data-source.mjs",
@@ -1544,7 +1544,7 @@
     },
     {
       "path": "runtime/viewer/index.html",
-      "sha256": "5882fc87adf023d873d4157064169bd7a6be754c288eea43175f1726bb8a6a79",
+      "sha256": "4ae75b893e438a579060cdd571db6fecf70405de2be3bc65a1628e508cdaa2c1",
       "bytes": 19062
     },
     {
@@ -1634,8 +1634,8 @@
     },
     {
       "path": "runtime/viewer/period/boot-fetch.js",
-      "sha256": "15eea03e61b9ac2e77ca0da5d43e3157f9c29afafafc139d14e70e186ef719d2",
-      "bytes": 10672
+      "sha256": "bcabaa338daae723bab4b8347de0ec4c8b37755cb955c4d75874a0c77a6711e4",
+      "bytes": 10896
     },
     {
       "path": "runtime/viewer/period/core.js",
@@ -1654,12 +1654,12 @@
     },
     {
       "path": "runtime/viewer/period/index.html",
-      "sha256": "88c1ce978eb28712eb0bcfc98c180e5bdd233df3160c1ac49aa3e407223d3ce7",
-      "bytes": 39562
+      "sha256": "ca51be773bb73879ec15e08dd7fa678dd5571675c6ea3ca7c0fe0cf0d9e6a5fd",
+      "bytes": 39631
     },
     {
       "path": "runtime/viewer/period/period.bundle.min.js",
-      "sha256": "3dae577d8ac11313f8049027cd5bde218612729204ad3a2ff623f9de36ffd336",
+      "sha256": "04017c191f1b58b238470818962a56e9e0dc92597a295943ca6914e6d27ff001",
       "bytes": 297487
     },
     {
@@ -1774,12 +1774,12 @@
     },
     {
       "path": "runtime/viewer/timeline/index.html",
-      "sha256": "620c7ee74cb3cdd49fffc24358f41c2af6aea935f7369a218ba629cde2ad3f97",
-      "bytes": 24036
+      "sha256": "7d26a7f128fb4b29059de22d89c127cb3d7f1f680462111aeb29afe17d9a52e9",
+      "bytes": 24105
     },
     {
       "path": "runtime/viewer/timeline/timeline.bundle.min.js",
-      "sha256": "acb112d0ecd56bccf6bacda3bc795d00f5aada7b6e0f6406a6f2033235a957c3",
+      "sha256": "5c2526bdd04832b13452136b0e7ffec030414c0051cdb691fdd5f0d55666c3d2",
       "bytes": 130568
     },
     {
@@ -1794,8 +1794,8 @@
     },
     {
       "path": "runtime/viewer/viewer-shared.bundle.min.js",
-      "sha256": "f22fff9e5686782f413ca162bff49ebe12affaba3662a1a923139bd76a95eee4",
-      "bytes": 264119
+      "sha256": "58eab76f7d9851ead365aee7429af19f5a0be6765dbb35c0e195f12c3fea0f80",
+      "bytes": 264210
     },
     {
       "path": "runtime/viewer/visual-props.css",

@@ -87,13 +87,14 @@
     const current = readStoredRev();
     return Boolean(current && rev && current !== rev);
   };
-  const cachePut = async (targetHref, data, rev, etag = "") => {
-    const effectiveRev = rev || data?.corpusRevision || "";
-    if (typeof caches === "undefined" || !caches?.open || !data || typeof data !== "object") return;
+  const cachePut = async (targetHref, dataOrBody, rev, etag = "") => {
+    const isStr = typeof dataOrBody === "string";
+    if (typeof caches === "undefined" || !caches?.open || (!isStr && (!dataOrBody || typeof dataOrBody !== "object"))) return;
+    const effectiveRev = rev || (!isStr ? dataOrBody?.corpusRevision : "") || "";
     try {
       const cache = await caches.open(CLIENT_CACHE);
       if (superseded(effectiveRev)) return;
-      await cache.put(targetHref, new Response(JSON.stringify(data), {
+      await cache.put(targetHref, new Response(isStr ? dataOrBody : JSON.stringify(dataOrBody), {
         status: 200,
         headers: {
           "Content-Type": "application/json",
@@ -104,23 +105,7 @@
       }));
     } catch {}
   };
-  const cachePutResponse = async (targetHref, resClone, rev, etag = "") => {
-    if (typeof caches === "undefined" || !caches?.open || !resClone) return;
-    try {
-      const cache = await caches.open(CLIENT_CACHE);
-      if (superseded(rev)) return;
-      const body = resClone.body || await resClone.text();
-      await cache.put(targetHref, new Response(body, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/json",
-          "X-Dayline-Stored-At": String(Date.now()),
-          ...(rev ? { "X-Corpus-Revision": String(rev) } : {}),
-          ...(etag ? { "X-Dayline-ETag": String(etag) } : {})
-        }
-      }));
-    } catch {}
-  };
+  let deletedIncompatiblePv = false;
   const matchCachedJson = async (targetHref, overrideMonths = null) => {
     if (typeof caches === "undefined" || !caches?.open) return null;
     try {
@@ -136,6 +121,7 @@
       const staleRev = Boolean(knownRev && cachedRev && cachedRev !== knownRev);
       const data = await hit.json();
       if (!isCompatiblePeriodPv(data)) {
+        deletedIncompatiblePv = true;
         if (typeof cache.delete === "function") void cache.delete(targetHref).catch(() => {});
         return null;
       }
@@ -145,15 +131,22 @@
       return null;
     }
   };
+  const parseResponsePayload = async res => {
+    if (typeof res.text === "function") {
+      const rawText = await res.text();
+      return { rawText, data: JSON.parse(rawText) };
+    }
+    return { rawText: null, data: await res.json() };
+  };
   const networkFetch = (cachedHit = null, targetHref = href) => {
     const existing = inflightMap.get(targetHref);
     if (existing) return existing;
-    const reqHeaders = {};
-    if (cachedHit?.etag) reqHeaders["If-None-Match"] = cachedHit.etag;
+    const hasValidator = Boolean(cachedHit?.etag);
+    const forceNoCache = Boolean(cachedHit);
     const reqInit = {
       credentials: "same-origin",
-      cache: cachedHit ? "no-cache" : "default",
-      ...(cachedHit?.etag ? { headers: reqHeaders } : {})
+      cache: forceNoCache ? "no-cache" : "default",
+      ...(hasValidator ? { headers: { "If-None-Match": cachedHit.etag } } : {})
     };
     const startedRev = readStoredRev();
     const reqPromise = fetch(targetHref, reqInit)
@@ -167,16 +160,24 @@
           return cachedHit.data;
         }
         if (!res.ok) throw new Error("HTTP_" + res.status);
-        const revHeader = res.headers?.get?.("X-Corpus-Revision") || "";
-        const etagHeader = res.headers?.get?.("ETag") || "";
-        const resClone = hasCacheStorage && typeof res.clone === "function" ? res.clone() : null;
-        const data = await res.json();
+        let revHeader = res.headers?.get?.("X-Corpus-Revision") || "";
+        let etagHeader = res.headers?.get?.("ETag") || "";
+        let { rawText, data } = await parseResponsePayload(res);
+        if (!isCompatiblePeriodPv(data)) {
+          if (!forceNoCache) {
+            const retryRes = await fetch(targetHref, { credentials: "same-origin", cache: "no-cache" });
+            if (!retryRes.ok) throw new Error("HTTP_" + retryRes.status);
+            revHeader = retryRes.headers?.get?.("X-Corpus-Revision") || "";
+            etagHeader = retryRes.headers?.get?.("ETag") || "";
+            ({ rawText, data } = await parseResponsePayload(retryRes));
+          }
+          if (!isCompatiblePeriodPv(data)) return data;
+        }
         const rev = revHeader || data?.corpusRevision || "";
         if (readStoredRev() !== startedRev && superseded(rev)) return data;
         if (rev) writeStoredRev(rev);
         if (!hasCacheStorage) return data;
-        if (resClone) scheduleIdleTask(() => cachePutResponse(targetHref, resClone, rev, etagHeader));
-        else scheduleIdleTask(() => cachePut(targetHref, data, rev, etagHeader));
+        scheduleIdleTask(() => cachePut(targetHref, rawText ?? data, rev, etagHeader));
         return data;
       })
       .finally(() => {
@@ -210,7 +211,7 @@
             }
           }
         }
-        return networkFetch(exactHit || null, href);
+        return networkFetch(exactHit || (deletedIncompatiblePv ? { forceNoCache: true } : null), href);
       })()
     : networkFetch(null, href);
 

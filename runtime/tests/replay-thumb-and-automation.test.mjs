@@ -314,3 +314,88 @@ test('PERIOD_VERSION stays synced across client caches and backend/archive exclu
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('boot-fetch and dayline-data-source avoid res.clone(), fix boot stale _pv TDZ, and retry stale HTTP disk cache once', async () => {
+  const { PERIOD_VERSION } = await import('../engine/period-api.mjs');
+  const dsSrc = readFileSync(new URL('../viewer/dayline-data-source.js', import.meta.url), 'utf8');
+  const bootSrc = readFileSync(new URL('../viewer/period/boot-fetch.js', import.meta.url), 'utf8');
+  assert.equal(/\bres\.clone\s*\(/.test(bootSrc), false);
+  assert.equal(/\bres\.clone\s*\(/.test(dsSrc), false);
+
+  const periodUrl = 'http://127.0.0.1:48721/api/period?broadcast=chzzk%3A991121&months=12';
+
+  const tdzRequests = [];
+  const tdzDeleted = [];
+  const tdzBox = {
+    location: new URL('http://127.0.0.1:48721/period/?broadcast=chzzk%3A991121'),
+    URL, URLSearchParams, Response, DOMException,
+    caches: {
+      async open() {
+        return {
+          async match() { return null; },
+          async put() {},
+          async delete(key) { tdzDeleted.push(String(key)); return true; },
+        };
+      },
+    },
+    __DAYLINE_PERIOD_BOOT__: {
+      href: periodUrl,
+      promise: Promise.resolve({ _pv: PERIOD_VERSION - 2, compact: 1, corpusRevision: 'old', broadcasts: [] }),
+    },
+    fetch: async (url, opts) => {
+      tdzRequests.push({ url: String(url), cache: opts?.cache });
+      return Response.json({ _pv: PERIOD_VERSION, compact: 1, corpusRevision: 'fresh', broadcasts: [] });
+    },
+  };
+  tdzBox.window = tdzBox;
+  vm.runInNewContext(dsSrc, tdzBox);
+  const tdzDs = tdzBox.DaylineDataSource.createDataSource({ basePath: '', fetch: tdzBox.fetch });
+  const recovered = await tdzDs.fetchPeriod({ search: '?broadcast=chzzk%3A991121', isTimeline: false });
+  assert.equal(recovered._pv, PERIOD_VERSION);
+  assert.equal(recovered.corpusRevision, 'fresh');
+  assert.equal(tdzRequests.length, 1);
+  assert.equal(tdzRequests[0].cache, 'no-cache');
+  assert.ok(tdzDeleted.length >= 1);
+
+  const bootRequests = [];
+  const storedEntries = new Map();
+  const idleTasks = [];
+  const bootBox = {
+    location: new URL('http://127.0.0.1:48721/period/?broadcast=chzzk%3A991121'),
+    URL, URLSearchParams, Response,
+    requestIdleCallback: fn => idleTasks.push(fn),
+    localStorage: { getItem: () => '', setItem() {} },
+    caches: {
+      async open() {
+        return {
+          async match(key) { return storedEntries.get(String(key))?.clone?.() || null; },
+          async put(key, res) { storedEntries.set(String(key), res); },
+          async delete(key) { return storedEntries.delete(String(key)); },
+        };
+      },
+    },
+    fetch: async (url, opts) => {
+      bootRequests.push({ url: String(url), cache: opts?.cache });
+      if (opts?.cache === 'no-cache') {
+        return Response.json({ _pv: PERIOD_VERSION, compact: 1, corpusRevision: 'fresh-pv', broadcasts: [] }, {
+          headers: { 'X-Corpus-Revision': 'fresh-pv', ETag: `W/"dl-pv${PERIOD_VERSION}-ok"` },
+        });
+      }
+      return Response.json({ _pv: PERIOD_VERSION - 2, compact: 1, corpusRevision: 'stale-pv', broadcasts: [] }, {
+        headers: { 'X-Corpus-Revision': 'stale-pv', ETag: 'W/"dl-old"' },
+      });
+    },
+  };
+  bootBox.window = bootBox;
+  vm.runInNewContext(bootSrc, bootBox);
+  vm.runInNewContext(dsSrc, bootBox);
+  const ds2 = bootBox.DaylineDataSource.createDataSource({ basePath: '', fetch: bootBox.fetch });
+  const bootRecovered = await ds2.fetchPeriod({ search: '?broadcast=chzzk%3A991121', isTimeline: false });
+  assert.equal(bootRecovered._pv, PERIOD_VERSION);
+  assert.equal(bootRecovered.corpusRevision, 'fresh-pv');
+  assert.deepEqual(bootRequests.map(r => r.cache), ['default', 'no-cache']);
+  for (const fn of idleTasks.splice(0)) await fn();
+  await new Promise(resolve => setImmediate(resolve));
+  const cachedJson = await storedEntries.get(periodUrl)?.json();
+  assert.equal(cachedJson?._pv, PERIOD_VERSION);
+});
