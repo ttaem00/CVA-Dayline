@@ -1184,26 +1184,42 @@ export function isYoutubeRateLimitOrBotError(text = '') {
   return /\bHTTP(?: Error)?\s*(?:429|403)\b|too many requests|rate[._ -]?limit|unusual[._ -]?traffic|not a bot|confirm you(?:'re| are) not a bot|\/sorry\/|g-recaptcha|봇이|로봇|비정상적인\s*트래픽|자동화된/i.test(msg);
 }
 
-export function extractYoutubeLikeCountFromWatchHtml(html = '') {
+export function hasExplicitZeroLikeUiEvidence(html = '') {
+  const src = String(html || '');
+  if (!src) return false;
+  if (/"likeCountIfIndifferentNumber"\s*:\s*(?:"0"|\{\s*"simpleText"\s*:\s*"0"\s*\})/.test(src)) return true;
+  if (/"factoidRenderer"\s*:\s*\{[\s\S]{0,320}?"accessibilityText"\s*:\s*"(?:좋아요\s*0\s*개|0\s*likes?|no\s*likes)"/i.test(src)) return true;
+  if (/"toggleButtonRenderer"[\s\S]{0,600}?"accessibility(?:Data)?"[\s\S]{0,240}?"label"\s*:\s*"(?:좋아요\s*0\s*개|0\s*likes?|no\s*likes)"/i.test(src)) return true;
+  return false;
+}
+
+export function extractYoutubeLikeCountFromWatchHtml(html = '', { viewCount = null } = {}) {
   const src = String(html || '');
   if (!src) return null;
+  const indifferent = src.match(/"likeCountIfIndifferentNumber"\s*:\s*(?:"([\d,]+)"|\{\s*"simpleText"\s*:\s*"([\d,]+)"\s*\})/);
+  if (indifferent) {
+    const parsed = parseObservedCount(indifferent[1] || indifferent[2], { allowZero: true });
+    if (parsed != null && parsed > 0) return parsed;
+    if (parsed === 0) return 0;
+  }
+  const factoidCount = src.match(/"factoidRenderer"\s*:\s*\{[\s\S]{0,320}?"accessibilityText"\s*:\s*"(?:좋아요\s*([\d,]+)\s*개|([\d,]+)\s*likes?)"/i);
+  if (factoidCount) {
+    const parsed = parseObservedCount(factoidCount[1] || factoidCount[2], { allowZero: true });
+    if (parsed != null && parsed > 0) return parsed;
+    if (parsed === 0) return 0;
+  }
+  const hasExplicitZero = hasExplicitZeroLikeUiEvidence(src);
+  if (hasExplicitZero) return 0;
   for (const re of [
     /"likeCount"\s*:\s*"(\d+)"/,
     /"likeCount"\s*:\s*(\d+)\b/,
-    /"likeCountIfIndifferentNumber"\s*:\s*"(\d+)"/,
   ]) {
     const m = src.match(re);
     if (m) {
       const parsed = parseObservedCount(m[1], { allowZero: true });
-      if (parsed != null) return parsed;
+      if (parsed != null && parsed > 0) return parsed;
+      if (parsed === 0) return (viewCount === 0 || hasExplicitZero) ? 0 : null;
     }
-  }
-  const factoidZero = src.match(/"factoidRenderer"\s*:\s*\{[\s\S]{0,320}?"accessibilityText"\s*:\s*"(?:좋아요\s*0\s*개|no likes)"/i);
-  if (factoidZero) return 0;
-  const factoidCount = src.match(/"factoidRenderer"\s*:\s*\{[\s\S]{0,320}?"accessibilityText"\s*:\s*"(?:좋아요\s*([\d,]+)\s*개|([\d,]+)\s*likes?)"/i);
-  if (factoidCount) {
-    const parsed = parseObservedCount(factoidCount[1] || factoidCount[2], { allowZero: true });
-    if (parsed != null) return parsed;
   }
   return null;
 }
@@ -1271,8 +1287,16 @@ export function parseYoutubePlayerResponseHtml(html, videoId) {
   const viewRaw = details.viewCount ?? micro.viewCount;
   const viewCount = parseObservedCount(viewRaw, { allowZero: true });
   const likeRaw = details.likeCount ?? micro.likeCount;
-  const parsedLike = parseObservedCount(likeRaw, { allowZero: true });
-  const likeCount = parsedLike ?? extractYoutubeLikeCountFromWatchHtml(html);
+  const rawParsedLike = parseObservedCount(likeRaw, { allowZero: true });
+  const htmlLike = extractYoutubeLikeCountFromWatchHtml(html, { viewCount });
+  let likeCount = null;
+  if (rawParsedLike != null && rawParsedLike > 0) {
+    likeCount = rawParsedLike;
+  } else if (htmlLike != null) {
+    likeCount = htmlLike;
+  } else if (rawParsedLike === 0 && (viewCount === 0 || hasExplicitZeroLikeUiEvidence(html))) {
+    likeCount = 0;
+  }
   const description = String(details.shortDescription || micro?.description?.simpleText || '').trim();
   const title = String(details.title || micro?.title?.simpleText || videoId).trim();
 
@@ -1384,7 +1408,7 @@ export async function enrichYoutubeVideoPublicMetadata(videoId, {
         : (parsed?.publishedDateFallback || '');
       const fallbackViewCount = parseObservedCount(info?.view_count, { allowZero: parsed?.viewCount === 0 });
       const resolvedViewCount = fallbackViewCount ?? (parsed?.viewCount ?? null);
-      const fallbackLikeCount = parseObservedCount(info?.like_count, { allowZero: parsed?.likeCount === 0 || info?.like_count === 0 });
+      const fallbackLikeCount = parseObservedCount(info?.like_count, { allowZero: resolvedViewCount === 0 || parsed?.likeCount === 0 });
       const resolvedLikeCount = fallbackLikeCount ?? (parsed?.likeCount ?? null);
       return {
         unavailable: false,

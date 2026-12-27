@@ -1910,14 +1910,21 @@ export function resolveEffectiveMaxAudioSources({
   maxAudioSources = 12,
   recapWindow = null,
   runnerBlocked = false,
+  noSourceVtt = false,
 } = {}) {
   const cap = Number(maxAudioSources);
   if (!(cap > 0)) return 0;
   if (recapWindow) {
     if (runnerBlocked) {
-      return cap >= 8 ? 16 : cap;
+      return cap >= 8 ? Math.max(16, cap) : cap;
     }
-    return recapWindow.automatic ? Math.min(4, cap) : Math.min(8, cap);
+    if (recapWindow.automatic) {
+      return Math.min(4, cap);
+    }
+    if (noSourceVtt) {
+      return cap >= 8 ? Math.max(16, cap) : cap;
+    }
+    return Math.min(16, cap);
   }
   if (runnerBlocked && cap >= 8) {
     return Math.max(16, cap);
@@ -1925,13 +1932,36 @@ export function resolveEffectiveMaxAudioSources({
   return cap;
 }
 
+export function resolvePerEditAudioDownloadCap({
+  isShort = false,
+  hasDirectHint = false,
+  topRankScore = 0,
+  queueLength = 1,
+  effMaxAudioSources = 16,
+} = {}) {
+  const budget = Math.max(1, Number(effMaxAudioSources) || 16);
+  const qLen = Math.max(1, Number(queueLength) || 1);
+  const crowded = qLen >= Math.max(4, Math.ceil(budget * 0.5));
+  if (isShort) {
+    return (hasDirectHint || topRankScore >= 45) && !crowded ? 2 : 1;
+  }
+  if (hasDirectHint) {
+    return crowded ? 2 : Math.min(3, Math.max(2, Math.ceil(budget / 6)));
+  }
+  if (crowded) {
+    return topRankScore >= 45 ? 2 : 1;
+  }
+  return Math.min(3, Math.max(2, Math.ceil(budget / 6)));
+}
+
 export async function runRecapCaptions(workspaceDir, {
   from, end, nowMs, rootDir, fetchFn, runner, toolsDir, resume = false, automatic = false, sweepStartedAt,
   includeReviewEdits = false, reviewedEditIds, hostHeldHintsByEditId = null, restrictedVideoIds = [], youtubeCacheDir,
-  enableAudio = true, maxAudioSources = 8, audioCacheDir = '', noToolDownloads = false,
+  enableAudio = true, maxAudioSources = undefined, audioCacheDir = '', noToolDownloads = false,
 } = {}) {
+  const effMaxAudio = maxAudioSources === undefined ? (automatic ? 8 : 16) : maxAudioSources;
   const result = await runVodMatchVtt(workspaceDir, {
-    rootDir, nowMs, fetch: fetchFn, enableAudio, maxAudioSources, audioCacheDir,
+    rootDir, nowMs, fetch: fetchFn, enableAudio, maxAudioSources: effMaxAudio, audioCacheDir,
     recapWindow: { from, end, resume, automatic, sweepStartedAt, runner, toolsDir, includeReviewEdits, reviewedEditIds, hostHeldHintsByEditId, restrictedVideoIds, youtubeCacheDir, noToolDownloads },
     skipDownload: true, incremental: true,
   });
@@ -3732,7 +3762,8 @@ export async function runVodMatchVtt(workspaceDir, {
       && enableAudio !== false
       && maxAudioSources > 0
       && (recapWindow ? (typeof fetch === 'function' && !recapWindow.noToolDownloads) : !skipDownload);
-    const effMaxAudioSources = resolveEffectiveMaxAudioSources({ maxAudioSources, recapWindow, runnerBlocked });
+    const noSourceVtt = !youtubeVodChannelId || (replaysWithVtt + chzzkCuesLoaded) === 0;
+    const effMaxAudioSources = resolveEffectiveMaxAudioSources({ maxAudioSources, recapWindow, runnerBlocked, noSourceVtt });
     const ffmpegAvailable = allowStage2Audio ? await probeFfmpegAvailable() : await probeFfmpegAvailable().catch(() => false);
     const unwrapYtDlpPath = (val) => {
       if (!val) return '';
@@ -3984,7 +4015,14 @@ export async function runVodMatchVtt(workspaceDir, {
         if (!matched.length && audioSourceDownloads < effMaxAudioSources && uncachedRefs.length > 0) {
           const prevLen = srcEntries.length;
           let addedForEdit = 0;
-          const perEditDownloadCap = edit.isShort ? 2 : 4;
+          const hasDirectHint = hints.length > 0 || Boolean(targetedDates?.size) || nomBkSet.size > 0;
+          const perEditDownloadCap = resolvePerEditAudioDownloadCap({
+            isShort: Boolean(edit.isShort),
+            hasDirectHint,
+            topRankScore: Number(uncachedRefs[0]?.rankScore || 0),
+            queueLength: audioQueue.length,
+            effMaxAudioSources,
+          });
           for (const ref of uncachedRefs) {
             if (audioSourceDownloads >= effMaxAudioSources || addedForEdit >= perEditDownloadCap) break;
             const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier, { cacheOnly: false });

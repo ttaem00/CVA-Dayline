@@ -242,19 +242,17 @@ function checkHostQuotes(packet, item, video, candidates, allBroadcasts, targets
   const {meta, title, publishedOn} = video;
   const prior = packet.edits?.get(item.videoId) || packet.replays?.get(item.videoId);
   const qNorm = q => String(q || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, '');
-  const cited = (q, texts, minLenOverride = 4) => {
+  const cited = (q, texts, minLenOverride = null) => {
     if (typeof q !== 'string' || q.length > 180) return false;
+    const minLen = minLenOverride ?? (/[가-힣]{2,}/u.test(q) ? 2 : 4);
     const stripped = q.replace(/[^\p{L}\p{N}]/gu, '');
-    if (stripped.length < minLenOverride || !/\p{L}/u.test(q)) return false;
+    if (stripped.length < minLen || !/\p{L}/u.test(q)) return false;
     const nq = qNorm(q);
-    if (nq.length < minLenOverride || genericSubject.test(nq)) return false;
+    if (nq.length < minLen || genericSubject.test(nq)) return false;
     if (texts.some(t => t?.includes(q))) return true;
     return texts.some(t => qNorm(t).includes(nq));
   };
-  const citedBroadcastGame = (q, texts) => {
-    const minLen = /[가-힣]{2,}/u.test(String(q || '')) ? 2 : 4;
-    return cited(q, texts, minLen);
-  };
+  const citedBroadcastGame = (q, texts) => cited(q, texts);
   const isValidEditTarget = (video.videoKind === 'youtube_edit' || video.videoKind === 'youtube_short') && (!streamer.youtubeChannelId || video.channelId === streamer.youtubeChannelId);
   const isValidReplayTarget = video.videoKind === 'youtube_full_replay' && (
     (streamer.youtubeVodChannelId && video.channelId === streamer.youtubeVodChannelId) ||

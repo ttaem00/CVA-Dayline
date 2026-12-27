@@ -105,9 +105,21 @@ function timelineRow(event, vod, repeatedTitle) {
   } else {
     const caption = node('div', 'timeline-event-heading');
     const image = node('img', 'content-image');
-    if(event.fallback && event.image!==event.fallback) image.addEventListener('error',()=>image.src=event.fallback,{once:true});
-    image.src = event.image;
+    const cleanImg = typeof event.image === 'string' ? event.image.trim() : '';
+    const cleanFb = typeof event.fallback === 'string' ? event.fallback.trim() : '';
     image.alt = '';
+    if (!cleanImg && !cleanFb) {
+      image.removeAttribute?.('src');
+      image.hidden = true;
+    } else {
+      const initial = cleanImg || cleanFb;
+      if (/^https?:\/\//i.test(initial)) image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', () => {
+        if (cleanImg && cleanFb && image.getAttribute('src') === cleanImg && cleanFb !== cleanImg) image.src = cleanFb;
+        else { image.removeAttribute?.('src'); image.hidden = true; }
+      });
+      image.src = initial;
+    }
     const text = node('div', '');
     const titleOnly = event.kind === 'title' && event.title;
     text.append(activityLabel(event),node('strong', '', titleOnly || event.name));
