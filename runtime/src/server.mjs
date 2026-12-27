@@ -87,7 +87,7 @@ const MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
-const HEAD_BOOT_CSP_HASH = "'sha256-DNmaNjj7V9573Sk7pF0Dun619j4f6/FCr3HbGeWoCg4='";
+const HEAD_BOOT_CSP_HASH = "'sha256-Ph9UaJazyaP34G+Yc8hMAe1HrF1fVlV1UIoXGhQipIM='";
 
 export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -459,6 +459,7 @@ export async function startDaylineServer({
 
   let boundPort = port;
   const responseCache = new Map();
+  let cachedChzzkTrackChoice = { key: '', expiresAt: 0, value: null };
   const staticCache = new Map();
   const invalidateAfterStudioWrite = async (refreshTax = false) => {
     responseCache.clear();
@@ -608,6 +609,7 @@ export async function startDaylineServer({
             return sendJson(res, 200, { ok: true, ...status }, {}, req);
           }
           if (url.pathname === '/api/studio/automation/status' && req.method === 'GET') {
+            const isLightPoll = url.searchParams.get('includeCounts') === '0';
             const status = getAutomationOverview(workspace, { store, liveServerRunning: true });
             const recapCounts = (() => {
               try {
@@ -618,16 +620,59 @@ export async function startDaylineServer({
                 };
               } catch { return null; }
             })();
-            if (url.searchParams.get('includeCounts') === '0') {
-              return sendJson(res, 200, { ...(await status), ...(recapCounts ? { recapCounts } : {}) }, {}, req);
+            const latestCfgForTrack = await readLatestWsCfg();
+            const hasYoutubeReplayChannel = Boolean(latestCfgForTrack?.streamer?.youtubeVodChannelId);
+            const streamerTrackKey = `${latestCfgForTrack?.streamer?.channelId || ''}:${latestCfgForTrack?.streamer?.youtubeChannelId || ''}:${latestCfgForTrack?.streamer?.youtubeVodChannelId || ''}`;
+            const needsChzzkChoice = !hasYoutubeReplayChannel && Boolean(latestCfgForTrack?.streamer?.channelId && latestCfgForTrack?.streamer?.youtubeChannelId);
+            let chzzkOnlyMatchChoice = null;
+            if (needsChzzkChoice) {
+              if (isLightPoll) {
+                if (cachedChzzkTrackChoice.value && cachedChzzkTrackChoice.key.endsWith(':' + streamerTrackKey)) {
+                  chzzkOnlyMatchChoice = cachedChzzkTrackChoice.value;
+                }
+              } else {
+                const rev = await readRevision();
+                const trackCacheKey = `${rev}:${streamerTrackKey}`;
+                if (cachedChzzkTrackChoice.key === trackCacheKey && Date.now() < cachedChzzkTrackChoice.expiresAt) {
+                  chzzkOnlyMatchChoice = cachedChzzkTrackChoice.value;
+                } else {
+                  chzzkOnlyMatchChoice = await import('./vodmatch-assist.mjs').then(async ({ planLocalSttVodMatch }) => {
+                    const pAll = await planLocalSttVodMatch(workspace, { months: 12, sttScope: 'all', rootDir, store });
+                    return {
+                      hasYoutubeReplayChannel: false,
+                      recommended: 'record_ai',
+                      playableChzzkVodCount: pAll.playableChzzkVodCount,
+                      expiredOrMissingVodCount: pAll.expiredOrMissingVodCount,
+                      adultVodCount: pAll.adultVodCount,
+                      totalPlayableHours: pAll.totalPlayableHours,
+                      estimatedWhisperGpuHours: pAll.estimatedWhisperGpuHours,
+                      estimatedWhisperCpuHours: pAll.estimatedWhisperCpuHours,
+                      nominatedPlayableCount: pAll.nominatedPlayableCount,
+                      nominatedHours: pAll.nominatedPlayableHours,
+                      warningKo: pAll.warningKo,
+                    };
+                  }).catch(() => null);
+                  cachedChzzkTrackChoice = { key: trackCacheKey, expiresAt: Date.now() + 60_000, value: chzzkOnlyMatchChoice };
+                }
+              }
+            }
+            const trackFields = {
+              hasYoutubeReplayChannel,
+              ...(chzzkOnlyMatchChoice ? { chzzkOnlyMatchChoice } : {}),
+            };
+            if (isLightPoll) {
+              return sendJson(res, 200, { ...(await status), ...trackFields, ...(recapCounts ? { recapCounts } : {}) }, {}, req);
             }
             const [autoStatus, overview] = await Promise.all([
               status,
-              readLatestWsCfg().then((latestCfg) => engine.studioApi.getStudioOverview(store.DB, new URLSearchParams(), {
-                streamerName: latestCfg?.streamer?.name || 'Creator',
+              Promise.resolve(engine.studioApi.getStudioOverview(store.DB, new URLSearchParams(), {
+                streamerName: latestCfgForTrack?.streamer?.name || 'Creator',
               })),
             ]);
-            return sendJson(res, 200, { ...autoStatus, counts: overview.counts, ...(recapCounts ? { recapCounts } : {}) }, {}, req);
+            return sendJson(res, 200, { ...autoStatus, ...trackFields, counts: overview.counts, ...(recapCounts ? { recapCounts } : {}) }, {}, req);
+          }
+          if (req.method === 'POST') {
+            cachedChzzkTrackChoice.expiresAt = 0;
           }
           if (req.method !== 'POST') {
             return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' }, { Allow: 'GET, POST' }, req);

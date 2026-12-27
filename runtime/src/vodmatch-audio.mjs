@@ -486,11 +486,11 @@ export async function downloadWithParallelRange(url, destPath, {
   fetchFn = globalThis.fetch,
   headers = {},
   expectedTotalBytes = 0,
-  chunkBytes = 8 * 1024 * 1024,
-  concurrency = 5,
+  chunkBytes = 2 * 1024 * 1024,
+  concurrency = 8,
   maxBytes = MAX_AUDIO_BYTES,
   timeoutMs = 180_000,
-  chunkTimeoutMs = 25_000,
+  chunkTimeoutMs = 45_000,
 } = {}) {
   const baseHeaders = { 'User-Agent': 'Mozilla/5.0', ...headers };
   const deadline = Date.now() + timeoutMs;
@@ -520,7 +520,7 @@ export async function downloadWithParallelRange(url, destPath, {
       : baseHeaders;
     const resp = await fetchFn(url, {
       headers: reqHeaders,
-      signal: AbortSignal.timeout(Math.min(15_000, Math.max(5000, deadline - Date.now()))),
+      signal: AbortSignal.timeout(Math.min(60_000, Math.max(10_000, deadline - Date.now()))),
     });
     if (resp.status !== 200 && resp.status !== 206) throw new Error(`AUDIO_HTTP_${resp.status}`);
     const fh = await open(destPath, 'w');

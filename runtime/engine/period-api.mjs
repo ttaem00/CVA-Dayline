@@ -2870,6 +2870,15 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   }
 
   // Build activities/events array
+  const taxStorySet = new Set(channelPack.taxonomy?.timelineStoryEventIds || []);
+  const taxServerSet = new Set(channelPack.taxonomy?.timelineServerEventIds || []);
+  const taxTourneySet = new Set(channelPack.taxonomy?.timelineTournamentEventIds || []);
+  const taxCollabSet = new Set([
+    ...(channelPack.taxonomy?.timelineCollabEventIds || []),
+    ...(channelPack.taxonomy?.canonicalCollabIds || []),
+  ]);
+  const taxWatchSet = new Set(channelPack.taxonomy?.watchpartyActivityIds || []);
+  const CHALLENGE_STORY_ARC_RE = /(?:엔딩|진엔딩|스피드런|클리어\s*도전|하드코어.*도전|보스.*도전|모드\s*도전|조립\s*도전|\d+\s*성\s*도전|업보\s*청산\s*도전|본편)(?!.*(?:골드|플레|다이아|마스터|챌린저|티어|솔랭|랭크))/i;
   const events = [];
   for (const row of activitiesRes.results) {
     const rawMembers = membershipsByActivityId.get(row.activity_id) || [];
@@ -2963,13 +2972,37 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     const stripServerOp = text => String(text || '').replace(/\s*서버 운영/g, '').trim();
     const rawAliases = safeJsonParse(row.aliases_json, []);
     const actSourceIds = safeJsonParse(row.source_ids_json, []);
-    const isWatchpartyActivity = Array.isArray(actSourceIds) && actSourceIds.includes('watchparty');
-    const isStoryActivity = Array.isArray(actSourceIds) && actSourceIds.includes('story');
+    const isWatchpartyActivity = taxWatchSet.has(row.activity_id)
+      || (Array.isArray(actSourceIds) && actSourceIds.includes('watchparty'));
+    const isChallengeStoryArc = row.activity_type === 'event'
+      && !isWatchpartyActivity
+      && !taxServerSet.has(row.activity_id)
+      && !taxTourneySet.has(row.activity_id)
+      && !taxCollabSet.has(row.activity_id)
+      && Array.isArray(actSourceIds)
+      && (actSourceIds.includes('auto_extracted') || actSourceIds.includes('agent_curated'))
+      && CHALLENGE_STORY_ARC_RE.test(row.title || '');
+    const isStoryActivity = !isWatchpartyActivity && (
+      row.activity_type === 'story'
+      || taxStorySet.has(row.activity_id)
+      || (Array.isArray(actSourceIds) && (actSourceIds.includes('story') || /^story-/.test(row.activity_id)))
+      || isChallengeStoryArc
+    );
+    const resolvedActivityType = row.activity_type === 'tournament' ? 'tournament'
+      : row.activity_type === 'server' ? 'server'
+      : row.activity_type === 'collab' ? 'collab'
+      : isStoryActivity ? 'story'
+      : row.activity_type;
+    const resolvedKind = resolvedActivityType === 'tournament' ? '대회'
+      : resolvedActivityType === 'server' ? '서버'
+      : resolvedActivityType === 'collab' ? '합방'
+      : resolvedActivityType === 'story' ? '스토리'
+      : '이벤트';
     events.push({
       id: row.activity_id,
       title: stripServerOp(row.title) || row.title,
-      kind: row.activity_type === 'tournament' ? '대회' : row.activity_type === 'server' ? '서버' : row.activity_type === 'collab' ? '합방' : '이벤트',
-      activityType: row.activity_type,
+      kind: resolvedKind,
+      activityType: resolvedActivityType,
       sourceIds: Array.isArray(actSourceIds) ? actSourceIds : [],
       ...(isWatchpartyActivity ? { isWatchparty: true } : {}),
       ...(isStoryActivity ? { isStory: true } : {}),
@@ -2984,6 +3017,21 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   }
 
   // Build standalone/connected YouTube edits list (long-form) and Shorts list (included by default unless opted out).
+  const broadcastsByLocalDate = new Map();
+  const broadcastByVodNo = new Map();
+  for (const b of broadcasts) {
+    if (b.originalVodId && !broadcastByVodNo.has(String(b.originalVodId))) {
+      broadcastByVodNo.set(String(b.originalVodId), b);
+    }
+    if (!b.broadcastDate) continue;
+    if (!broadcastsByLocalDate.has(b.broadcastDate)) broadcastsByLocalDate.set(b.broadcastDate, []);
+    broadcastsByLocalDate.get(b.broadcastDate).push(b);
+  }
+  const canonicalDayBroadcasts = (dateStr) => {
+    const all = broadcastsByLocalDate.get(dateStr) || [];
+    const regular = all.filter(b => !String(b.id || '').startsWith('record:youtube_replay:'));
+    return regular.length ? regular : all;
+  };
   const includeShorts = (options?.includeShorts ?? channelPack?.streamer?.includeShorts) !== false;
   const editCandidates = [];
   const shortCandidates = [];
@@ -3026,7 +3074,90 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
         editSeekUrl: `https://www.youtube.com/watch?v=${v.videoId}&t=${editSeekSec}s`
       };
     });
-    const relatedEntries = broadcastsByEditVideoId.get(v.videoId) || [];
+    const baseRelatedEntries = broadcastsByEditVideoId.get(v.videoId) || [];
+    let relatedEntries = baseRelatedEntries;
+    if (isShort && baseRelatedEntries.length === 0) {
+      const shortEntryByBroadcastId = new Map();
+      const shortIvByBId = new Map();
+      for (const iv of verifiedIntervals) {
+        const tb = (iv.broadcastId && broadcastLookupByKey.get(iv.broadcastId))
+          || (iv.sourcePlatform === 'chzzk' && iv.sourceVideoId ? broadcastByVodNo.get(String(iv.sourceVideoId)) : null)
+          || null;
+        if (!tb) continue;
+        if (!shortIvByBId.has(tb.id)) shortIvByBId.set(tb.id, { broadcast: tb, intervals: [] });
+        shortIvByBId.get(tb.id).intervals.push(iv);
+      }
+      for (const { broadcast: tb, intervals: ivList } of shortIvByBId.values()) {
+        const hasSessionInf = ivList.some(x => x.assemblyRevision === 'vtt-8gram-replay-session-inferred-v2');
+        const primaryTier = ivList.find(x => x.attributionTier && x.attributionTier !== 'partial_interval_only' && x.attributionTier !== 'interval_only_clip')?.attributionTier
+          || ivList[0]?.attributionTier || null;
+        shortEntryByBroadcastId.set(tb.id, {
+          broadcast: tb,
+          edit: {
+            matchStatus: (hasSessionInf || v.matchStatus === 'inferred') ? 'inferred' : 'verified_broadcast',
+            relationScope: hasSessionInf ? 'vodmatch_replay_session_inferred' : 'vodmatch_interval_verified',
+            intervalVerified: true,
+            attributionTier: primaryTier,
+            attribution: 'interval-only-not-whole-video',
+            verifiedIntervals: ivList,
+          },
+        });
+      }
+      const shortOwnGames = [...new Set(
+        (v._topicCategories || detectTextCategories(v.title))
+          .map(canonicalCategory)
+          .filter(c => c && c !== 'talk' && c !== '종합 게임')
+      )];
+      for (const rel of (v.relations || [])) {
+        if (rel.relation !== 'broadcast_edit') continue;
+        const evText = String(rel.evidence || '');
+        const explicitTargets = [];
+        for (const m of evText.matchAll(/target:(chzzk:[1-9]\d{0,19}|record:[^\s]+)/g)) {
+          const tKey = m[1];
+          const tb = broadcastLookupByKey.get(tKey) || (tKey.startsWith('chzzk:') ? broadcastByVodNo.get(tKey.slice(6)) : null);
+          if (tb) explicitTargets.push(tb);
+        }
+        let resolvedTargets = explicitTargets;
+        if (!resolvedTargets.length && rel.date) {
+          let dayHits = canonicalDayBroadcasts(rel.date);
+          if (dayHits.length > 1 && shortOwnGames.length > 0) {
+            const matched = dayHits.filter(b => shortOwnGames.some(g => (b.categories || []).map(canonicalCategory).includes(g)));
+            if (matched.length > 0 && matched.length < dayHits.length) dayHits = matched;
+          }
+          resolvedTargets = dayHits;
+        }
+        const isInferredRel = Boolean(v._inferredScope || v.matchStatus === 'inferred' || /inferred/i.test(evText));
+        const relScope = explicitTargets.length > 0
+          ? (isInferredRel ? (v._inferredScope || 'inferred_broadcast') : 'single_day_broadcast')
+          : (resolvedTargets.length > 1 ? 'same_day_shared' : (isInferredRel ? (v._inferredScope || 'inferred_broadcast') : 'single_day_broadcast'));
+        const relMatchStatus = isInferredRel
+          ? 'inferred'
+          : ((v.matchStatus === 'verified' || v.matchStatus === 'verified_broadcast') ? 'verified_broadcast' : 'date_only');
+        for (const tb of resolvedTargets) {
+          if (shortEntryByBroadcastId.has(tb.id)) continue;
+          shortEntryByBroadcastId.set(tb.id, {
+            broadcast: tb,
+            edit: {
+              matchStatus: relMatchStatus,
+              relationScope: relScope,
+              intervalVerified: false,
+              attributionTier: null,
+              attribution: 'same-day-unattributed',
+              verifiedIntervals: [],
+            },
+          });
+        }
+      }
+      relatedEntries = [...shortEntryByBroadcastId.values()];
+      if (relatedEntries.length === 1 && relatedEntries[0].edit.intervalVerified) {
+        relatedEntries[0].edit.attribution = 'single-broadcast-verified';
+        if (!relatedEntries[0].edit.attributionTier) relatedEntries[0].edit.attributionTier = 'single_broadcast_primary';
+      } else if (relatedEntries.length > 1) {
+        for (const entry of relatedEntries) {
+          entry.edit.attribution = 'multi-broadcast-shared';
+        }
+      }
+    }
     const relatedBroadcasts = relatedEntries.map(({ broadcast: b, edit: bEdit }) => {
       const firstReplay = b.links?.youtubeReplays?.[0] || null;
       return {
@@ -3240,7 +3371,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       : (hasAnySessionInferredIntervals
           ? 'inferred'
           : (isInferredEdit
-              ? (relatedBroadcasts.length > 1 ? 'multi_broadcast' : ((v.matchStatus === 'inferred' || v._inferredScope === 'inferred_activity') ? 'inferred' : 'date_only'))
+              ? ((v.matchStatus === 'inferred' || v._inferredScope === 'inferred_activity') ? 'inferred' : (relatedBroadcasts.length > 1 ? 'multi_broadcast' : 'date_only'))
               : (relatedBroadcasts.length
                   ? relatedBroadcasts[0].matchStatus
                   : (isPreCatalogLink
@@ -4475,6 +4606,7 @@ export function compactPeriodPayload(payload) {
       exactClockVerified,
       isKey,
       isContentKey,
+      agentStandaloneLocked,
       singleOwnerUnambiguous,
       ...rest
     } = cand;
@@ -4514,6 +4646,7 @@ export function compactPeriodPayload(payload) {
       ...(exactClockVerified ? { exactClockVerified: true } : {}),
       ...(isKey ? { isKey: true } : {}),
       ...(isContentKey ? { isContentKey: true } : {}),
+      ...(agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
       ...(singleOwnerUnambiguous ? { singleOwnerUnambiguous: true } : {}),
       ...(verifiedIntervals.length ? { verifiedIntervals: verifiedIntervals.map(iv => compactVerifiedInterval(iv, arTable)) } : {}),
       ...(relatedBroadcasts.length ? {

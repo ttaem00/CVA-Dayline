@@ -29,6 +29,9 @@ description: "치지직 및 유튜브 채널 주소로 1년 방송 달력·연�
 node "CLI" discover-channels --chzzk "<치지직주소>" --youtube "<본채널주소>"
 node "CLI" setup-youtube-key --workspace "W" --inspect
 ```
+- `hasYoutubeReplayChannel === false`(유튜브 풀 다시보기 채널 없음 · 치지직 다시보기 전용 Track B)이면 결과의 `chzzkOnlyMatchChoice`를 사용자에게 **2지선다**로 안내한다:
+  - **`[1] record_ai` (권장 기본 · 약 3~10분)**: 방송기록·제목·설명란 AI 문맥 매칭 + 최근 60일 AI 지목 후보 `1~3개` 경량 8kHz 오디오 대조. 답변이 없으면 이 안전 기본값으로 진행한다.
+  - **`[2] whisper` (`--stt-scope nominated` 또는 `all`, `--confirm-heavy-stt` 필수)**: 방송 분량·PC 사양에 따라 **어마어마한 시간(GPU 수~수십 시간, CPU 단독 수십 시간~수일)과 높은 CPU/GPU 점유율**이 들 수 있음을 사전 경고하고, 사용자가 명시 승인한 경우에만 실행한다. (비대화형에서 무단 자동 실행 절대 금지.)
 - `installed: false`이면(`--no-tool-downloads` 미지정 시) `--install-gcloud --inspect`로 작업공간 전용 `.tools/google-cloud-sdk`를 준비한다(전역 PATH 무변경).
 - 동일 계정·`dedicatedProjectId`(`cva-dayline-*`)의 유효한 `savedConsent`가 있으면 재사용한다. 없으면 기존 프로젝트를 건드리지 않는 **전용 무료 읽기 연결 자동 생성·재사용**을 1회 안내한다.
 - API 연결 불가·거부 시 별도 차단 없이 `--youtube-mode fast --no-youtube-prompt` 등으로 2~5순위 자동 폴백으로 진행한다.
@@ -53,7 +56,10 @@ node "CLI" recap --workspace "W" --chzzk "<치지직주소>" --youtube "<본채�
    - `"wave": "replays"`로 `W/state/annual-decisions.json`에 저장하고 `--existing --apply-review` 적용 뒤 `--existing --review`로 갱신한다.
 2. **Wave 2 (`packet.videos` + `channelDataProfile`)**:
    - `channelDataProfile`을 먼저 읽어 통계가 부족하면(`needs_content_curation`) 임의 점수를 만들지 말고 `broadcastCurations[].isKey` / `editCurations[].isKey`로 주요 회차를 정직하게 선별한다(필요 시 `runtime/prompts/scoring-profile-prompt.md`).
-   - 편집본 제목·설명과 **기간 내 전체 `broadcasts`**의 제목·`changes`·Wave 1 연결 다시보기 제목을 대조해 `matches`(`editQuote`·`broadcastQuotes` 각 4자 이상 원문 인용), `holds`(유력 후보 `nominatedBroadcastKeys`·대조군 `comparisonControlBroadcastKeys`·배제 사유 구체 기록), `broadcastCurations`(`games`·`contentType`·`coverCategory`·근거 기반 `displayTitle`)를 작성한다.
+   - 편집본 **및 쇼츠(`youtube_short`)**의 제목·설명(`description` 앞 600자)과 **기간 내 전체 `broadcasts`**의 제목·`changes`·Wave 1 연결 다시보기 제목을 대조해 `matches`(`editQuote`·`broadcastQuotes` 각 4자 이상 원문 인용), `holds`(유력 후보 `nominatedBroadcastKeys`·대조군 `comparisonControlBroadcastKeys`·배제 사유 구체 기록), `broadcastCurations`(`games`·`contentType`·`coverCategory`·근거 기반 `displayTitle`)를 작성한다.
+   - 다회차 시리즈 중 특정 일차가 불명확하면 억지로 하루를 배정하지 말고 `explicitActivityIds` + `seriesOnly: true`로 시리즈·활동에만 귀속한다.
+   - `【COVER】`, `Official M/V`, `Band Ver.`, `BGM`, `歌ってみた`, `Original Song`, `Teaser` 등 단독 음원/비방송 영상은 `standalone`으로 분리하되, `【활동명 LIVE CLIP】`처럼 실제 방송 무대·콘서트 라이브 클립은 제외하지 않고 원방송과 연결한다.
+   - 파형·자막 검증 없는 LLM 단독 매칭은 항상 `inferred`(추정 원방송, 가짜 타임스탬프 금지)로 유지한다. 핀포인트 VTT/8kHz 오디오 검증을 통과한 경우에만 `verified_broadcast`로 승격된다.
    - `--existing --apply-review "W/state/annual-decisions.json"` 적용 후 `review.editCoverage.missing === 0`과 `rejected`를 확인한다. (긴 큐는 `"partial": true`로 나눠 저장 가능.)
 3. **잔여 보류 자막 대조**: 캐시 VTT가 있으면 오프라인 `recap --workspace "W" --existing --match-captions --review`를 실행하고, `--auto-resume` 비실행·허용 시에만 온라인 `--fetch-captions --review`(묶음 최대 8건/3분)를 실행한다. 추가 근거가 생긴 항목만 `vodmatch-export` → `runtime/prompts/vodmatch-llm-assist-prompt.md` → `vodmatch-apply`로 반영한다.
 

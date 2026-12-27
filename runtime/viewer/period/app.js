@@ -517,8 +517,11 @@
       }
       return out;
     };
-    const inferredEdit = edit => library && edit?.matchStatus === "inferred";
-    const editLabel = (edit, label = "YouTube 편집본") => inferredEdit(edit) ? label + " · 추정 원방송" : label;
+    const standaloneEdit = edit => Boolean(edit?.agentStandaloneLocked || edit?.matchStatus === "standalone");
+    const inferredEdit = edit => library && !standaloneEdit(edit) && edit?.matchStatus === "inferred";
+    const editLabel = (edit, label = "YouTube 편집본") => standaloneEdit(edit)
+      ? label + " · 단독 영상"
+      : (inferredEdit(edit) ? label + " · 추정 원방송" : label);
     const editHookText = (e, primaryBroadcast = null) => {
       if (inferredEdit(e) && primaryBroadcast) return `추정 원방송 · ${dateLabel(primaryBroadcast.time)} ${stripChannelPrefix(viewerCopy(primaryBroadcast).title)}`;
       const curated = displayCopy.editText ? displayCopy.editText(e)?.hook : "";
@@ -1015,7 +1018,7 @@
       if (inList(tax.timelineTournamentEventIds) || ev?.kind === "대회" || ev?.type === "tournament") return { label: "대회", cls: "is-tournament" };
       if (inList(tax.timelineServerEventIds) || ev?.kind === "서버" || ev?.type === "server") return { label: "서버", cls: "is-server" };
       if (inList(tax.timelineCollabEventIds) || inList(tax.canonicalCollabIds) || ev?.kind === "합방" || ev?.type === "collab") return { label: "합방", cls: "is-collab" };
-      if (inList(tax.timelineStoryEventIds) || /^story-/.test(id) || ev?.type === "story") return { label: "스토리", cls: "is-story" };
+      if (inList(tax.timelineStoryEventIds) || /^story-/.test(id) || ev?.type === "story" || ev?.activityType === "story" || ev?.kind === "스토리" || Boolean(ev?.isStory)) return { label: "스토리", cls: "is-story" };
       if (/^arc-/.test(id)) return { label: "시즌", cls: "is-series" };
       const rawKind = String(ev?.kind || "").trim();
       return { label: rawKind && rawKind !== "이벤트" ? rawKind : "활동", cls: "is-event" };
@@ -1159,7 +1162,15 @@
           || a[0].localeCompare(c[0], "ko")
         );
       const noReplayCount = Math.max(0, bcasts.length - replayBcasts.length);
-      const linkedEditsCount = allEdits.filter(e => Boolean(e.broadcastId) || (Array.isArray(e.relatedBroadcasts) && e.relatedBroadcasts.length > 0)).length;
+      const broadcastEdits = allEdits.filter(e => !standaloneEdit(e));
+      const standaloneEdits = allEdits.filter(standaloneEdit);
+      const broadcastShorts = allShorts.filter(s => !standaloneEdit(s));
+      const standaloneShorts = allShorts.filter(standaloneEdit);
+      const standaloneTotal = standaloneEdits.length + standaloneShorts.length;
+      const linkedEditsCount = broadcastEdits.filter(e => Boolean(e.broadcastId) || (Array.isArray(e.relatedBroadcasts) && e.relatedBroadcasts.length > 0)).length;
+      const linkedShortsCount = broadcastShorts.filter(s => Boolean(s.broadcastId) || (Array.isArray(s.relatedBroadcasts) && s.relatedBroadcasts.length > 0)).length;
+      const linkedTotalCount = linkedEditsCount + linkedShortsCount;
+      const matchDenomCount = broadcastEdits.length + broadcastShorts.length;
       const totalEditViews = allEdits.reduce((acc, e) => acc + (Number(e.metrics?.views?.value) || 0), 0);
       const combinedViews = totalEditViews + totalReplayViews;
       const topGames = playableGames.slice(0, 6);
@@ -1209,8 +1220,12 @@
         replayBcasts.length > 0
           ? mkKpi("button", "보관된 다시보기", `${nf.format(replayBcasts.length)}편`, replayDetail, () => { cancelGestures(); applyVideoVersionMode("replay"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "chzzk")
           : mkKpi("div", "확인된 방송 기록", `${nf.format(bcasts.length)}건`, "보관된 다시보기 없음", null, "chzzk"),
-        mkKpi("button", "유튜브 하이라이트", `${nf.format(allEdits.length)}편`,
-          allShorts.length > 0 ? `쇼츠 ${nf.format(allShorts.length)}편 · 원방송 연결 ${nf.format(linkedEditsCount)}편` : `원방송 연결 ${nf.format(linkedEditsCount)}편 · 활동일 ${nf.format(daySet.size)}일`,
+        mkKpi("button", "유튜브 하이라이트", `${nf.format(broadcastEdits.length > 0 ? broadcastEdits.length : allEdits.length)}편`,
+          matchDenomCount === 0
+            ? (standaloneTotal > 0 ? `단독 영상 ${nf.format(standaloneTotal)}편 별도` : `활동일 ${nf.format(daySet.size)}일`)
+            : (broadcastShorts.length > 0
+                ? `쇼츠 ${nf.format(broadcastShorts.length)}편 · 원방송 연결 ${nf.format(linkedTotalCount)}/${nf.format(matchDenomCount)}편${standaloneTotal > 0 ? ` · 단독 ${nf.format(standaloneTotal)}편 별도` : ""}`
+                : `원방송 연결 ${nf.format(linkedEditsCount)}/${nf.format(broadcastEdits.length)}편${standaloneTotal > 0 ? ` · 단독 ${nf.format(standaloneTotal)}편 별도` : ` · 활동일 ${nf.format(daySet.size)}일`}`),
           () => { cancelGestures(); applyVideoVersionMode("youtube"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "youtube"),
         mkKpi("button", "누적 영상 조회수", combinedViews > 0 ? `${compactNf.format(combinedViews)}회` : `${nf.format(daySet.size)}일 기록`,
           combinedViews > 0 ? `유튜브 ${compactNf.format(totalEditViews)} · 다시보기 ${compactNf.format(totalReplayViews)}` : "조회수 수집 기록 없음",
@@ -1353,7 +1368,7 @@
 
       if (activeEvents.length) {
         const evBlock = el("div", "recap-stage-block");
-        const isServerStory = it => ["server", "story"].includes(it.ev.activityType) || it.kindCls === "is-server" || it.kindCls === "is-story";
+        const isServerStory = it => ["server", "story"].includes(it.ev.activityType) || it.ev.kind === "서버" || it.ev.kind === "스토리" || Boolean(it.ev.isStory) || it.kindCls === "is-server" || it.kindCls === "is-story";
         const isTournament = it => it.ev.activityType === "tournament" || it.kindCls === "is-tournament";
         const isCollabOrWatch = it => !isServerStory(it) && !isTournament(it);
         const corePrioritySort = (a, b) => {
@@ -4078,7 +4093,7 @@
             isoDate:dDesc?.isoDate||dStr||e.publishedDate||"",
             title:stripChannelPrefix(e.title),
             why:editHookText(e, primaryB),
-            kindLabel:isShortItem?"YouTube 쇼츠":editLabel(e,"YouTube 편집 영상"),
+            kindLabel:editLabel(e,isShortItem?"YouTube 쇼츠":"YouTube 편집 영상"),
             kindCls:"is-edit",
             playBtnCls:"is-yt-edit",
             playIcon:"youtube",
@@ -5096,6 +5111,8 @@
             actions.append(el("span","unavailable-link",`${inferredEdit(e)?"추정 원방송":"원방송"} ${e.broadcastDate.replaceAll("-",".")} · 다시보기 미업로드`));
           }else if(isPartialClipOnly){
             actions.append(el("span","unavailable-link","일부 구간 자막 일치 · 대표 원방송 미확정"));
+          }else if(standaloneEdit(e)){
+            actions.append(el("span","unavailable-link","단독 영상 · 방송 외 업로드"));
           }else{
             if (!library) actions.append(el("span","unavailable-link","원방송 연결 확인 중"));
           }
@@ -5922,7 +5939,7 @@
           meta: dateBadge,
           primaryCat: (e.ownCategories || e.categories || []).find(c => c && c !== "talk") || (info.primaryBroadcast?.categories || []).find(c => c && c !== "talk") || "",
           thumbUrl,
-          kindLabel: isShortItem ? "YouTube 쇼츠" : editLabel(e),
+          kindLabel: editLabel(e, isShortItem ? "YouTube 쇼츠" : "YouTube 편집본"),
           kindCls: "is-yt",
           playBtnCls: "is-yt-edit",
           playIcon: "youtube",

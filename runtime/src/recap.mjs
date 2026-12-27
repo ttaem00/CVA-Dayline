@@ -561,24 +561,23 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     }
   }
   let runner;
-  if (!pausedUntil && fetchFn === globalThis.fetch && !scanYoutube &&
+  if (fetchFn === globalThis.fetch && !scanYoutube &&
       (streamer.youtubeChannelId || streamer.youtubeVodChannelId) &&
-      (syncVideos || flags['fetch-captions'])) {
+      (syncVideos || flags['fetch-captions'] || flags['match-captions'])) {
     const isApiProvider = options.provider === 'youtube_api';
+    const wantScanFallback = !pausedUntil && syncVideos && !isApiProvider;
     runner = await installedYtDlp();
     if (runner) sources.youtubeTool = 'installed';
-    else {
+    else if (!flags['no-tool-downloads']) {
       try {
-        runner = await workspaceYtDlp(paths.root, {allowDownload: Boolean(toolsDir)});
+        runner = await workspaceYtDlp(paths.root, { allowDownload: Boolean(toolsDir || !flags['no-tool-downloads']) });
         if (runner) sources.youtubeTool = 'workspace';
       } catch {
-        if (!isApiProvider) {
+        if (wantScanFallback) {
           const allowShorts = Boolean(options.includeShorts ?? streamer?.includeShorts ?? false);
           sources.youtubeTool = 'direct_script';
-          if (syncVideos) {
-            options.directScriptMode = true;
-            scanYoutube = params => scanYoutubeChannelTabsDirectHtml({ ...params, fetchFn, includeShorts: allowShorts });
-          }
+          options.directScriptMode = true;
+          scanYoutube = params => scanYoutubeChannelTabsDirectHtml({ ...params, fetchFn, includeShorts: allowShorts });
           warnings.push('yt-dlp를 준비하지 못해 3순위 내장 스크립트 직접 수집(공개 채널 탭 ytInitialData + Watch Player 파서)으로 전환합니다.');
         }
       }
@@ -587,7 +586,7 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
       sources.youtubeToolVersion = runner.version;
       sources.youtubeToolDownloaded = Boolean(runner.downloaded);
       if (runner.offlineFallback) warnings.push('도구 업데이트를 확인할 수 없어 검증된 기존 버전으로 수집합니다.');
-      if (!isApiProvider) {
+      if (wantScanFallback) {
         const allowShorts = Boolean(options.includeShorts ?? streamer?.includeShorts ?? false);
         scanYoutube = params => scanYoutubeChannelTabsKeyless({ ...params, ...runner, includeShorts: allowShorts });
       }
@@ -788,6 +787,7 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         automatic, sweepStartedAt, includeReviewEdits: review, restrictedVideoIds,
         reviewedEditIds,
         hostHeldHintsByEditId,
+        noToolDownloads: Boolean(flags['no-tool-downloads']),
         fetchFn: flags['match-captions'] || providerBlocked || catalogBusy ? null : fetchFn,
       });
       warnings.push(...captions.warnings);
@@ -894,11 +894,12 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     const shouldAutoCurate = flags['auto-curate'] === true || (!flags['no-auto-curate'] && Boolean(flags.chzzk || flags.records) && !flags['agent-review']);
     if (shouldAutoCurate) {
       try {
+        const captionsAlreadyRan = Boolean(sources.captions && !sources.captions.skipped);
         sources.autoCurate = await runAutoCurate(paths.root, {
           llm: String(flags.llm || 'auto').trim().toLowerCase(),
           skipSync: true,
-          skipVodmatch: Boolean(flags['skip-vodmatch']),
-          runVodmatch: !flags['skip-vodmatch'],
+          skipVodmatch: Boolean(flags['skip-vodmatch'] || captionsAlreadyRan),
+          runVodmatch: !flags['skip-vodmatch'] && !captionsAlreadyRan,
           full: true,
           rootDir,
           nowMs,
@@ -976,8 +977,91 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     }
     const highlights = featuredIds.slice(0, 3).map(id => broadcasts.find(b => b.id === id)).filter(Boolean)
       .map(b => ({ date: b.broadcastDate, title: b.displayTitle || b.title }));
+    // Track B (Chzzk-only replay channel): surface explicit record_ai vs Whisper choice UX.
+    // NEVER auto-run Whisper non-TTY; require explicit --confirm-heavy-stt confirmation.
+    const hasYoutubeReplayChannel = Boolean(streamer.youtubeVodChannelId);
+    let chzzkOnlyMatchChoice = null;
+    let sttPlanAll = null;
+    let sttPlanNominated = null;
+    let whisperResult = null;
+    let selectedChzzkMatchMode = String(flags['chzzk-match-mode'] || 'record_ai').trim().toLowerCase();
+    let selectedSttScope = String(flags['stt-scope'] || 'nominated').trim().toLowerCase() === 'all' ? 'all' : 'nominated';
+    if (!hasYoutubeReplayChannel && streamer.channelId && streamer.youtubeChannelId) {
+      try {
+        const { planLocalSttVodMatch, runLocalSttVodMatch } = await import('./vodmatch-assist.mjs');
+        sttPlanNominated = await planLocalSttVodMatch(paths.root, { months: 12, sttScope: 'nominated', rootDir, nowMs });
+        sttPlanAll = await planLocalSttVodMatch(paths.root, { months: 12, sttScope: 'all', rootDir, nowMs });
+        chzzkOnlyMatchChoice = {
+          hasYoutubeReplayChannel: false,
+          recommended: 'record_ai',
+          selectedMode: selectedChzzkMatchMode,
+          sttScope: selectedSttScope,
+          playableChzzkVodCount: sttPlanAll.playableChzzkVodCount,
+          expiredOrMissingVodCount: sttPlanAll.expiredOrMissingVodCount,
+          adultVodCount: sttPlanAll.adultVodCount,
+          totalPlayableHours: sttPlanAll.totalPlayableHours,
+          estimatedWhisperGpuHours: sttPlanAll.estimatedWhisperGpuHours,
+          estimatedWhisperCpuHours: sttPlanAll.estimatedWhisperCpuHours,
+          nominatedPlayableCount: sttPlanNominated.candidateBroadcastCount,
+          nominatedHours: sttPlanNominated.totalPlayableHours,
+          warningKo: sttPlanAll.warningKo,
+          options: ['record_ai', 'whisper_nominated', 'whisper_all'],
+        };
+        if (selectedChzzkMatchMode !== 'whisper' && !flags['chzzk-match-mode'] && Boolean(process.stdin?.isTTY && process.stdout?.isTTY) && !automatic && !flags['no-youtube-prompt'] && fetchFn === globalThis.fetch) {
+          const readline = await import('node:readline/promises');
+          const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+          try {
+            console.log(`\n[CVA-Dayline Track B] ${sttPlanAll.warningKo}`);
+            console.log('1) 방송기록 · AI 문맥 + 경량 8kHz 오디오 (권장 기본값 · 약 3~10분)');
+            console.log(`2) 로컬 Whisper 정밀 전사 (후보 우선 ${sttPlanNominated.candidateBroadcastCount}편 / 전체 ${sttPlanAll.playableChzzkVodCount}편 · 어마어마한 시간/점유율 주의!)`);
+            const ans = String(await rl.question('선택 [1/2, Enter=1]: ')).trim() || '1';
+            if (ans === '2') {
+              const scopeAns = String(await rl.question('Whisper 범위 [1=유력 후보 우선(권장), 2=전체 전수, Enter=1]: ')).trim() || '1';
+              selectedSttScope = scopeAns === '2' ? 'all' : 'nominated';
+              const confirmAns = String(await rl.question('정말 장시간 로컬 Whisper 전사를 시작할까요? [y/N]: ')).trim().toLowerCase();
+              if (confirmAns === 'y' || confirmAns === 'yes') {
+                selectedChzzkMatchMode = 'whisper';
+                flags['confirm-heavy-stt'] = true;
+              } else {
+                console.log('취소되었습니다. 권장 기본값 [1] record_ai로 계속합니다.');
+              }
+            }
+          } finally {
+            rl.close();
+          }
+        }
+        if (selectedChzzkMatchMode === 'whisper') {
+          if (!flags['confirm-heavy-stt']) {
+            warnings.push(sttPlanNominated.warningKo);
+            whisperResult = { ok: false, blocked: true, reason: 'HEAVY_STT_CONFIRMATION_REQUIRED', confirmFlag: '--confirm-heavy-stt' };
+          } else {
+            whisperResult = await runLocalSttVodMatch(paths.root, {
+              confirmHeavyStt: true,
+              months: 12,
+              sttScope: selectedSttScope,
+              maxBroadcasts: flags['max-broadcasts'] !== undefined ? Number(flags['max-broadcasts']) : 10,
+              sttCommand: flags['stt-cmd'] ? String(flags['stt-cmd']) : (process.env.CVA_DAYLINE_STT_CMD || ''),
+              rootDir,
+              nowMs,
+            });
+          }
+        } else {
+          warnings.push(`치지직 다시보기 전용 채널 감지: 권장 기본값 record_ai로 진행했습니다 (재생 가능 VOD ${sttPlanAll.playableChzzkVodCount}편, 만료·미보관 ${sttPlanAll.expiredOrMissingVodCount}편, 19+ ${sttPlanAll.adultVodCount}편). 정밀 Whisper 전사는 --chzzk-match-mode whisper --stt-scope nominated --confirm-heavy-stt 로 명시 실행하세요.`);
+        }
+        if (chzzkOnlyMatchChoice) {
+          chzzkOnlyMatchChoice.selectedMode = selectedChzzkMatchMode;
+          chzzkOnlyMatchChoice.sttScope = selectedSttScope;
+        }
+      } catch (err) {
+        warnings.push(`Track B 선택 안내 준비 중 오류: ${String(err?.message || 'TRACK_B_PLAN_FAILED')}`);
+      }
+    }
+
     return {
       ok: true, warnings, sources,
+      hasYoutubeReplayChannel,
+      ...(chzzkOnlyMatchChoice ? { chzzkOnlyMatchChoice } : {}),
+      ...(whisperResult ? { whisper: whisperResult } : {}),
       ...(sources.captions?.vodmatchSummary ? { vodmatchSummary: sources.captions.vodmatchSummary } : {}),
       ...(youtubeResume ? { youtubeResume } : {}), ...(reviewReport ? { review: reviewReport, ...(reviewReport.reviewStatus ? { reviewStatus: reviewReport.reviewStatus } : {}) } : {}), status: broadcasts.length ? 'ready' : 'no_records', streamer: streamer.name,
       workspace: paths.root, ...range, timeZone: 'Asia/Seoul', broadcasts: broadcasts.length,

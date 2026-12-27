@@ -9,11 +9,9 @@ import {
 } from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
-import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, parseCompilationCalendarWindow, parseVttCues } from './vodmatch-vtt.mjs';
+import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, isStandaloneMusicOrOffstream, parseCompilationCalendarWindow, parseVttCues, verifyPinpointEditCandidates } from './vodmatch-vtt.mjs';
+import { extractYoutubeBroadcastClues } from './vodmatch-lite.mjs';
 
-const EXPLICIT_STANDALONE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|\boriginal\s*song\b|\bofficial\s*mv\b|커버\s*곡|노래\s*커버|공지\s*영상|\bQ\s*&\s*A\b/i;
-const AD_STANDALONE_RE = /\[\s*광고\s*\]|단독\s*광고|숙제\s*광고/i;
-const UNCERTAIN_MATCH_REASON_RE = /미확인|모호|불명|후보\s*없음|찾을\s*수\s*없|불확실/i;
 const GENERIC_RANK_CATEGORIES = new Set(['talk', '저스트채팅', '소통', '종합게임', '기타', '미분류']);
 const GENERIC_RANK_TOKENS = new Set(['방송', '다시보기', '하이라이트', '편집', '영상', '게임', '오늘', '진짜', '레전드', '클립', '핫클립', '저챗', '소통', 'talk']);
 
@@ -32,12 +30,8 @@ function extractRankTokens(text) {
   return out;
 }
 
-export function isExplicitStandaloneEdit(title = '', reason = '') {
-  const titleText = String(title || '');
-  const reasonText = String(reason || '');
-  if (EXPLICIT_STANDALONE_RE.test(titleText)) return true;
-  if (UNCERTAIN_MATCH_REASON_RE.test(reasonText)) return false;
-  return EXPLICIT_STANDALONE_RE.test(reasonText) || AD_STANDALONE_RE.test(titleText) || AD_STANDALONE_RE.test(reasonText);
+export function isExplicitStandaloneEdit(title = '', reason = '', { activityNames = [] } = {}) {
+  return isStandaloneMusicOrOffstream(title, { reason, activityNames });
 }
 
 const VALID_INPUT_TYPES = new Set(['tournament', 'server', 'collab', 'story', 'event', 'watchparty']);
@@ -410,7 +404,7 @@ export async function exportCurationCorpus(workspaceDir, {
           .filter((b) => !b.withdrawn)
           .slice()
           .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-          .slice(0, Math.max(maxBroadcasts, 40))
+          .slice(0, Math.min(Math.max(10, Number(maxBroadcasts) || 25), 25))
           .map((b) => ({
             broadcastKey: b.broadcastKey,
             startAt: b.startAt, endAt: b.endAt, managerLocked: b.managerLocked,
@@ -450,6 +444,7 @@ export async function exportCurationCorpus(workspaceDir, {
       }
     }
 
+    const activeActivityNames = (actRows || []).map((a) => String(a.title || '').trim()).filter(Boolean);
     const toEdit = (v) => {
       let meta = {};
       try { meta = JSON.parse(v.metadata_json || '{}'); } catch { meta = {}; }
@@ -459,23 +454,29 @@ export async function exportCurationCorpus(workspaceDir, {
       const sameDayCount = primaryDate ? (sameDayCounts.get(primaryDate) || 0) : 0;
       const compWin = parseCompilationCalendarWindow(v.title || '', v.published_on || '');
       const isCalendarWindowCompilation = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
-      const effectivelyStandaloneLocked = meta.agentStandaloneLocked === true && !isCalendarWindowCompilation && isExplicitStandaloneEdit(v.title || '', '');
+      const isShort = v.video_kind === 'youtube_short' || Boolean(meta.isShort);
+      const effectivelyStandaloneLocked = meta.agentStandaloneLocked === true && !isCalendarWindowCompilation && isExplicitStandaloneEdit(v.title || '', '', { activityNames: activeActivityNames });
       const isAlreadyMatchedStatus = ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(matchStatus);
-      const needsBroadcastMatch = v.video_kind === 'youtube_edit'
+      const isSeriesOnlyAttributed = meta.seriesAttributed === true && Array.isArray(meta.explicitActivityIds) && meta.explicitActivityIds.length > 0;
+      const needsBroadcastMatch = (v.video_kind === 'youtube_edit' || isShort)
         && meta.managerLocked !== true
         && !effectivelyStandaloneLocked
         && !meta.intervalVerified
         && !isAlreadyMatchedStatus
+        && !isSeriesOnlyAttributed
         && (!hasEditLinkSet.has(v.video_id) || matchStatus === 'unmatched' || (matchStatus === 'date_only' && sameDayCount > 1));
+      const description = String(meta.description || '').replace(/\r\n/g, '\n').trim().slice(0, 600);
       return {
         videoId: v.video_id,
         videoKind: v.video_kind,
+        isShort,
         publishedOn: v.published_on || '',
         broadcastDates: bDates,
         matchStatus,
         agentStandaloneLocked: meta.agentStandaloneLocked === true,
         needsBroadcastMatch,
         title: v.title || '',
+        ...(description ? { description } : {}),
         durationSeconds: meta.durationSeconds ?? null,
         topicHint: typeof meta.topicHint === 'string' ? meta.topicHint : '',
         explicitCategories: Array.isArray(meta.explicitCategories) ? meta.explicitCategories : [],
@@ -485,9 +486,10 @@ export async function exportCurationCorpus(workspaceDir, {
       };
     };
     const needsReview = (v) => (
-      v.videoKind === 'youtube_edit'
+      (v.videoKind === 'youtube_edit' || v.isShort)
       && !v.managerLocked
       && !excludedEditSet.has(v.videoId)
+      && !isExplicitStandaloneEdit(v.title || '', '', { activityNames: activeActivityNames })
       && (
         ((!String(v.topicHint || '').trim() || !v.explicitCategories.length) && v.curationSource !== 'llm' && !v.agentStandaloneLocked)
         || v.needsBroadcastMatch
@@ -501,7 +503,7 @@ export async function exportCurationCorpus(workspaceDir, {
     const query = store.DB.prepare(
       `SELECT video_id, title, published_on, video_kind, match_status, metadata_json
        FROM dayline_archive_videos
-       WHERE platform = 'youtube' AND ${incremental ? "video_kind = 'youtube_edit'" : "video_kind IN ('youtube_edit', 'youtube_full_replay')"}
+       WHERE platform = 'youtube' AND ${incremental ? "video_kind IN ('youtube_edit', 'youtube_short')" : "video_kind IN ('youtube_edit', 'youtube_short', 'youtube_full_replay')"}
          AND COALESCE(playback_status, '') <> 'withdrawn'
          AND COALESCE(match_status, '') <> 'held'
          AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
@@ -531,28 +533,55 @@ export async function exportCurationCorpus(workspaceDir, {
         multiScene: isComp,
         sceneWindows: isComp ? 16 : 10,
       });
-      const editDates = new Set(Array.isArray(ed.broadcastDates) ? ed.broadcastDates : []);
+      const clueInfo = extractYoutubeBroadcastClues({
+        videoKind: ed.videoKind,
+        title: ed.title,
+        description: ed.description || '',
+        publishedOn: pubOn,
+      });
+      const editDates = new Set([
+        ...(Array.isArray(ed.broadcastDates) ? ed.broadcastDates : []),
+        ...(Array.isArray(clueInfo?.explicitDates) ? clueInfo.explicitDates : []),
+      ]);
+      // Force-include explicit YYYY-MM-DD / YYYY.MM.DD / YYYY년 MM월 DD일 clues from the first 600 chars of description
+      // strictly as candidate ranking hints (never as automatic links).
+      const descClueText = String(ed.description || '').normalize('NFKC');
+      for (const m of descClueText.matchAll(/(?<![\d./-])(20\d{2})([.\-/])(\d{1,2})\2(\d{1,2})(?![\d./-])/g)) {
+        const y = Number(m[1]), mo = Number(m[3]), da = Number(m[4]);
+        if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+          const iso = `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+          if (!pubOn || iso <= pubOn) editDates.add(iso);
+        }
+      }
+      for (const m of descClueText.matchAll(/(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/g)) {
+        const y = Number(m[1]), mo = Number(m[2]), da = Number(m[3]);
+        if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+          const iso = `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+          if (!pubOn || iso <= pubOn) editDates.add(iso);
+        }
+      }
       const editCats = new Set(
         (Array.isArray(ed.explicitCategories) ? ed.explicitCategories : [])
           .map(normRankCat)
           .filter((c) => c && !GENERIC_RANK_CATEGORIES.has(c)),
       );
-      const editTokens = extractRankTokens(`${ed.title || ''} ${ed.topicHint || ''} ${transcriptExcerpt.slice(0, 300)}`);
+      const editTokens = extractRankTokens(`${ed.title || ''} ${ed.description ? String(ed.description).slice(0, 300) : ''} ${ed.topicHint || ''} ${transcriptExcerpt.slice(0, 300)}`);
       const eligibleCandidates = allBroadcasts.filter((b) => {
         if (!inRange(b.date) || b.withdrawn || isScheduleOrFragmentBroadcast(b)) return false;
         if (pubOn && b.date > pubOn) return false;
+        if (editDates.has(b.date)) return true;
         if (useCompWin) {
           return b.date >= compWin.startDate && b.date <= compWin.endDate;
         }
         if (Number.isFinite(pubMs)) {
           const bMs = Date.parse(`${b.date}T00:00:00+09:00`);
-          if (Number.isFinite(bMs) && (pubMs - bMs) > 120 * 86_400_000) return false;
+          if (Number.isFinite(bMs) && (pubMs - bMs) > 90 * 86_400_000) return false;
         }
         return true;
       });
       const scored = eligibleCandidates.map((b) => {
         let score = 0;
-        if (editDates.has(b.date)) score += 100;
+        if (editDates.has(b.date)) score += 120;
         if (editCats.size) {
           const bCats = new Set(
             [b.category, ...(Array.isArray(b.changes) ? b.changes.map((c) => c?.category) : [])]
@@ -576,7 +605,7 @@ export async function exportCurationCorpus(workspaceDir, {
           for (const tok of editTokens) {
             if (bTokens.has(tok)) {
               overlap += 10;
-              if (overlap >= 50) break;
+              if (overlap >= 60) break;
             }
           }
           score += overlap;
@@ -584,7 +613,7 @@ export async function exportCurationCorpus(workspaceDir, {
         return { b, score };
       });
       scored.sort((a, b) => (b.score - a.score) || String(b.b.date).localeCompare(String(a.b.date)));
-      const limit = useCompWin ? 35 : 25;
+      const limit = useCompWin ? 35 : 30;
       const shortlistTruncated = scored.length > limit;
       const candidateBroadcasts = scored
         .slice(0, limit)
@@ -593,11 +622,12 @@ export async function exportCurationCorpus(workspaceDir, {
           date: b.date,
           title: b.title,
           category: b.category,
-          ...(b.changes?.length ? { changes: b.changes.map((c) => c.title || c.category).filter(Boolean).slice(0, 5) } : {}),
+          ...(b.changes?.length ? { changes: b.changes.map((c) => c.title || c.category).filter(Boolean).slice(0, 6) } : {}),
           ...(b.lokiSummary ? { lokiHeadline: b.lokiSummary.headline || b.lokiSummary.title || '' } : {}),
         }));
       return {
         ...ed,
+        ...(editDates.size ? { extractedDates: [...editDates].sort() } : {}),
         shortlistTruncated,
         ...(useCompWin ? { compilationWindow: { startDate: compWin.startDate, endDate: compWin.endDate } } : {}),
         candidateBroadcasts,
@@ -623,8 +653,9 @@ export async function exportCurationCorpus(workspaceDir, {
       const members = membersByAct.get(a.activity_id) || [];
       // A recent export may have no titles at all for an older season.
       const unique = [...new Map(members.map((m) => [m.broadcastKey, m])).values()];
-      const sample = packOverviewOnly || unique.length <= 3
-        ? unique : [unique[0], unique[Math.floor(unique.length / 2)], unique.at(-1)];
+      const sample = packOverviewOnly
+        ? (unique.length <= 5 ? unique : [unique[0], unique[1], unique[Math.floor(unique.length / 2)], unique.at(-2), unique.at(-1)])
+        : (unique.length <= 3 ? unique : [unique[0], unique[Math.floor(unique.length / 2)], unique.at(-1)]);
       const examples = sample.map(({ broadcastKey, date }) => {
         const { title, category } = visibleByKey.get(broadcastKey);
         return { broadcastKey, date, title, category };
@@ -636,7 +667,8 @@ export async function exportCurationCorpus(workspaceDir, {
         examples,
         ...activityInfo(a),
         summary: a.summary || '',
-        members,
+        members: packOverviewOnly ? members.slice(0, 24) : members,
+        ...(packOverviewOnly && members.length > 24 ? { totalMembers: members.length } : {}),
       };
     });
 
@@ -685,18 +717,29 @@ export async function exportCurationCorpus(workspaceDir, {
         const b = allBroadcasts[i];
         if (!inRange(b.date) || b.withdrawn || b.managerLocked || known.has(b.broadcastKey)) continue;
         if (!packOverviewOnly && !categories.has(b.category)) continue;
-        relatedBroadcasts.push({
-          broadcastKey: b.broadcastKey, date: b.date, category: b.category, title: b.title,
-          ...(b.changes?.length ? { changes: b.changes, omittedChanges: b.omittedChanges } : {}),
-          ...(b.gameChapters?.length ? { gameChapters: b.gameChapters } : {}),
-          ...(b.gameEvidence ? { gameEvidence: b.gameEvidence, reviewedGames: b.reviewedGames } : {}),
-          ...(b.verifiedReplays ? { verifiedReplays: b.verifiedReplays } : {}),
-        });
-        if (!packOverviewOnly && relatedBroadcasts.length === 20) break;
+        if (packOverviewOnly) {
+          const changeTitles = [...new Set((b.changes || []).map((c) => c?.title).filter((t) => t && t !== b.title))].slice(0, 3);
+          relatedBroadcasts.push({
+            broadcastKey: b.broadcastKey,
+            date: b.date,
+            category: b.category,
+            title: b.title,
+            ...(changeTitles.length ? { changeTitles } : {}),
+          });
+        } else {
+          relatedBroadcasts.push({
+            broadcastKey: b.broadcastKey, date: b.date, category: b.category, title: b.title,
+            ...(b.changes?.length ? { changes: b.changes, omittedChanges: b.omittedChanges } : {}),
+            ...(b.gameChapters?.length ? { gameChapters: b.gameChapters } : {}),
+            ...(b.gameEvidence ? { gameEvidence: b.gameEvidence, reviewedGames: b.reviewedGames } : {}),
+            ...(b.verifiedReplays ? { verifiedReplays: b.verifiedReplays } : {}),
+          });
+        }
+        if (relatedBroadcasts.length >= (packOverviewOnly ? 120 : 20)) break;
       }
     }
     const candidateSignals = {
-      ...(packOverviewOnly && evidence.series.length ? { channelEpisodes: evidence.series } : {}),
+      ...(packOverviewOnly && evidence.series.length ? { channelEpisodes: evidence.series.slice(0, 40) } : {}),
       // Do not let a batch boundary hide a prior game segment or an excluded session.
       relatedBroadcasts,
       bracketTags: [...bracketClusters.values()]
@@ -826,6 +869,10 @@ export async function applyCuratedActivities(workspaceDir, {
   inputPath = '',
   payload = null,
   replaceAuto = true,
+  pinpointVerify = true,
+  verifyPinpointFn = null,
+  ytDlpBin = '',
+  allowPinpointDownload = true,
   rootDir = undefined,
   nowMs = Date.now(),
 } = {}) {
@@ -1267,6 +1314,13 @@ export async function applyCuratedActivities(workspaceDir, {
           ? [...new Set(arr.map((x) => String(x || '').trim().slice(0, 80)).filter(Boolean))].slice(0, limit)
           : null
       );
+      const activeActNamesForGuard = [...new Set([
+        ...[...existingActById.values()].map((a) => String(a?.title || '').trim()),
+        ...normalized.map((a) => String(a?.title || '').trim()),
+      ].filter(Boolean))];
+      const runPinpoint = typeof verifyPinpointFn === 'function'
+        ? verifyPinpointFn
+        : (pinpointVerify ? verifyPinpointEditCandidates : null);
       for (const ec of editCurations) {
         const videoId = String(ec?.videoId || '').trim();
         if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) continue;
@@ -1296,7 +1350,7 @@ export async function applyCuratedActivities(workspaceDir, {
           || ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(found.matchStatus)
         );
         const validMatched = [];
-        const confidenceAccepted = matchConfidence === 'high' || (isCalendarWindowCompilation && matchConfidence === 'medium');
+        const confidenceAccepted = matchConfidence === 'high' || matchConfidence === 'medium' && isCalendarWindowCompilation;
         if (confidenceAccepted && !isImmutableMatch) {
           const seenKeys = new Set();
           for (const rawKey of rawMatchedKeys) {
@@ -1316,41 +1370,116 @@ export async function applyCuratedActivities(workspaceDir, {
           && (!found.publishedOn || r.date <= found.publishedOn)
         ));
         const clearStaleCompilationLock = isCalendarWindowCompilation && found.meta?.agentStandaloneLocked === true;
+        const isStandaloneMusic = isExplicitStandaloneEdit(found.title || '', matchReason, { activityNames: activeActNamesForGuard });
         const setStandaloneLock = matchConfidence === 'none'
           && !isCalendarWindowCompilation
           && !hasCompCandidatesInWindow
           && !isImmutableMatch
           && ec?.shortlistTruncated !== true
-          && isExplicitStandaloneEdit(found.title || '', matchReason);
+          && isStandaloneMusic;
+        const seriesAttributedOnly = validMatched.length === 0
+          && !setStandaloneLock
+          && Boolean(explicitActs?.length)
+          && (matchConfidence === 'none' || ec?.seriesOnly === true || Boolean(ec?.explicitActivityIds?.length));
         if (!topicHint && !hasIsKeyFlag && !roleLabel && !whyWatch && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock && !clearStaleCompilationLock) {
           continue;
         }
         let nextMatchStatus = found.matchStatus;
+        let nextMatchProof = found.meta?.matchProof || '';
         let nextBroadcastDates = Array.isArray(found.meta?.broadcastDates) ? found.meta.broadcastDates : [];
+        let nextBroadcastKeys = Array.isArray(found.meta?.broadcastKeys) ? found.meta.broadcastKeys : [];
         const compilationEdit = isCompilationEditTitle(found.title);
         if (validMatched.length > 0) {
-          nextBroadcastDates = [...new Set(validMatched.map((m) => m.date))].sort();
-          nextMatchStatus = (compilationEdit || validMatched.length > 1 || nextBroadcastDates.length > 1) ? 'multi_broadcast' : 'verified_broadcast';
-          statements.push(store.DB.prepare(
-            `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
-          ).bind(videoId));
-          const cleanReason = (matchReason || 'llm').replace(/[^\w\uAC00-\uD7A3:_-]+/g, '_');
-          const keysByDate = new Map();
-          for (const m of validMatched) {
-            if (!keysByDate.has(m.date)) keysByDate.set(m.date, []);
-            keysByDate.get(m.date).push(m.broadcastKey);
+          // Layer 2 Pinpoint Verification: NEVER promote unverified LLM guesses to verified_broadcast!
+          let pinpointRes = null;
+          if (runPinpoint && !isStandaloneMusic) {
+            try {
+              pinpointRes = await runPinpoint(workspaceDir, {
+                editVideoId: videoId,
+                candidateBroadcastKeys: validMatched.slice(0, 3).map((m) => m.broadcastKey),
+                rootDir,
+                ytDlpBin,
+                allowDownload: allowPinpointDownload,
+                isShort: Boolean(found.meta?.isShort),
+                maxCandidates: 3,
+              });
+            } catch {
+              pinpointRes = null;
+            }
           }
-          for (const [dt, bKeys] of keysByDate.entries()) {
-            const targetTags = bKeys.map((k) => `target:${k}`).join(' ');
+          const verifiedMatches = (pinpointRes?.verified && Array.isArray(pinpointRes.matches) && pinpointRes.matches.length > 0)
+            ? pinpointRes.matches.filter((m) => m?.broadcastKey && m?.broadcastDate)
+            : [];
+          if (verifiedMatches.length > 0) {
+            nextBroadcastDates = [...new Set(verifiedMatches.map((m) => m.broadcastDate))].sort();
+            nextBroadcastKeys = [...new Set(verifiedMatches.map((m) => m.broadcastKey))];
+            nextMatchStatus = (verifiedMatches.length > 1 || nextBroadcastDates.length > 1) ? 'multi_broadcast' : 'verified_broadcast';
+            nextMatchProof = `pinpoint_${pinpointRes.method || 'audio'}`;
             statements.push(store.DB.prepare(
-              `INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
-               VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
-               ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence`,
-            ).bind(videoId, dt, `https://www.youtube.com/watch?v=${videoId}`, `${targetTags} llm_curation_match:${cleanReason}`));
+              `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
+            ).bind(videoId));
+            for (const vm of verifiedMatches) {
+              statements.push(store.DB.prepare(
+                `INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+                 VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
+                 ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence`,
+              ).bind(videoId, vm.broadcastDate, `https://www.youtube.com/watch?v=${videoId}`, `target:${vm.broadcastKey} pinpoint_${pinpointRes.method || 'audio'}:score:${vm.meanScore ?? 0}`));
+              for (const iv of (Array.isArray(vm.intervals) ? vm.intervals : [])) {
+                const ivId = `pp_${createHash('sha1').update(`${videoId}:${vm.sourceVideoId}:${iv.editStartSec}:${iv.sourceStartSec}`).digest('hex').slice(0, 16)}`;
+                statements.push(store.DB.prepare(`
+                  INSERT INTO dayline_vodmatch_intervals
+                    (interval_id, edit_platform, edit_video_id, source_platform, source_video_id, broadcast_id,
+                     source_id, reference_asset_id, edit_start_sec, edit_end_sec, source_start_sec, source_end_sec,
+                     attribution_tier, assembly_job_id, assembly_revision, media_signature, status, updated_at)
+                  VALUES (?, 'youtube', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'cva-dayline-pinpoint', 'v3.0', ?, 'verified', ?)
+                  ON CONFLICT(interval_id) DO NOTHING
+                `).bind(
+                  ivId,
+                  videoId,
+                  vm.sourcePlatform || 'youtube',
+                  vm.sourceVideoId || '',
+                  vm.broadcastKey,
+                  `pinpoint-${pinpointRes.method || 'audio'}`,
+                  `${vm.sourcePlatform || 'youtube'}:${vm.sourceVideoId || ''}`,
+                  Number(iv.editStartSec || 0),
+                  Number(iv.editEndSec || 0),
+                  Number(iv.sourceStartSec || 0),
+                  Number(iv.sourceEndSec || 0),
+                  verifiedMatches.length > 1 ? 'multi_broadcast_segments' : 'single_broadcast_primary',
+                  `${pinpointRes.method || 'audio'}:score:${vm.meanScore ?? 0}`,
+                  nowIso,
+                ));
+              }
+            }
+          } else {
+            // Strictly save unverified LLM-only match as `inferred` with NO fabricated intervals.
+            nextBroadcastDates = [...new Set(validMatched.map((m) => m.date))].sort();
+            nextBroadcastKeys = [...new Set(validMatched.map((m) => m.broadcastKey))];
+            nextMatchStatus = 'inferred';
+            nextMatchProof = 'llm_curation_inferred';
+            statements.push(store.DB.prepare(
+              `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
+            ).bind(videoId));
+            const cleanReason = (matchReason || 'llm').replace(/[^\w\uAC00-\uD7A3:_-]+/g, '_');
+            const keysByDate = new Map();
+            for (const m of validMatched) {
+              if (!keysByDate.has(m.date)) keysByDate.set(m.date, []);
+              keysByDate.get(m.date).push(m.broadcastKey);
+            }
+            for (const [dt, bKeys] of keysByDate.entries()) {
+              const targetTags = bKeys.map((k) => `target:${k}`).join(' ');
+              statements.push(store.DB.prepare(
+                `INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+                 VALUES ('youtube', ?, ?, 'broadcast_edit', ?, ?)
+                 ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence`,
+              ).bind(videoId, dt, `https://www.youtube.com/watch?v=${videoId}`, `${targetTags} llm_curation_inferred:${cleanReason}`));
+            }
           }
         } else if (setStandaloneLock) {
           nextBroadcastDates = [];
+          nextBroadcastKeys = [];
           nextMatchStatus = 'unmatched';
+          nextMatchProof = 'standalone_music_or_offstream';
           statements.push(store.DB.prepare(
             `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ? AND relation = 'broadcast_edit'`,
           ).bind(videoId));
@@ -1373,9 +1502,17 @@ export async function applyCuratedActivities(workspaceDir, {
           ...(explicitActs?.length ? { explicitActivityIds: explicitActs } : {}),
           ...(excludedActs?.length ? { excludedActivityIds: excludedActs } : {}),
           ...(validMatched.length > 0
-            ? { broadcastDates: nextBroadcastDates, matchStatus: nextMatchStatus, agentStandaloneLocked: false }
+            ? {
+                broadcastDates: nextBroadcastDates,
+                broadcastKeys: nextBroadcastKeys,
+                matchStatus: nextMatchStatus,
+                matchProof: nextMatchProof,
+                agentStandaloneLocked: false,
+                ...(nextMatchProof.startsWith('pinpoint_') ? { intervalVerified: true } : {}),
+              }
             : (clearStaleCompilationLock ? { agentStandaloneLocked: false } : {})),
-          ...(setStandaloneLock ? { broadcastDates: [], matchStatus: 'unmatched', agentStandaloneLocked: true } : {}),
+          ...(seriesAttributedOnly ? { seriesAttributed: true } : {}),
+          ...(setStandaloneLock ? { broadcastDates: [], broadcastKeys: [], matchStatus: 'unmatched', matchProof: nextMatchProof, agentStandaloneLocked: true, standaloneKind: 'music_or_offstream' } : {}),
           curationSource: nextCuration?.curationSource || 'llm',
         };
         statements.push(store.DB.prepare(

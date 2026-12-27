@@ -102,7 +102,10 @@
     if (isTimeline) {
       out.set("months", "12");
     } else {
-      const hasExplicitWindow = q.has("months") || q.has("viewStart") || qFrom || q.has("month");
+      const vs = Number(q.get("viewStart")), ve = Number(q.get("viewEnd"));
+      const isAnnualViewSpan = !q.has("months") && !qFrom && !q.has("month")
+        && Number.isFinite(vs) && Number.isFinite(ve) && (ve - vs) > 90 * 86_400_000;
+      const hasExplicitWindow = q.has("months") || (q.has("viewStart") && !isAnnualViewSpan) || qFrom || q.has("month");
       const qMonths = q.has("months") ? Number(q.get("months")) : (hasExplicitWindow ? NaN : 12);
       if ([1, 3, 6, 12].includes(qMonths)) out.set("months", String(qMonths));
     }
@@ -274,6 +277,7 @@
         shortRecommendationScore: cand.shortRecommendationScore != null && Number.isFinite(Number(cand.shortRecommendationScore)) ? Number(cand.shortRecommendationScore) : null,
         replayRecommendationScore: cand.replayRecommendationScore != null && Number.isFinite(Number(cand.replayRecommendationScore)) ? Number(cand.replayRecommendationScore) : null,
         ...(cand.isContentKey ? { isContentKey: true } : {}),
+        ...(cand.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
         ...(pubDate !== undefined ? { publishedDate: pubDate } : {}),
         url: vidUrl,
         thumbnailUrl: thumbUrl,
@@ -476,6 +480,7 @@
           ...(Array.isArray(cand?.excludedActivityIds) && cand.excludedActivityIds.length ? { excludedActivityIds: [...cand.excludedActivityIds] } : {}),
           ...(cand?.curationSource ? { curationSource: cand.curationSource } : {}),
           ...(cand?.managerLocked ? { managerLocked: true } : {}),
+          ...(cand?.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
           ...(cand?.editRecommendationScore != null ? { editRecommendationScore: cand.editRecommendationScore } : {}),
           ...(cand?.isKey ? { isKey: true } : {}),
           ...(cand?.isContentKey ? { isContentKey: true } : {}),

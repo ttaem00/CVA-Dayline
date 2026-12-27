@@ -9,19 +9,24 @@ import { exportStaticSite } from './export-static.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
 import { computeAndSaveQuantitativeCurations, runVodMatchLite } from './vodmatch-lite.mjs';
-import { runVodMatchVtt } from './vodmatch-vtt.mjs';
+import { isStandaloneMusicOrOffstream, runVodMatchVtt } from './vodmatch-vtt.mjs';
 
 async function healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks = true } = {}) {
   const store = await openDaylineStore(paths.root, { rootDir });
   try {
+    let activityNames = [];
+    try {
+      activityNames = store.sqlite.prepare(`SELECT title FROM dayline_activities WHERE withdrawn = 0`).all().map((a) => String(a.title || '').trim()).filter(Boolean);
+    } catch { activityNames = []; }
+
     const editRows = store.sqlite.prepare(
-      `SELECT v.video_id, v.title, v.match_status, v.metadata_json,
+      `SELECT v.video_id, v.title, v.video_kind, v.match_status, v.metadata_json,
               EXISTS (
                 SELECT 1 FROM dayline_archive_relations r
                 WHERE r.platform = 'youtube' AND r.video_id = v.video_id AND r.relation = 'broadcast_edit'
               ) AS has_edit_rel
          FROM dayline_archive_videos v
-        WHERE v.platform = 'youtube' AND v.video_kind = 'youtube_edit'
+        WHERE v.platform = 'youtube' AND v.video_kind IN ('youtube_edit', 'youtube_short')
           AND COALESCE(v.playback_status, '') <> 'withdrawn'
           AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
     ).all();
@@ -29,23 +34,37 @@ async function healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks 
     let unlockedCount = 0;
     let unmatchedEdits = 0;
     let dateOnlyEdits = 0;
+    let standaloneEdits = 0;
+    let standaloneShorts = 0;
     const stillUnmatchedSet = new Set();
     const updates = [];
 
     for (const row of editRows) {
       let meta = {};
       try { meta = JSON.parse(row.metadata_json || '{}') || {}; } catch { meta = {}; }
+      const isShort = row.video_kind === 'youtube_short' || Boolean(meta.isShort);
       const status = String(row.match_status || meta.matchStatus || 'unmatched');
-      const isExplicitStandalone = isExplicitStandaloneEdit(row.title || '', '');
+      const isExplicitStandalone = isStandaloneMusicOrOffstream(row.title || '', { activityNames })
+        || (!isStandaloneMusicOrOffstream(row.title || '', { activityNames }) && isExplicitStandaloneEdit(row.title || '', '') && !/\blive\s*clip\b|라이브\s*클립/i.test(String(row.title || '')));
       const isProtected = Boolean(meta.managerLocked || status === 'held');
       const hasBroadcastLink = Boolean(row.has_edit_rel) || ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred'].includes(status);
 
-      if (status === 'date_only') dateOnlyEdits += 1;
+      if (isExplicitStandalone && !hasBroadcastLink) {
+        if (isShort) standaloneShorts += 1;
+        else standaloneEdits += 1;
+        if (reverifyLocks && !isProtected && meta.agentStandaloneLocked !== true) {
+          meta.agentStandaloneLocked = true;
+          meta.standaloneKind = 'music_or_offstream';
+          updates.push([JSON.stringify(meta), row.video_id]);
+        }
+      }
+      if (!isShort && status === 'date_only') dateOnlyEdits += 1;
       if (!hasBroadcastLink && !isProtected && !isExplicitStandalone) {
-        unmatchedEdits += 1;
+        if (!isShort) unmatchedEdits += 1;
         stillUnmatchedSet.add(row.video_id);
         if (reverifyLocks && meta.agentStandaloneLocked === true) {
           delete meta.agentStandaloneLocked;
+          delete meta.standaloneKind;
           updates.push([JSON.stringify(meta), row.video_id]);
           unlockedCount += 1;
         }
@@ -94,30 +113,22 @@ async function healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks 
         WHERE withdrawn = 0 AND curation_source = 'quantitative' AND COALESCE(what_happened, '') <> ''`,
     ).get();
 
-    const shortsRows = store.sqlite.prepare(
-      `SELECT v.match_status,
-              EXISTS (
-                SELECT 1 FROM dayline_archive_relations r
-                WHERE r.platform = 'youtube' AND r.video_id = v.video_id AND r.relation = 'broadcast_edit'
-              ) AS has_rel
-         FROM dayline_archive_videos v
-        WHERE v.platform = 'youtube' AND v.video_kind = 'youtube_short'
-          AND COALESCE(v.playback_status, '') <> 'withdrawn'
-          AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1`,
-    ).all();
+    const shortsRows = editRows.filter((r) => r.video_kind === 'youtube_short');
     const unmatchedShorts = shortsRows.filter((s) =>
-      !s.has_rel && !['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(String(s.match_status || '')),
+      stillUnmatchedSet.has(s.video_id),
     ).length;
 
     return {
       unlockedCount,
       stillUnmatchedSet,
       audit: {
-        totalEdits: editRows.length,
+        totalEdits: editRows.filter((r) => r.video_kind === 'youtube_edit').length,
         unmatchedEdits,
+        standaloneEdits,
         dateOnlyEdits,
         totalShorts: shortsRows.length,
         unmatchedShorts,
+        standaloneShorts,
         unlinkedReplays: Number(unlinkedReplaysRow?.cnt || 0),
         uncuratedBroadcasts: Number(uncuratedRow?.cnt || 0),
         quantitativeWithSummaryBroadcasts: Number(quantSummaryRow?.cnt || 0),
@@ -198,7 +209,14 @@ export function buildAutoCurationPrompt(corpus) {
     broadcasts: corpus.broadcasts || [],
     youtubeEdits: corpus.youtubeEdits || [],
   };
-  return [curationGuide, '', 'Input JSON:', JSON.stringify(payload)].join('\n');
+  return [
+    curationGuide,
+    '',
+    'Important: Do NOT run any shell commands, file reads, or external tools. All required evidence is provided in Input JSON below. Output ONLY the single valid JSON object.',
+    '',
+    'Input JSON:',
+    JSON.stringify(payload),
+  ].join('\n');
 }
 
 function quoteWinCmdArg(arg) {
@@ -209,7 +227,7 @@ function quoteWinCmdArg(arg) {
   return s;
 }
 
-function runProcessWithStdin(cmd, args, { stdinText = '', cwd = process.cwd(), timeoutMs = 240_000 } = {}) {
+function runProcessWithStdin(cmd, args, { stdinText = '', cwd = process.cwd(), timeoutMs = 300_000 } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
     const isWinCmd = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(cmd);
     const spawnCmd = isWinCmd ? (process.env.ComSpec || 'cmd.exe') : cmd;
@@ -228,6 +246,11 @@ function runProcessWithStdin(cmd, args, { stdinText = '', cwd = process.cwd(), t
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      if (process.platform === 'win32' && child.pid) {
+        try {
+          spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        } catch { /* ignore cleanup failure */ }
+      }
       child.kill();
       rejectPromise(new Error(`LLM_CLI_TIMEOUT:${cmd}`));
     }, timeoutMs);
@@ -267,51 +290,59 @@ export async function resolveInstalledLlm(requested = 'auto') {
   throw new Error(norm === 'auto' ? 'NO_HEADLESS_LLM_CLI_AVAILABLE' : `LLM_CLI_UNAVAILABLE:${norm}`);
 }
 
-export async function invokeHeadlessLlm(resolved, prompt, workspaceDir, { timeoutMs = 240_000 } = {}) {
+export async function invokeHeadlessLlm(resolved, prompt, workspaceDir, { timeoutMs = 300_000 } = {}) {
   const { provider, cmd } = typeof resolved === 'string' ? { provider: resolved, cmd: resolved } : resolved;
-  const tmpDir = await mkdtemp(join(tmpdir(), 'cva-dayline-llm-'));
-  try {
-    if (provider === 'codex') {
-      const outFile = join(tmpDir, 'codex-last-message.txt');
-      const res = await runProcessWithStdin(
-        cmd,
-        ['exec', '--skip-git-repo-check', '--color', 'never', '-o', outFile, '-'],
-        { stdinText: prompt, cwd: workspaceDir, timeoutMs },
-      );
-      if (res.code !== 0) {
-        throw new Error(`CODEX_EXEC_FAILED:${res.code}:${res.stderr.slice(0, 240)}`);
+  const maxAttempts = 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'cva-dayline-llm-'));
+    try {
+      if (provider === 'codex') {
+        const outFile = join(tmpDir, 'codex-last-message.txt');
+        const res = await runProcessWithStdin(
+          cmd,
+          ['exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check', '-s', 'read-only', '-c', 'model_reasoning_effort=low', '--color', 'never', '-o', outFile, '-'],
+          { stdinText: prompt, cwd: tmpDir, timeoutMs },
+        );
+        if (res.code !== 0) {
+          throw new Error(`CODEX_EXEC_FAILED:${res.code}:${res.stderr.slice(0, 240)}`);
+        }
+        if (existsSync(outFile)) {
+          return await readFile(outFile, 'utf8');
+        }
+        return res.stdout;
       }
-      if (existsSync(outFile)) {
-        return await readFile(outFile, 'utf8');
+      if (provider === 'claude') {
+        const res = await runProcessWithStdin(
+          cmd,
+          ['-p', '--output-format', 'text'],
+          { stdinText: prompt, cwd: tmpDir, timeoutMs },
+        );
+        if (res.code !== 0) {
+          throw new Error(`CLAUDE_EXEC_FAILED:${res.code}:${res.stderr.slice(0, 240)}`);
+        }
+        return res.stdout;
       }
-      return res.stdout;
+      if (provider === 'gemini') {
+        const res = await runProcessWithStdin(
+          cmd,
+          ['-p', 'Read the prompt on stdin and output ONLY the single valid JSON object matching the schema.', '--output-format', 'text'],
+          { stdinText: prompt, cwd: tmpDir, timeoutMs },
+        );
+        if (res.code !== 0) {
+          throw new Error(`GEMINI_EXEC_FAILED:${res.code}:${res.stderr.slice(0, 240)}`);
+        }
+        return res.stdout;
+      }
+      throw new Error(`UNSUPPORTED_AUTO_CURATE_LLM:${provider}`);
+    } catch (err) {
+      const isTimeout = String(err?.message || '').startsWith('LLM_CLI_TIMEOUT:');
+      if (isTimeout && attempt < maxAttempts) continue;
+      throw err;
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
-    if (provider === 'claude') {
-      const res = await runProcessWithStdin(
-        cmd,
-        ['-p', '--output-format', 'text'],
-        { stdinText: prompt, cwd: workspaceDir, timeoutMs },
-      );
-      if (res.code !== 0) {
-        throw new Error(`CLAUDE_EXEC_FAILED:${res.code}:${res.stderr.slice(0, 240)}`);
-      }
-      return res.stdout;
-    }
-    if (provider === 'gemini') {
-      const res = await runProcessWithStdin(
-        cmd,
-        ['-p', 'Read the prompt on stdin and output ONLY the single valid JSON object matching the schema.', '--output-format', 'text'],
-        { stdinText: prompt, cwd: workspaceDir, timeoutMs },
-      );
-      if (res.code !== 0) {
-        throw new Error(`GEMINI_EXEC_FAILED:${res.code}:${res.stderr.slice(0, 240)}`);
-      }
-      return res.stdout;
-    }
-    throw new Error(`UNSUPPORTED_AUTO_CURATE_LLM:${provider}`);
-  } finally {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+  throw new Error(`LLM_CLI_TIMEOUT:${cmd}`);
 }
 
 export async function runAutoCurate(workspaceDir, {
@@ -323,12 +354,12 @@ export async function runAutoCurate(workspaceDir, {
   lokiReportsDir = '',
   vodmatchMode = '',
   youtubeApiKeyFile = '',
-  maxBroadcasts = 25,
-  maxEdits = 30,
-  maxBatches = 30,
+  maxBroadcasts = 20,
+  maxEdits = 12,
+  maxBatches = 45,
   exportOut = '',
   basePath = '',
-  timeoutMs = 240_000,
+  timeoutMs = 300_000,
   rootDir = undefined,
   nowMs = Date.now(),
   llmRunner = null,
@@ -353,10 +384,10 @@ export async function runAutoCurate(workspaceDir, {
       vodmatchResult = await vmRunner(paths.root, {
         incremental: true,
         softFail: true,
-        maxEdits: full ? 300 : 15,
-        maxReplays: full ? 450 : 15,
-        maxFetches: full ? 400 : 32,
-        maxAudioSources: full ? 32 : 6,
+        maxEdits: full ? 450 : 15,
+        maxReplays: full ? 500 : 15,
+        maxFetches: full ? 900 : 32,
+        maxAudioSources: full ? 8 : 4,
         rootDir,
         nowMs,
       });
@@ -391,6 +422,7 @@ export async function runAutoCurate(workspaceDir, {
     const seenEditIds = new Set(
       checkpoint.completedEditIds.filter((id) => !healed.stillUnmatchedSet.has(id)),
     );
+    const sessionSeenEditIds = new Set(seenEditIds);
     checkpoint.completedEditIds = [...seenEditIds];
     let resolved = null;
     const ensureLlm = async () => {
@@ -413,7 +445,7 @@ export async function runAutoCurate(workspaceDir, {
     if (!checkpoint.packOverviewDone) {
       const overviewRes = await exportCurationCorpus(paths.root, {
         packOverviewOnly: true,
-        maxBroadcasts: Math.max(maxBroadcasts, 40),
+        maxBroadcasts: Math.min(maxBroadcasts, 25),
         maxEdits: 0,
         rootDir,
         nowMs,
@@ -432,14 +464,14 @@ export async function runAutoCurate(workspaceDir, {
       await writeCheckpoint();
     }
 
-    const batchLimit = Math.max(1, Number(maxBatches || 30));
+    const batchLimit = Math.max(1, Number(maxBatches || 45));
     for (let passIdx = 0; passIdx < batchLimit; passIdx += 1) {
       const batchRes = await exportCurationCorpus(paths.root, {
         incrementalOnly: true,
         maxBroadcasts,
         maxEdits,
         excludeBroadcastKeys: seenBroadcastKeys,
-        excludeEditIds: seenEditIds,
+        excludeEditIds: sessionSeenEditIds,
         rootDir,
         nowMs,
       });
@@ -455,6 +487,7 @@ export async function runAutoCurate(workspaceDir, {
       const postBatch = await healFalseStandaloneLocksAndAudit(paths, { rootDir, reverifyLocks: false });
       for (const b of batchRes.corpus.broadcasts || []) seenBroadcastKeys.add(b.broadcastKey);
       for (const e of batchRes.corpus.youtubeEdits || []) {
+        sessionSeenEditIds.add(e.videoId);
         if (!postBatch.stillUnmatchedSet.has(e.videoId)) seenEditIds.add(e.videoId);
       }
       checkpoint.completedBroadcastKeys = [...seenBroadcastKeys];
@@ -583,7 +616,7 @@ export async function runReconcile(workspaceDir, {
   reverifyLocks = true,
   exportOut = '',
   basePath = '',
-  timeoutMs = 240_000,
+  timeoutMs = 300_000,
   rootDir = undefined,
   nowMs = Date.now(),
   llmRunner = null,
@@ -614,10 +647,10 @@ export async function runReconcile(workspaceDir, {
       incremental: true,
       reverify: Boolean(reverifyLocks),
       softFail: true,
-      maxEdits: 300,
-      maxReplays: 450,
-      maxFetches: 400,
-      maxAudioSources: 32,
+      maxEdits: 450,
+      maxReplays: 500,
+      maxFetches: 900,
+      maxAudioSources: 8,
       rootDir,
       nowMs,
     });

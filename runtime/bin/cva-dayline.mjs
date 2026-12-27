@@ -407,6 +407,10 @@ async function main() {
       youtubeVodChannelId: flags['youtube-vod-id'] || flags['youtube-vod'],
       provider: flags.provider || 'auto',
       vodmatchMode: flags['vodmatch-mode'] || 'auto',
+      chzzkMatchMode: flags['chzzk-match-mode'] || 'record_ai',
+      sttScope: flags['stt-scope'] || 'nominated',
+      confirmHeavyStt: Boolean(flags['confirm-heavy-stt']),
+      sttCommand: flags['stt-cmd'] ? String(flags['stt-cmd']) : (process.env.CVA_DAYLINE_STT_CMD || ''),
       youtubeApiKey: flags['api-key'],
       youtubeApiKeyFile: flags['youtube-api-key-file'] || flags['api-key-file'] || '',
       ytdlpSlowEnrich: !flags['no-ytdlp-enrich'],
@@ -724,6 +728,7 @@ async function main() {
     const res = await planLocalSttVodMatch(workspace, {
       months: flags.months !== undefined ? Number(flags.months) : 3,
       maxBroadcasts: flags['max-broadcasts'] !== undefined ? Number(flags['max-broadcasts']) : 0,
+      sttScope: flags['stt-scope'] ? String(flags['stt-scope']) : 'nominated',
     });
     console.log(JSON.stringify(res, null, 2));
     return;
@@ -734,6 +739,7 @@ async function main() {
       confirmHeavyStt: flags['confirm-heavy-stt'] === true,
       months: flags.months !== undefined ? Number(flags.months) : 3,
       maxBroadcasts: flags['max-broadcasts'] !== undefined ? Number(flags['max-broadcasts']) : 10,
+      sttScope: flags['stt-scope'] ? String(flags['stt-scope']) : 'nominated',
       sttCommand: flags['stt-cmd'] ? String(flags['stt-cmd']) : (process.env.CVA_DAYLINE_STT_CMD || ''),
     });
     console.log(JSON.stringify(res, null, 2));

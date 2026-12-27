@@ -401,6 +401,7 @@ export async function readActivityBuckets(db) {
     try { srcIds = JSON.parse(row.source_ids_json || '[]'); } catch { srcIds = []; }
     if (!Array.isArray(srcIds)) srcIds = [];
     if (srcIds.includes('watchparty')) watchpartyIds.push(row.activity_id);
+    else if (row.activity_type === 'story') storyIds.push(row.activity_id);
     else if (row.activity_type === 'event') {
       if (isStoryActivity(row.activity_id, srcIds)) storyIds.push(row.activity_id);
       else if (!srcIds.includes('series')) genericEventIds.push(row.activity_id);
@@ -782,7 +783,11 @@ export async function extractAndSaveActivities(store, {
       const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
       if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
       const hasStoryCue = !LIVE_SERVICE_SERIES_RE.test(entry.label)
-        && qBroadcasts.some((b) => [b.title, ...(b.changes || []).map((ch) => ch?.title)].some((t) => Boolean(campaignCue(String(t || '')))));
+        && qBroadcasts.some((b) => [b.title, ...(b.changes || []).map((ch) => ch?.title)].some((t) => {
+          const ts = String(t || '');
+          return Boolean(campaignCue(ts))
+            || (!sharedProgram(ts) && /(?:엔딩|진엔딩|스피드런|클리어\s*도전|하드코어.*도전|보스.*도전|모드\s*도전|조립\s*도전|\d+\s*성\s*도전|업보\s*청산\s*도전|본편|\bDLC\b)/i.test(ts));
+        }));
       const seasonMonth = Number(qualified[qIdx][0].slice(5, 7));
       const suffix = qualified.length > 1 ? `:${qualified[qIdx][0]}` : '';
       const id = makeActivityId(hasStoryCue ? 'story' : 'arc', `series:${gk}${suffix}`);
