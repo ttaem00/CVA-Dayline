@@ -364,13 +364,19 @@
       (b?.vodThumbnail && imagePath(b.vodThumbnail, context) && !isYoutubeCdnThumbUrl(imagePath(b.vodThumbnail, context)))
       || (b?.thumbnail && imagePath(b.thumbnail, context) && !isYoutubeCdnThumbUrl(imagePath(b.thumbnail, context)))
     );
+    const preferYtReplay = !context?.explicitScene && context?.preferYoutubeReplay !== false;
     const isUncroppedEarlyFrame = Boolean(
       scThumb && !scThumb.displayCrop && Number.isFinite(scene?.offsetSeconds) && scene.offsetSeconds < 600
       && b?.vodThumbnail && imagePath(b.vodThumbnail, context)
     );
-    const candidates = (scIsYtReplayThumb && hasChzzkBaseThumb) || isUncroppedEarlyFrame
-      ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean)
-      : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean);
+    const bThumbIsYtReplay = Boolean(b?.thumbnail && isYoutubeCdnThumbUrl(imagePath(b.thumbnail, context) || ""));
+    const candidates = preferYtReplay
+      ? ((scIsYtReplayThumb || bThumbIsYtReplay)
+          ? [b.thumbnail, scThumb, b.vodThumbnail].filter(Boolean)
+          : (isUncroppedEarlyFrame ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean) : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean)))
+      : ((((scIsYtReplayThumb || bThumbIsYtReplay) && hasChzzkBaseThumb) || isUncroppedEarlyFrame)
+          ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean)
+          : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean));
     for (const t of candidates) {
       if (imagePath(t, context) && (!t.originalVodId || !b.originalVodId || String(t.originalVodId) === String(b.originalVodId) || String(t.originalVodId).startsWith("youtube:"))) {
         return t;
@@ -3501,9 +3507,8 @@
       }
       return { thumbUrl: segVod.thumbnailUrl, thumbSource: "chzzk", sourceKind: "chzzk_segment_vod", video: segVod };
     }
-    // Prefer native CHZZK/Loki broadcast thumbnails over YouTube full replay covers
-    // whenever a non-YouTube broadcast thumbnail exists.
-    if (!hasNonYoutubeBroadcastThumbnail(b, imageContext)) {
+    // Default to confirmed 1:1 YouTube full replay covers across Period & Timeline unless explicitly opted out.
+    if (imageContext?.preferYoutubeReplay !== false || !hasNonYoutubeBroadcastThumbnail(b, imageContext)) {
       const fallbackYt = fallbackYoutubeReplayThumbUrl(b, imageContext);
       if (fallbackYt) {
         const replays = (b.links?.youtubeReplays || []).filter(r => youtubeThumbUrl(r) === fallbackYt);
@@ -3531,7 +3536,9 @@
     if (!(scene && imageContext?.explicitScene)) {
       const pref = preferredBroadcastMedia(b, imageContext);
       if (pref?.thumbUrl) {
-        return { thumbObj: null, thumbUrl: pref.thumbUrl, fallbackUrl: null, thumbSource: "youtube", sourceKind: pref.sourceKind };
+        const nativeUrl = imagePath(b.vodThumbnail, imageContext)
+          || imagePath(thumbnailFor(b, scene, { ...imageContext, preferYoutubeReplay: false }), imageContext);
+        return { thumbObj: null, thumbUrl: pref.thumbUrl, fallbackUrl: nativeUrl === pref.thumbUrl ? null : nativeUrl, thumbSource: "youtube", sourceKind: pref.sourceKind };
       }
     }
     const ytFallbackUrl = fallbackYoutubeReplayThumbUrl(b, imageContext);

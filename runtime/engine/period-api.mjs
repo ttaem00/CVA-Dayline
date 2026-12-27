@@ -2748,26 +2748,76 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     }
   }
 
-  // Second-pass fallback: once single-broadcast vs shared attribution is finalized above,
-  // allow confirmed replay or confirmed single-broadcast edit thumbnails when neither CHZZK original nor game artwork exists.
+  // Second-pass promotion: keep native Chzzk b.vodThumbnail intact and promote confirmed 1:1
+  // YouTube full-replay thumbnails to b.thumbnail unless an explicit custom curated scene exists.
+  // Keep combined_day_broadcast / shared replays non-overriding (fallback-only when !b.thumbnail).
+  const SHARED_REPLAY_THUMB_SCOPES = new Set(['same_day_shared', 'combined_day_broadcast', 'date_only']);
   for (const b of broadcasts) {
-    if (b.thumbnail) continue;
+    const hasCustomCuratedSceneThumb = Boolean(
+      b.thumbnail && (
+        b.thumbnail.origin === 'user_custom'
+        || b.thumbnail.displayCrop
+        || b.thumbnail.localReadback === true
+        || b.thumbnail.rightsStatus === 'confirmed'
+      )
+    );
+    if (hasCustomCuratedSceneThumb) continue;
     const ownReplayId = String(b.recordKey || b.id || '').startsWith('record:youtube_replay:')
       ? String(b.recordKey || b.id || '').slice('record:youtube_replay:'.length).split('_')[0]
       : '';
-    const confirmedReplay = (b.links?.youtubeReplays || []).find(r =>
-      r && r.matchStatus !== 'held' && r.thumbnailUrl
-      && r.relationScope !== 'same_day_shared' && r.relationScope !== 'date_only'
-      && r.attribution !== 'multi-broadcast-shared'
-      && (r.attribution === 'single-broadcast-verified'
-        || (ownReplayId && r.videoId === ownReplayId)
-        || ((broadcastsByReplayVideoId.get(r.videoId)?.length || 0) === 1 && r.relationScope === 'record_link'))
-    ) || null;
+    const eligibleReplays = (b.links?.youtubeReplays || [])
+      .filter(r =>
+        r && r.matchStatus !== 'held' && r.playbackStatus !== 'restricted' && r.thumbnailUrl
+        && r.relationScope && !SHARED_REPLAY_THUMB_SCOPES.has(r.relationScope)
+        && r.attribution !== 'same-day-unattributed' && r.attribution !== 'multi-broadcast-shared'
+        && (r.attribution === 'single-broadcast-verified'
+          || (ownReplayId && r.videoId === ownReplayId)
+          || ((broadcastsByReplayVideoId.get(r.videoId)?.length || 0) === 1))
+      )
+      .sort((a, c) =>
+        (Number(Boolean(c.exactClockVerified)) - Number(Boolean(a.exactClockVerified)))
+        || ((c.metrics?.views?.value || 0) - (a.metrics?.views?.value || 0))
+      );
+    const confirmedReplay = eligibleReplays[0] || null;
     if (confirmedReplay) {
+      const replaySrcId = `youtube-replay:${confirmedReplay.videoId}`;
+      if (confirmedReplay.videoId && !publicSources.has(replaySrcId)) {
+        publicSources.set(replaySrcId, {
+          id: replaySrcId,
+          title: confirmedReplay.title || 'YouTube 풀 다시보기',
+          url: confirmedReplay.url || `https://www.youtube.com/watch?v=${confirmedReplay.videoId}`,
+        });
+      }
       b.thumbnail = sanitizeThumbnail(null, confirmedReplay.thumbnailUrl, b.originalVodId || b.id, {
         origin: 'youtube_replay',
         sourceVideoId: confirmedReplay.videoId,
-        sourceIds: confirmedReplay.videoId ? [`youtube-replay:${confirmedReplay.videoId}`] : []
+        sourceIds: confirmedReplay.videoId ? [replaySrcId] : []
+      });
+      b.thumbnailOrigin = b.thumbnail?.origin || 'none';
+      continue;
+    }
+    if (b.thumbnail) continue;
+    const fallbackCombined = (b.links?.youtubeReplays || []).find(r =>
+      r && r.matchStatus !== 'held' && r.playbackStatus !== 'restricted' && r.thumbnailUrl
+      && r.relationScope === 'combined_day_broadcast'
+      && (!Array.isArray(r.broadcastDates) || r.broadcastDates.length <= 1)
+      && !/【[^】]*\d{1,2}\.\d{1,2}(?:\s*\(\d+\))?\s*\+\s*\d{1,2}\b/.test(r.title || '')
+      && Number.isFinite(b.durationSeconds) && Number.isFinite(r.durationSeconds) && r.durationSeconds > 0
+      && b.durationSeconds >= r.durationSeconds * 0.5
+    ) || null;
+    if (fallbackCombined) {
+      const replaySrcId = `youtube-replay:${fallbackCombined.videoId}`;
+      if (fallbackCombined.videoId && !publicSources.has(replaySrcId)) {
+        publicSources.set(replaySrcId, {
+          id: replaySrcId,
+          title: fallbackCombined.title || 'YouTube 풀 다시보기',
+          url: fallbackCombined.url || `https://www.youtube.com/watch?v=${fallbackCombined.videoId}`,
+        });
+      }
+      b.thumbnail = sanitizeThumbnail(null, fallbackCombined.thumbnailUrl, b.originalVodId || b.id, {
+        origin: 'youtube_replay',
+        sourceVideoId: fallbackCombined.videoId,
+        sourceIds: fallbackCombined.videoId ? [replaySrcId] : []
       });
       b.thumbnailOrigin = b.thumbnail?.origin || 'none';
       continue;
@@ -3939,7 +3989,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     version: 2,
     mode: 'public-d1',
     corpusRevision,
-    _pv: 9,
+    _pv: 10,
     title: `${channelPack.streamer.name || 'DAYLINE'} · 다시 볼 방송`,
     channel: {
       id: channelPack.streamer.channelId || '',

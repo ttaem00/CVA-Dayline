@@ -165,8 +165,8 @@ jobs:
         env:
           YOUTUBE_API_KEY: \${{ secrets.YOUTUBE_API_KEY }}
         run: node "${safeCli}" sync --workspace "${safeWorkspace}" --skip-live-stats
-      - name: Incremental 0MB VTT VODMatch
-        run: node "${safeCli}" vodmatch-vtt --workspace "${safeWorkspace}" --incremental --months 12 --soft-fail
+      - name: Incremental Zero-LLM Reconcile (VODMatch + Activities + Curations)
+        run: node "${safeCli}" reconcile --workspace "${safeWorkspace}" --months 12 --llm none --skip-sync
       - name: Build static site bundle (secrets & SQLite excluded)
         run: node "${safeCli}" export-static --workspace "${safeWorkspace}" --out ./dist-pages${basePathFlag} --baseline-manifest /tmp/dayline-baseline-manifest.json && touch ./dist-pages/.nojekyll
       - uses: actions/cache/save@v4

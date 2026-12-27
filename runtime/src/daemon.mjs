@@ -1,12 +1,13 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { extractAndSaveActivities } from './activity-extractor.mjs';
 import { pollCafeNoticeBoard } from './cafe-notice-reader.mjs';
 import { broadcastTimestamp, pollChzzkLiveStatus, toKstDate, toKstIso } from './chzzk-sync.mjs';
 import { importLiveStats } from './live-stats-import.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
-import { computeAndSaveQuantitativeCurations } from './vodmatch-lite.mjs';
+import { computeAndSaveQuantitativeCurations, runVodMatchLite } from './vodmatch-lite.mjs';
 import { runVodMatchVtt } from './vodmatch-vtt.mjs';
 import { readProgress, writeProgress } from './youtube-retry.mjs';
 
@@ -24,6 +25,8 @@ export function createSyncDaemon({
   importLiveStatsFn = importLiveStats,
   fetchFn = globalThis.fetch,
   vodmatchVttFn = runVodMatchVtt,
+  vodmatchLiteFn = runVodMatchLite,
+  extractActivitiesFn = extractAndSaveActivities,
   recomputeCurationsFn = computeAndSaveQuantitativeCurations,
   autoVodmatchVtt = true,
   nowFn = () => Date.now(),
@@ -72,20 +75,18 @@ export function createSyncDaemon({
         streamer = {};
       }
     }
-    if (!String(streamer?.youtubeVodChannelId || '').trim()) {
-      return { eligible: false, reason: 'no_replay_channel', streamer };
-    }
+    const hasReplayChannel = Boolean(String(streamer?.youtubeVodChannelId || '').trim());
     try {
       const reviewPath = join(paths.stateDir, 'annual-review.json');
       if (existsSync(reviewPath)) {
         const reviewDoc = JSON.parse(await readFile(reviewPath, 'utf8'));
         if (reviewDoc?.mode === 'context-first' && reviewDoc?.reviewStatus === 'awaiting_host_review') {
-          return { eligible: false, reason: 'awaiting_host_review', streamer };
+          return { eligible: false, reason: 'awaiting_host_review', hasReplayChannel, streamer };
         }
       }
     } catch {}
     if (hasUpserts) {
-      return { eligible: true, reason: 'new_upserts', streamer };
+      return { eligible: true, reason: 'new_upserts', hasReplayChannel, streamer };
     }
     const store = await openDaylineStore(workspace, { rootDir });
     try {
@@ -93,7 +94,7 @@ export function createSyncDaemon({
         `SELECT COUNT(*) AS cnt
          FROM dayline_archive_videos
          WHERE platform = 'youtube'
-           AND video_kind = 'youtube_edit'
+           AND video_kind IN ('youtube_edit', 'youtube_short')
            AND COALESCE(playback_status, '') <> 'withdrawn'
            AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
            AND COALESCE(match_status, 'unmatched') NOT IN ('verified', 'verified_broadcast', 'multi_broadcast', 'held')`
@@ -102,7 +103,10 @@ export function createSyncDaemon({
       return {
         eligible: unlinkedCount > 0,
         unlinkedCount,
-        reason: unlinkedCount > 0 ? 'unlinked_edits_present' : 'all_edits_matched',
+        hasReplayChannel,
+        reason: unlinkedCount > 0
+          ? (hasReplayChannel ? 'unlinked_edits_present' : 'track_b_unlinked_edits_present')
+          : 'all_edits_matched',
         streamer,
       };
     } finally {
@@ -147,20 +151,38 @@ export function createSyncDaemon({
           rootDir,
         });
         let vodmatchVtt = { skipped: true, reason: 'sync_not_ok' };
+        let vodmatchLite = { skipped: true, reason: 'sync_not_ok' };
+        let activitiesRefreshed = false;
         let curationRecomputed = false;
         if (autoVodmatchVtt && result?.ok && !result?.skipped) {
           const check = await inspectVodmatchEligibility(Number(result?.upsertedCount || 0) > 0);
           if (check.eligible) {
-            vodmatchVtt = await vodmatchVttFn(workspace, {
-              incremental: true,
-              nowMs,
-              rootDir,
-            });
-            if ((vodmatchVtt?.alignedEdits || 0) > 0 || (vodmatchVtt?.pairedReplays || 0) > 0) {
+            if (check.hasReplayChannel) {
+              vodmatchVtt = await vodmatchVttFn(workspace, {
+                incremental: true,
+                nowMs,
+                rootDir,
+              });
+            } else {
+              vodmatchVtt = { skipped: true, reason: 'no_replay_channel_track_b' };
+            }
+            const shouldRefreshDerived = Number(result?.upsertedCount || 0) > 0
+              || (vodmatchVtt?.alignedEdits || 0) > 0
+              || (vodmatchVtt?.pairedReplays || 0) > 0
+              || !check.hasReplayChannel;
+            if (shouldRefreshDerived) {
               const postStore = await openDaylineStore(workspace, { rootDir });
+              const channelId = check.streamer?.channelId || 'streamer';
               try {
+                if (typeof vodmatchLiteFn === 'function') {
+                  vodmatchLite = await vodmatchLiteFn(postStore, { channelId, nowMs });
+                }
+                if (typeof extractActivitiesFn === 'function') {
+                  await extractActivitiesFn(postStore, { channelId, nowMs });
+                  activitiesRefreshed = true;
+                }
                 await recomputeCurationsFn(postStore, {
-                  channelId: check.streamer?.channelId || 'streamer',
+                  channelId,
                   nowMs,
                   workspaceDir: workspace,
                   rootDir,
@@ -182,6 +204,8 @@ export function createSyncDaemon({
           overdueMs: Math.max(0, nowMs - effectiveNextDue),
           result,
           vodmatchVtt,
+          vodmatchLite,
+          activitiesRefreshed,
           curationRecomputed,
         };
       } finally {
