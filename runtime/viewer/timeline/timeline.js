@@ -764,7 +764,7 @@
         const acts = el("div", "mt-picks-board-actions");
         const jumpBtn = button("mt-recap-action-btn is-pick", "바로 보기", () => {
           try { dlg.close(); } catch { dlg.removeAttribute("open"); }
-          const targetSt = currentStations.find(s => recapPickIdForStation(s) === entry.id || (entry.broadcastId && s.broadcast?.id === entry.broadcastId));
+          const targetSt = currentStations.find(s => recapPickIdForStation(s) === entry.id || (entry.videoId && s.edit?.videoId === entry.videoId) || (entry.broadcastId && s.broadcast?.id === entry.broadcastId));
           if (targetSt) { focusStation(targetSt.stationKey, true); openPopover(targetSt, ensureStationCardMounted(targetSt.stationKey)); }
           else {
             const pUrl = new URL("../period/", location.href);
@@ -1971,8 +1971,18 @@
         sceneRows.push({ srcSec, editSec, edRef, sb, chzzkBase, ytRepBase });
       }
       if (sceneRows.length) {
-        const sjBox = el("section", "mt-scene-jumps");
-        sjBox.append(el("strong", "related-links-label", `검증된 장면 시점 이동 (${sceneRows.length}개 구간)`));
+        const sjBox = document.createElement("details");
+        sjBox.className = "mt-scene-jumps";
+        sjBox.open = false;
+        const sjSummary = document.createElement("summary");
+        sjSummary.className = "mt-scene-jumps-summary";
+        sjSummary.append(
+          el("strong", "related-links-label", `검증된 장면 시점 이동 (${sceneRows.length}개 구간)`),
+          el("span", "mt-scene-jumps-fold", "")
+        );
+        sjSummary.lastChild.setAttribute("aria-hidden", "true");
+        sjBox.append(sjSummary);
+        const sjList = el("div", "mt-scene-jumps-list");
         for (const sr of sceneRows) {
           const row = el("div", "mt-scene-jump-row");
           const meta = el("div", "mt-scene-jump-meta");
@@ -1996,8 +2006,9 @@
             if (a) acts.append(a);
           }
           if (acts.children.length) row.append(acts);
-          sjBox.append(row);
+          sjList.append(row);
         }
+        sjBox.append(sjList);
         content.append(sjBox);
       }
 
@@ -2728,11 +2739,12 @@
         return p;
       };
 
-      const rankedEvents = V.rankActivitiesByPopularity(win.events, model, allEdits, {
+      const pillEditsPool = kindFilter === "youtube_short" ? allShorts : (kindFilter === "youtube_edit" ? allEdits : [...allEdits, ...allShorts]);
+      const rankedEvents = V.rankActivitiesByPopularity(win.events, model, pillEditsPool, {
         broadcastPool: win.candidates,
         startDate: win.period.startDate,
         endDate: win.period.endDate,
-        onlyEdits: kindFilter === "youtube_edit",
+        onlyEdits: kindFilter === "youtube_edit" || kindFilter === "youtube_short",
         onlyReplays: kindFilter === "replay"
       });
       const collabBox = $("mt-collab-pills");
@@ -3063,13 +3075,18 @@
 
         const ovLaneSpecs = [];
         if (editLaneItems.length) {
+          const isShortsLane = kindFilter === "youtube_short";
           ovLaneSpecs.push({
             laneKey: "edits",
-            label: `편집 영상 (${editLaneItems.length})`,
+            label: `${isShortsLane ? "YouTube 쇼츠" : "편집 영상"} (${editLaneItems.length})`,
             color: "#e96a6a",
             items: editLaneItems,
             isDashed: true,
-            onToggle: () => { kindFilter = kindFilter === "youtube_edit" ? "" : "youtube_edit"; render({ refit: true }); }
+            onToggle: () => {
+              const targetKind = isShortsLane ? "youtube_short" : "youtube_edit";
+              kindFilter = kindFilter === targetKind ? "" : targetKind;
+              render({ refit: true });
+            }
           });
         }
         const hasReplayLanes = maxRow >= 0 || wuwaItems.length > 0 || mainItems.length > 0;
@@ -4065,8 +4082,11 @@
         return;
       }
       stopMotion();
-      const dx = e.shiftKey ? e.deltaY : e.deltaX;
-      const dy = e.shiftKey ? 0 : e.deltaY;
+      const vh = Math.max(180, viewport.clientHeight || 560);
+      const fitsDetailVert = ((minimapState.canvasH || 0) * camera.scale) <= vh + 4;
+      const panHorizFromVertWheel = !e.shiftKey && Math.abs(e.deltaX) < 1 && fitsDetailVert;
+      const dx = (e.shiftKey || panHorizFromVertWheel) ? e.deltaY : e.deltaX;
+      const dy = (e.shiftKey || panHorizFromVertWheel) ? 0 : e.deltaY;
       camera = clampCamera({ ...camera, x: camera.x - dx, y: camera.y - dy });
       applyCamera();
     }, { passive: false });

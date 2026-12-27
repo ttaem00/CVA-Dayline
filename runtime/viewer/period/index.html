@@ -13,10 +13,10 @@
   <link id="dayline-fonts-css" rel="stylesheet" href="../assets/fonts/fonts.css?v=7e406e2de8" media="print">
   <link rel="stylesheet" href="styles.css?v=4729b503c7">
   <link rel="stylesheet" href="atlas.css?v=46784e4258">
-  <link rel="stylesheet" href="watch-focus.css?v=84e85e48f4">
+  <link rel="stylesheet" href="watch-focus.css?v=d0efa9ee54">
   <script src="../channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
-  <script src="../viewer-shared.bundle.min.js?v=2178dfdc8b" defer></script>
-  <script src="period.bundle.min.js?v=f3fbbd290f" defer></script>
+  <script src="../viewer-shared.bundle.min.js?v=204bf39a73" defer></script>
+  <script src="period.bundle.min.js?v=4c80fc6292" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#broadcast-list">영상 목록으로 건너뛰기</a>
@@ -213,8 +213,10 @@
               <section id="paired-segments" class="paired-segments" aria-labelledby="paired-segments-title" hidden><h3 id="paired-segments-title" class="paired-segments-heading">함께 볼 YouTube 편집본</h3><div id="paired-segments-list" class="paired-segments-list"></div></section>
             </div>
             <section id="scene-picker" class="scene-picker" aria-labelledby="scenes-title" hidden>
-              <div class="scene-picker-heading"><h3 id="scenes-title">방송 내용</h3><span id="scene-count"></span></div>
-              <div id="scene-list" class="scene-list"></div>
+              <details id="scene-picker-details" class="scene-picker-details">
+                <summary class="scene-picker-heading"><h3 id="scenes-title">방송 내용</h3><span class="scene-picker-meta"><span id="scene-count"></span><span class="scene-fold-hint" aria-hidden="true"></span></span></summary>
+                <div id="scene-list" class="scene-list"></div>
+              </details>
               <div id="scene-context" class="scene-context" aria-live="polite" hidden><h3 id="selected-scene-title" class="sr-only"></h3><p id="selected-scene-why"></p><div id="scene-play-actions"></div></div>
             </section>
           </div>
