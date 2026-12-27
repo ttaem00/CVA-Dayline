@@ -14,7 +14,7 @@ import { probeFfmpegAvailable } from './vodmatch-audio.mjs';
 import { buildVodmatchHonestSummary } from './vodmatch-vtt.mjs';
 import { installedYtDlp } from './youtube-archive.mjs';
 
-const HEAD_BOOT_CSP_HASH = "'sha256-mwZHql7gDNIRWA0xAGxV7//VXlZwyri3HaylixTm4f8='";
+const HEAD_BOOT_CSP_HASH = "'sha256-DNmaNjj7V9573Sk7pF0Dun619j4f6/FCr3HbGeWoCg4='";
 const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none';`;
 
 function normalizeBasePath(value = '') {
