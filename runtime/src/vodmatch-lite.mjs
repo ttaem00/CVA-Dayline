@@ -2473,6 +2473,7 @@ export async function computeAndSaveQuantitativeCurations(store, {
     scoreAdaptiveMetricCohort,
     scoreBroadcastOpenTailCohort,
     scoreEditOpenTailCohort,
+    scoreShortOpenTailCohort,
   } = engine.adaptiveScoring;
   const { detectTextCategories, extractTimestampChapterCategories, canonicalCategory } = engine.categoryAliases || {};
   let loadedProfile = scoringProfile;
@@ -2548,10 +2549,10 @@ export async function computeAndSaveQuantitativeCurations(store, {
       AND COALESCE(json_extract(v.metadata_json, '$.withdrawn'), 0) <> 1
   `).all();
   const { results: ytEditRows } = await store.DB.prepare(`
-    SELECT video_id, title, published_on, metadata_json, match_status, playback_status
+    SELECT video_id, title, published_on, metadata_json, match_status, playback_status, video_kind
     FROM dayline_archive_videos
     WHERE platform = 'youtube'
-      AND COALESCE(video_kind, 'youtube_edit') = 'youtube_edit'
+      AND COALESCE(video_kind, 'youtube_edit') IN ('youtube_edit', 'youtube_short')
       AND COALESCE(match_status, '') <> 'held'
       AND COALESCE(playback_status, '') <> 'withdrawn'
       AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
@@ -2580,21 +2581,26 @@ export async function computeAndSaveQuantitativeCurations(store, {
   }
   const verifiedEditsByDate = new Map();
   const editRowsByDate = new Map();
+  const shortRowsByDate = new Map();
   const replayDatesByVideoId = new Map();
   const replaysByDate = new Map();
   const ytEditMap = new Map();
+  const ytShortMap = new Map();
   for (const row of ytEditRows || []) {
     let meta = {};
     try { meta = JSON.parse(row.metadata_json || '{}'); } catch { meta = {}; }
+    if (meta.agentStandaloneLocked === true || row.match_status === 'standalone') continue;
+    const isShort = row.video_kind === 'youtube_short' || meta.isShort === true;
     const obs = ytObsById.get(row.video_id) || null;
-    ytEditMap.set(row.video_id, {
+    const item = {
       videoId: row.video_id,
       title: row.title || '',
       description: meta.description || '',
       ownCategories: Array.isArray(meta.ownCategories) ? meta.ownCategories : (Array.isArray(meta.categories) ? meta.categories : []),
       publishedAt: meta.publishedAt || null,
       publishedOn: row.published_on || meta.publishedOn || null,
-      videoKind: 'youtube_edit',
+      videoKind: isShort ? 'youtube_short' : 'youtube_edit',
+      isShort,
       matchStatus: row.match_status || 'unmatched',
       playbackStatus: row.playback_status || 'playable',
       verifiedIntervals: ivByVideo.get(row.video_id) || [],
@@ -2602,16 +2608,25 @@ export async function computeAndSaveQuantitativeCurations(store, {
         ...(obs.views != null ? { views: { value: obs.views, observedAt: obs.observedAt } } : {}),
         ...(obs.likes != null ? { likes: { value: obs.likes, observedAt: obs.observedAt } } : {}),
       } : {},
-    });
+    };
+    if (isShort) ytShortMap.set(row.video_id, item);
+    else ytEditMap.set(row.video_id, item);
   }
   for (const rel of verifiedYtRels || []) {
     if (rel.relation === 'broadcast_edit' && ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred'].includes(rel.match_status)) {
-      verifiedEditsByDate.set(rel.local_date, (verifiedEditsByDate.get(rel.local_date) || 0) + 1);
       const editObj = ytEditMap.get(rel.video_id);
       if (editObj) {
+        verifiedEditsByDate.set(rel.local_date, (verifiedEditsByDate.get(rel.local_date) || 0) + 1);
         const list = editRowsByDate.get(rel.local_date) || [];
         list.push(editObj);
         editRowsByDate.set(rel.local_date, list);
+      } else {
+        const shortObj = ytShortMap.get(rel.video_id);
+        if (shortObj && shortObj.playbackStatus !== 'restricted') {
+          const list = shortRowsByDate.get(rel.local_date) || [];
+          list.push(shortObj);
+          shortRowsByDate.set(rel.local_date, list);
+        }
       }
     } else if (rel.relation === 'broadcast_replay' && rel.video_kind === 'youtube_full_replay') {
       let meta = {};
@@ -2690,7 +2705,8 @@ export async function computeAndSaveQuantitativeCurations(store, {
     let scenes = [];
     try { scenes = JSON.parse(existing?.scenes_json || '[]'); } catch { scenes = []; }
     const hasApprovedLokiScenes = Array.isArray(scenes) && scenes.some((s) => s?.approvalStatus === 'approved');
-    const eligible = durationSec >= 900 || editCount > 0 || hasApprovedLokiScenes || Number.isFinite(ytReplayViews);
+    const dayShorts = shortRowsByDate.get(r.date) || [];
+    const eligible = durationSec >= 900 || editCount > 0 || dayShorts.length > 0 || hasApprovedLokiScenes || Number.isFinite(ytReplayViews);
     let gameChapters = [];
     try { gameChapters = JSON.parse(existing?.game_chapters_json || '[]'); } catch { gameChapters = []; }
     const categories = [];
@@ -2769,6 +2785,10 @@ export async function computeAndSaveQuantitativeCurations(store, {
         youtubeReplays: ytReplayObjs,
       },
     });
+    if (dayShorts.length) {
+      Object.defineProperty(items[items.length - 1], '_linkedShorts', { value: dayShorts, configurable: true, enumerable: false });
+      Object.defineProperty(items[items.length - 1], '_hasPlayableLinkedShort', { value: true, configurable: true, enumerable: false });
+    }
   }
 
   const eligibleItems = items.filter((it) => it.eligible);
@@ -2803,6 +2823,10 @@ export async function computeAndSaveQuantitativeCurations(store, {
     replayPoolCount: eligibleItems.length,
     scoringProfile: activeProfile,
   });
+  const allShortList = [...ytShortMap.values()];
+  const shortOt = (scoreShortOpenTailCohort && allShortList.length)
+    ? scoreShortOpenTailCohort(allShortList, { scoringProfile: activeProfile })
+    : null;
 
   const viewCohort = scoreAdaptiveMetricCohort(
     eligibleItems
@@ -2901,8 +2925,31 @@ export async function computeAndSaveQuantitativeCurations(store, {
     else if (wpRegexes.some((re) => re.test(`${it.title || ''} ${it.existing?.display_title || ''}`))) it.isWatchparty = true;
   }
 
+  // Compute _arcRank across non-watchparty activities so Chzzk-only expired VOD leads survive.
+  const itemsByActId = new Map();
+  for (const it of eligibleItems) {
+    if (it.isWatchparty) continue;
+    for (const aid of actByBroadcastKey.get(it.key) || []) {
+      if (wpActivityIds.has(aid)) continue;
+      if (!itemsByActId.has(aid)) itemsByActId.set(aid, []);
+      itemsByActId.get(aid).push(it);
+    }
+  }
+  for (const evMembers of itemsByActId.values()) {
+    evMembers.sort((a, b) => {
+      const ea = Math.max(0, ...(a.links?.edits || []).map((e) => Number(e.metrics?.views?.value) || 0), ...(a._linkedShorts || []).map((sh) => Number(sh.metrics?.views?.value) || 0));
+      const eb = Math.max(0, ...(b.links?.edits || []).map((e) => Number(e.metrics?.views?.value) || 0), ...(b._linkedShorts || []).map((sh) => Number(sh.metrics?.views?.value) || 0));
+      const sa = Number(a.chzzkViews || 0) + ea * 0.35 + Number(a.peakVal || 0) * 0.9 + (a.isKey ? 2000 : 0);
+      const sb = Number(b.chzzkViews || 0) + eb * 0.35 + Number(b.peakVal || 0) * 0.9 + (b.isKey ? 2000 : 0);
+      return sb - sa;
+    });
+    if (evMembers[0]) evMembers[0]._arcRank = Math.min(evMembers[0]._arcRank || 99, 1);
+    if (evMembers.length >= 4 && evMembers[1]) evMembers[1]._arcRank = Math.min(evMembers[1]._arcRank || 99, 2);
+  }
+
   const broadcastOt = scoreBroadcastOpenTailCohort(eligibleItems, {
     editResults: editOt.results,
+    shortResults: shortOt?.results || null,
     totalEditCount: allEditList.length,
     scoringProfile: activeProfile,
   });

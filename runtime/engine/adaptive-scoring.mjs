@@ -696,14 +696,28 @@ export function otSortedQuantile(sortedArr, q) {
   return sortedArr[lo] + (sortedArr[hi] - sortedArr[lo]) * (pos - lo);
 }
 
-export function otComputeLogStats(values, { sigmaMin = 0.35 } = {}) {
-  const positives = [];
+export function otHasMeasuredLikes(likesMetric) {
+  if (!likesMetric || typeof likesMetric !== 'object') return false;
+  const mv = likesMetric.matureValue;
+  if (mv !== null && mv !== undefined && mv !== '' && Number.isFinite(Number(mv)) && Number(mv) >= 0) return true;
+  const v = likesMetric.value;
+  if (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0) return true;
+  return false;
+}
+
+export function otIsStandaloneVideo(v) {
+  return Boolean(v && (v.agentStandaloneLocked === true || v.matchStatus === 'standalone'));
+}
+
+export function otComputeLogStats(values, { sigmaMin = 0.35, allowZero = false } = {}) {
+  const valid = [];
   for (const raw of values || []) {
+    if (raw === null || raw === undefined || raw === '') continue;
     const v = Number(raw);
-    if (Number.isFinite(v) && v > 0) positives.push(v);
+    if (Number.isFinite(v) && (allowZero ? v >= 0 : v > 0)) valid.push(v);
   }
-  if (!positives.length) return null;
-  const logs = positives.map((v) => Math.log1p(v)).sort((a, b) => a - b);
+  if (!valid.length) return null;
+  const logs = valid.map((v) => Math.log1p(v)).sort((a, b) => a - b);
   const medianLog = otSortedQuantile(logs, 0.5);
   const devs = logs.map((x) => Math.abs(x - medianLog)).sort((a, b) => a - b);
   const mad = otSortedQuantile(devs, 0.5);
@@ -721,9 +735,9 @@ export function otComputeLogStats(values, { sigmaMin = 0.35 } = {}) {
 }
 
 export function otEvalLogZ(value, stats) {
-  if (!stats || value == null) return null;
+  if (!stats || value === null || value === undefined || value === '') return null;
   const v = Number(value);
-  if (!Number.isFinite(v) || v <= 0) return null;
+  if (!Number.isFinite(v) || v < 0) return null;
   return (Math.log1p(v) - stats.medianLog) / stats.sigma;
 }
 
@@ -742,12 +756,24 @@ export function otPiecewiseCalibrate(val, anchors) {
   return anchors[anchors.length - 1][1];
 }
 
+export function otCalibrateOpenTail(val, anchors, { zTop = null, zMax = null, yTop = 96.5, yCap = 99.0 } = {}) {
+  const x = Number(val);
+  if (!Number.isFinite(x) || !anchors?.length) return 0;
+  if (zTop != null && zMax != null && zMax > zTop && x > zTop) {
+    const d = x - zTop;
+    const span = Math.max(0.1, zMax - zTop);
+    const tail = (yCap - yTop - 0.2) * Math.tanh(d / 1.6) + 0.2 * Math.min(1, d / span);
+    return Math.min(yCap, yTop + tail);
+  }
+  return otPiecewiseCalibrate(x, anchors);
+}
+
 export function otMatureVal(metric) {
   if (!metric || typeof metric !== 'object') return null;
-  const mv = Number(metric.matureValue);
-  if (Number.isFinite(mv) && mv >= 0) return mv;
-  const v = Number(metric.value);
-  if (Number.isFinite(v) && v >= 0) return v;
+  const mv = metric.matureValue;
+  if (mv !== null && mv !== undefined && mv !== '' && Number.isFinite(Number(mv)) && Number(mv) >= 0) return Number(mv);
+  const v = metric.value;
+  if (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0) return Number(v);
   return null;
 }
 
@@ -804,61 +830,80 @@ export function otConcaveAnnualKeyBudget(editCount = 0, replayCount = 0, sp = {}
   };
 }
 
-export function scoreEditOpenTailCohort(edits = [], { replayPoolCount = 0, scoringProfile = null } = {}) {
+export function otScoreVideoOpenTailCohort(videos = [], {
+  replayPoolCount = 0,
+  scoringProfile = null,
+  defaultMedRate = 0.012,
+  hitAnchor = 60,
+  keyAnchor = 80,
+  megaAnchor = 86,
+  useWeeklyDamping = true,
+  useContextBonus = true,
+} = {}) {
   const sp = scoringProfile || {};
-  const list = (Array.isArray(edits) ? edits : []).filter((e) => e && e.playbackStatus !== 'withdrawn' && e.matchStatus !== 'held' && e.videoKind !== 'youtube_short' && !e.isShort);
+  const allValid = (Array.isArray(videos) ? videos : []).filter((e) => e && e.playbackStatus !== 'withdrawn' && e.matchStatus !== 'held');
+  const highlightList = allValid.filter((e) => !otIsStandaloneVideo(e));
+  const standaloneList = allValid.filter((e) => otIsStandaloneVideo(e));
+
   const matViews = [];
   const matLikes = [];
-  const rawViews = [];
   const likeRates = [];
-  for (const e of list) {
-    const mv = otMatureVal(e.metrics?.views);
-    const ml = otMatureVal(e.metrics?.likes);
-    const rv = Number(e.metrics?.views?.value);
-    const rl = Number(e.metrics?.likes?.value);
-    if (mv != null && mv > 0) matViews.push(mv);
-    if (ml != null && ml > 0) matLikes.push(ml);
-    if (Number.isFinite(rv) && rv > 0) rawViews.push(rv);
-    if (Number.isFinite(rv) && rv > 0 && Number.isFinite(rl) && rl > 0) likeRates.push(rl / rv);
-  }
-  const viewStats = otComputeLogStats(matViews, { sigmaMin: 0.38 });
-  const likeStats = otComputeLogStats(matLikes, { sigmaMin: 0.38 });
-  const refViews = viewStats?.medianValue || 10000;
-  likeRates.sort((a, b) => a - b);
-  const medRate = likeRates.length >= 4 ? otSortedQuantile(likeRates, 0.5) : 0.012;
-  const adjRatios = [];
+  const readMeta = (e) => {
+    const mvRaw = otMatureVal(e.metrics?.views);
+    const mv = mvRaw != null && mvRaw > 0 ? mvRaw : null;
+    const hasLikes = otHasMeasuredLikes(e.metrics?.likes);
+    const ml = hasLikes ? (otMatureVal(e.metrics?.likes) ?? 0) : null;
+    const rvRaw = e.metrics?.views?.value;
+    const rv = rvRaw != null && rvRaw !== '' && Number.isFinite(Number(rvRaw)) && Number(rvRaw) > 0 ? Number(rvRaw) : mv;
+    const rlRaw = e.metrics?.likes?.value;
+    const rl = hasLikes ? (rlRaw != null && rlRaw !== '' && Number.isFinite(Number(rlRaw)) && Number(rlRaw) >= 0 ? Number(rlRaw) : ml) : null;
+    return { mv, ml, rv, rl, hasLikes, adjRatio: null };
+  };
+
   const itemMeta = new Map();
-  for (const e of list) {
-    const mv = otMatureVal(e.metrics?.views) ?? 0;
-    const ml = otMatureVal(e.metrics?.likes) ?? 0;
-    const rv = Number.isFinite(e.metrics?.views?.value) ? e.metrics.views.value : mv;
-    const rl = Number.isFinite(e.metrics?.likes?.value) ? e.metrics.likes.value : ml;
-    const hasLikes = ml > 0 || rl > 0;
-    let adjRatio = null;
-    if (hasLikes && rv > 0) {
-      const expRate = Math.min(medRate * 1.45, Math.max(medRate * 0.55, medRate * Math.pow(refViews / Math.max(rv, Math.max(1000, refViews * 0.3)), 0.25)));
-      const bayesScale = Math.max(1500, Math.round(refViews * 0.12));
-      const wilsonScale = Math.max(750, Math.round(bayesScale * 0.5));
-      const bayes = (rl + bayesScale * expRate) / (rv + bayesScale);
-      const wilson = otWilsonLowerBound(rl, rv + wilsonScale);
-      adjRatio = bayes * 0.65 + wilson * 0.35;
-      adjRatios.push(adjRatio);
-    }
-    itemMeta.set(e, { mv, ml, rv, rl, hasLikes, adjRatio });
+  for (const e of highlightList) {
+    const m = readMeta(e);
+    if (m.mv != null && m.mv > 0) matViews.push(m.mv);
+    if (m.hasLikes && m.ml != null && m.ml >= 0) matLikes.push(m.ml);
+    if (m.hasLikes && m.rv != null && m.rv > 0 && m.rl != null && m.rl >= 0) likeRates.push(m.rl / m.rv);
+    itemMeta.set(e, m);
+  }
+  const viewStats = otComputeLogStats(matViews, { sigmaMin: 0.38, allowZero: false });
+  const likeStats = otComputeLogStats(matLikes, { sigmaMin: 0.38, allowZero: true });
+  const refViews = viewStats?.medianValue && viewStats.medianValue > 0 ? viewStats.medianValue : 200;
+  likeRates.sort((a, b) => a - b);
+  const medRate = likeRates.length >= 2 ? Math.max(0.002, otSortedQuantile(likeRates, 0.5)) : defaultMedRate;
+  const minRefFloor = Math.max(25, Math.round(refViews * 0.25));
+  const bayesScale = Math.max(25, Math.round(refViews * 0.25));
+  const wilsonScale = Math.max(12, Math.round(bayesScale * 0.5));
+
+  const computeAdjRatio = (m) => {
+    if (!m.hasLikes || !(m.rv > 0) || m.rl == null) return null;
+    const expRate = Math.min(medRate * 1.45, Math.max(medRate * 0.55, medRate * Math.pow(refViews / Math.max(m.rv, minRefFloor), 0.25)));
+    const bayes = (m.rl + bayesScale * expRate) / (m.rv + bayesScale);
+    const wilson = otWilsonLowerBound(m.rl, m.rv + wilsonScale);
+    return bayes * 0.65 + wilson * 0.35;
+  };
+
+  const adjRatios = [];
+  for (const e of highlightList) {
+    const m = itemMeta.get(e);
+    m.adjRatio = computeAdjRatio(m);
+    if (m.adjRatio != null) adjRatios.push(m.adjRatio);
   }
   const sortedRatios = [...adjRatios].sort((a, b) => a - b);
   const ratioMed = sortedRatios.length ? otSortedQuantile(sortedRatios, 0.5) : medRate;
   const ratioDevs = sortedRatios.map((r) => Math.abs(r - ratioMed)).sort((a, b) => a - b);
   const ratioSigma = Math.max((sortedRatios.length ? otSortedQuantile(ratioDevs, 0.5) : 0) * 1.4826, ratioMed * 0.25, 0.002);
 
-  const zEntries = [];
-  for (const e of list) {
-    const m = itemMeta.get(e);
-    const zView = otEvalLogZ(m.mv, viewStats);
-    const zLike = otEvalLogZ(m.ml, likeStats);
-    const zRatio = (m.adjRatio != null) ? (m.adjRatio - ratioMed) / ratioSigma : null;
-    const isWeekly = /하이라이트|핫클립/.test(e.title || '');
-    const contextZ = isWeekly ? -0.22 : (((e.verifiedIntervals?.length || 0) > 0 || (e.topicActivityIds?.length || 0) > 0) ? 0.06 : 0);
+  const evalRow = (e, m) => {
+    const zView = m.mv != null ? otEvalLogZ(m.mv, viewStats) : null;
+    const zLike = m.hasLikes && m.ml != null ? otEvalLogZ(m.ml, likeStats) : null;
+    const zRatio = m.adjRatio != null ? (m.adjRatio - ratioMed) / ratioSigma : null;
+    const isWeekly = useWeeklyDamping && /하이라이트|핫클립/.test(e.title || '');
+    const contextZ = !useContextBonus
+      ? 0
+      : (isWeekly ? -0.22 : (((e.verifiedIntervals?.length || 0) > 0 || (e.topicActivityIds?.length || 0) > 0) ? 0.06 : 0));
     let coreZ = null;
     if (zView != null && zLike != null && zRatio != null) {
       let baseZ = 0.58 * zView + 0.28 * zLike + 0.14 * zRatio;
@@ -872,12 +917,18 @@ export function scoreEditOpenTailCohort(edits = [], { replayPoolCount = 0, scori
     } else if (zLike != null) {
       coreZ = zLike + contextZ;
     }
-    const row = { edit: e, totalZ: coreZ ?? -2.5, zView: zView ?? 0, zLike: zLike ?? 0, zRatio: zRatio ?? 0, hasSignal: coreZ != null };
-    itemMeta.get(e).row = row;
-    if (coreZ != null) zEntries.push(row);
+    return { edit: e, totalZ: coreZ ?? -2.5, zView: zView ?? 0, zLike: zLike ?? 0, zRatio: zRatio ?? 0, hasSignal: coreZ != null };
+  };
+
+  const zEntries = [];
+  for (const e of highlightList) {
+    const m = itemMeta.get(e);
+    const row = evalRow(e, m);
+    m.row = row;
+    if (row.hasSignal) zEntries.push(row);
   }
 
-  const budget = otConcaveAnnualKeyBudget(list.length, replayPoolCount, sp);
+  const budget = otConcaveAnnualKeyBudget(highlightList.length, replayPoolCount, sp);
   const megaQ = Number.isFinite(Number(sp.megaQuotaRatio)) ? Math.min(0.18, Math.max(0.10, Number(sp.megaQuotaRatio))) : 0.14;
   const hitQ = Number.isFinite(Number(sp.hitQuotaRatio)) ? Math.min(0.44, Math.max(0.34, Number(sp.hitQuotaRatio))) : 0.40;
   const megaPlusHit = Math.min(0.58, Math.max(0.50, megaQ + hitQ));
@@ -886,20 +937,29 @@ export function scoreEditOpenTailCohort(edits = [], { replayPoolCount = 0, scori
 
   const results = new Map();
   const sortedZ = zEntries.map((r) => r.totalZ).sort((a, b) => a - b);
-  let anchors = [[-2, 10], [-0.1, 60], [0.5, 80], [1.0, 86], [2.5, 99]];
+  let anchors = [[-2, 10], [-0.1, hitAnchor], [0.5, keyAnchor], [1.0, megaAnchor], [2.5, 99.0]];
+  let zTop = null;
+  let zMax = null;
   if (sortedZ.length >= 2) {
     const qHit = otSortedQuantile(sortedZ, 1 - megaPlusHit);
     const qKey = Math.max(qHit + 0.05, otSortedQuantile(sortedZ, 1 - keyQ));
     const qMega = Math.max(qKey + 0.05, otSortedQuantile(sortedZ, 1 - effMegaQ));
     const zMin = Math.min(sortedZ[0] - 0.1, qHit - 0.45);
-    const zMax = Math.max(sortedZ[sortedZ.length - 1], qMega + 0.25);
-    anchors = [[zMin, 10], [qHit, 60], [qKey, 80], [qMega, 86], [zMax, 99.0]];
+    zMax = Math.max(sortedZ[sortedZ.length - 1], qMega + 0.25);
+    const extremeTop = zMax > qMega + 2.2;
+    zTop = extremeTop ? (qMega + 2.2) : zMax;
+    anchors = [[zMin, 10], [qHit, hitAnchor], [qKey, keyAnchor], [qMega, megaAnchor], [zTop, extremeTop ? 96.5 : 99.0]];
+  } else if (sortedZ.length === 1) {
+    const singleZ = sortedZ[0];
+    anchors = [[singleZ - 1.5, 10], [singleZ - 0.5, hitAnchor], [singleZ - 0.05, keyAnchor], [singleZ + 0.3, megaAnchor], [singleZ + 1.0, 99.0]];
   }
-  const hasCohortSignal = sortedZ.length >= 2 && Boolean(viewStats || likeStats);
-  for (const e of list) {
+  const hasCohortSignal = sortedZ.length >= 1 && Boolean(viewStats || likeStats);
+  for (const e of highlightList) {
     const row = itemMeta.get(e).row;
     const itemHasSignal = Boolean(row.hasSignal && hasCohortSignal);
-    const score = itemHasSignal ? Math.round(otPiecewiseCalibrate(row.totalZ, anchors) * 10) / 10 : null;
+    const score = itemHasSignal
+      ? Math.round(otCalibrateOpenTail(row.totalZ, anchors, { zTop, zMax, yTop: 96.5, yCap: 99.0 }) * 10) / 10
+      : 10;
     const entry = {
       score,
       hasSignal: itemHasSignal,
@@ -907,15 +967,68 @@ export function scoreEditOpenTailCohort(edits = [], { replayPoolCount = 0, scori
       zView: Math.round(row.zView * 1000) / 1000,
       zLike: Math.round(row.zLike * 1000) / 1000,
       zRatio: Math.round(row.zRatio * 1000) / 1000,
-      hitAnchor: 60,
-      keyAnchor: 80,
-      megaAnchor: 86,
+      hitAnchor,
+      keyAnchor,
+      megaAnchor,
+      budget,
+    };
+    results.set(e, entry);
+    if (e.videoId) results.set(e.videoId, entry);
+  }
+  // Standalone covers/MVs receive display-only scores capped below keyAnchor so they never cannibalize broadcast highlights.
+  for (const e of standaloneList) {
+    const m = readMeta(e);
+    m.adjRatio = computeAdjRatio(m);
+    const row = evalRow(e, m);
+    const itemHasSignal = Boolean(row.hasSignal && hasCohortSignal);
+    const rawScore = itemHasSignal
+      ? Math.round(otCalibrateOpenTail(row.totalZ, anchors, { zTop, zMax, yTop: 96.5, yCap: 99.0 }) * 10) / 10
+      : 10;
+    const entry = {
+      score: Math.min(75, rawScore),
+      hasSignal: itemHasSignal,
+      isStandalone: true,
+      totalZ: Math.round(row.totalZ * 1000) / 1000,
+      zView: Math.round(row.zView * 1000) / 1000,
+      zLike: Math.round(row.zLike * 1000) / 1000,
+      zRatio: Math.round(row.zRatio * 1000) / 1000,
+      hitAnchor,
+      keyAnchor,
+      megaAnchor,
       budget,
     };
     results.set(e, entry);
     if (e.videoId) results.set(e.videoId, entry);
   }
   return { results, viewStats, likeStats, budget, anchors };
+}
+
+export function scoreEditOpenTailCohort(edits = [], { replayPoolCount = 0, scoringProfile = null } = {}) {
+  const list = (Array.isArray(edits) ? edits : []).filter((e) => e && e.videoKind !== 'youtube_short' && !e.isShort);
+  return otScoreVideoOpenTailCohort(list, {
+    replayPoolCount,
+    scoringProfile,
+    defaultMedRate: 0.012,
+    hitAnchor: 60,
+    keyAnchor: 80,
+    megaAnchor: 86,
+    useWeeklyDamping: true,
+    useContextBonus: true,
+  });
+}
+
+export function scoreShortOpenTailCohort(shorts = [], { scoringProfile = null } = {}) {
+  const list = Array.isArray(shorts) ? shorts : [];
+  return otScoreVideoOpenTailCohort(list, {
+    replayPoolCount: 0,
+    scoringProfile,
+    defaultMedRate: 0.024,
+    hitAnchor: 68,
+    keyAnchor: 78,
+    megaAnchor: 85,
+    useWeeklyDamping: false,
+    useContextBonus: false,
+  });
 }
 
 export function otExtractBroadcastReplayMetrics(b) {
@@ -935,7 +1048,7 @@ export function otExtractBroadcastReplayMetrics(b) {
     .filter((v) => v != null && v > 0);
   const ytReplayMatureViews = ytRepVals.length ? Math.max(...ytRepVals) : null;
   const ytRawVals = (b?.links?.youtubeReplays || [])
-    .filter((r) => r && r.matchStatus !== 'held' && r.relationScope !== 'same_day_shared' && r.attribution !== 'same-day-unattributed')
+    .filter((r) => r && r.matchStatus !== 'held' && r.relationScope !== 'same_day_shared' && r.relationScope !== 'combined_day_broadcast' && r.attribution !== 'same-day-unattributed')
     .map((r) => Number(r.metrics?.views?.value))
     .filter((v) => Number.isFinite(v) && v > 0);
   const ytReplayRawViews = ytRawVals.length ? Math.max(...ytRawVals) : null;
@@ -949,12 +1062,17 @@ export function otExtractBroadcastReplayMetrics(b) {
   };
 }
 
-export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = null, totalEditCount = 0, scoringProfile = null } = {}) {
+export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = null, shortResults = null, totalEditCount = 0, scoringProfile = null } = {}) {
   const sp = scoringProfile || {};
   const list = Array.isArray(broadcasts) ? broadcasts : [];
   const isPlayable = (b) => Boolean(
     (b?.links?.vod?.matchStatus === 'verified' && b?.links?.vod?.playbackStatus !== 'restricted')
     || (b?.links?.youtubeReplays || []).some((r) => r && r.matchStatus !== 'held'),
+  );
+  const hasPlayableLinkedHighlight = (b) => Boolean(
+    (b?.links?.edits || []).some((e) => e && !otIsStandaloneVideo(e) && e.matchStatus !== 'held' && e.playbackStatus !== 'restricted' && e.playbackStatus !== 'withdrawn')
+    || b?._hasPlayableLinkedShort
+    || (b?._linkedShorts || []).some((sh) => sh && !otIsStandaloneVideo(sh) && sh.matchStatus !== 'held' && sh.playbackStatus !== 'restricted' && sh.playbackStatus !== 'withdrawn'),
   );
   const sigs = new Map();
   const chzzkMats = [];
@@ -970,7 +1088,7 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
     if (hasAny) anySignalItems.push(b);
     if (isPlayable(b) && hasAny) playableItems.push(b);
   }
-  const statPool = playableItems.length >= 6 ? playableItems : anySignalItems;
+  const statPool = playableItems.length >= 2 ? playableItems : anySignalItems;
   for (const b of statPool) {
     const s = sigs.get(b);
     if (s.chzzkMatureViews != null) chzzkMats.push(s.chzzkMatureViews);
@@ -1003,6 +1121,7 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
 
   const rows = [];
   const playableZ = [];
+  let eligiblePoolCount = 0;
   for (const b of list) {
     if (!b) continue;
     const s = sigs.get(b);
@@ -1013,7 +1132,7 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
       : (zChz ?? zYt);
     const zLiveRaw = otEvalLogZ(s.peakViewers, liveStats);
 
-    // Evaluate linked edits & partial multi-game segment damping
+    // Evaluate linked edits & shorts (excluding standalone covers/MVs) & partial multi-game segment damping
     const bCats = (Array.isArray(b.categories) ? b.categories : []).filter((c) => c && c !== 'talk' && c !== '소통' && c !== '종합 게임');
     const bSegCats = new Set((Array.isArray(b.contentSegments) ? b.contentSegments : []).map((sg) => sg?.category).filter((c) => c && c !== 'talk' && c !== '소통'));
     const bChgCats = new Set((Array.isArray(b.contentChanges) ? b.contentChanges : []).map((ch) => ch?.category).filter((c) => c && c !== 'talk' && c !== '소통'));
@@ -1027,7 +1146,7 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
     let bestEditWeightedLift = 0;
     let hasPopularDirectEdit = false;
     for (const e of b.links?.edits || []) {
-      if (!e || e.matchStatus === 'held' || /하이라이트|핫클립/.test(e.title || '')) continue;
+      if (!e || otIsStandaloneVideo(e) || e.matchStatus === 'held' || /하이라이트|핫클립/.test(e.title || '')) continue;
       const editInfo = editResults ? (editResults.get(e) || editResults.get(e.videoId)) : null;
       const zEdit = Number.isFinite(editInfo?.zView)
         ? editInfo.zView
@@ -1058,6 +1177,21 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
         if (lift > bestEditWeightedLift) bestEditWeightedLift = lift;
       }
     }
+    for (const sh of b._linkedShorts || []) {
+      if (!sh || otIsStandaloneVideo(sh) || sh.matchStatus === 'held' || sh.playbackStatus === 'withdrawn') continue;
+      const shInfo = (shortResults ? (shortResults.get(sh) || shortResults.get(sh.videoId)) : null)
+        || (editResults ? (editResults.get(sh) || editResults.get(sh.videoId)) : null);
+      const zShort = Number.isFinite(shInfo?.zView)
+        ? shInfo.zView
+        : (Number.isFinite(shInfo?.totalZ)
+          ? shInfo.totalZ
+          : (Number.isFinite(sh.shortRecommendationScore) ? (sh.shortRecommendationScore - 55) / 22 : (Number.isFinite(sh.editRecommendationScore) ? (sh.editRecommendationScore - 55) / 22 : -0.5)));
+      if (zShort > bestEditZ) bestEditZ = zShort;
+      if (zShort > 0.35) {
+        const lift = Math.min(0.22, (zShort - 0.35) * 0.10) * 0.85;
+        if (lift > bestEditWeightedLift) bestEditWeightedLift = lift;
+      }
+    }
 
     const isBreakoutMixedOriginal = isWatchparty && isMultiSegment && bestBreakoutOriginalEditZ >= 0.85;
     const isWatchpartyDamped = isWatchparty && !isBreakoutMixedOriginal && bestDirectSingleEditZ < 0.90;
@@ -1075,14 +1209,25 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
     }
 
     const playable = isPlayable(b);
+    const hasHighlight = hasPlayableLinkedHighlight(b);
+    const isLandmarkLead = Boolean(!isWatchparty && (b.isLandmark || (Number.isFinite(b._arcRank) && b._arcRank <= 2)));
 
-    // Primary axis = Replay Log-Z (zVod); missing signals impute at channel median (z = 0.0 neutral prior).
-    // Concurrent peak (zLiveEff > 0), YouTube edit ripple, and landmarks act strictly as additive boosts
-    // so broadcasts missing live stats, edits, or Loki summaries are never penalized.
+    // Primary axis = Replay Log-Z (zVod). On Chzzk-only channels with expired 60d VODs,
+    // allow historical broadcasts with linked playable highlights or major arc landmarks
+    // to qualify using highlight reaction / live peak / landmark evidence.
     let zCore = null;
     if (zVod != null) {
       zCore = zVod;
-    } else if (zLiveEff != null || bestEditWeightedLift > 0) {
+    } else if (!playable && (hasHighlight || isLandmarkLead)) {
+      if (bestEditZ > -Infinity) {
+        const editProxyZ = Math.max(-0.45, Math.min(2.4, bestEditZ * 0.78));
+        zCore = zLiveEff != null ? (0.68 * editProxyZ + 0.32 * zLiveEff) : editProxyZ;
+      } else if (zLiveEff != null) {
+        zCore = zLiveEff;
+      } else {
+        zCore = (b.isLandmark || b._arcRank === 1) ? 0.40 : 0.22;
+      }
+    } else if (playable || zLiveEff != null || bestEditWeightedLift > 0) {
       zCore = zLiveEff != null && zLiveEff < 0 ? Math.max(-0.45, 0.35 * zLiveEff) : 0;
     }
     if (isWatchpartyDamped && zCore != null) {
@@ -1113,6 +1258,8 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
       ? Math.min(0.55, livePeakBoostZ + bestEditWeightedLift + landmarkArcLift)
       : 0;
     const totalZ = zCore != null ? (zCore + bonusZ) : null;
+    const eligibleForPool = playable || hasHighlight || isLandmarkLead;
+    if (eligibleForPool) eligiblePoolCount += 1;
     const row = {
       b,
       hasSignal: totalZ != null,
@@ -1125,12 +1272,13 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
       isLowRetention,
       isWatchparty,
       isWatchpartyDamped,
+      eligibleForPool,
     };
     rows.push(row);
-    if ((playable || statPool.length < 6) && totalZ != null) playableZ.push(totalZ);
+    if ((eligibleForPool || statPool.length < 6) && totalZ != null) playableZ.push(totalZ);
   }
 
-  const budget = otConcaveAnnualKeyBudget(totalEditCount, playableItems.length || statPool.length, sp);
+  const budget = otConcaveAnnualKeyBudget(totalEditCount, eligiblePoolCount || playableItems.length || statPool.length, sp);
   const megaQ = Number.isFinite(Number(sp.megaQuotaRatio)) ? Math.min(0.18, Math.max(0.10, Number(sp.megaQuotaRatio))) : 0.14;
   const hitQ = Number.isFinite(Number(sp.hitQuotaRatio)) ? Math.min(0.44, Math.max(0.34, Number(sp.hitQuotaRatio))) : 0.40;
   const megaPlusHit = Math.min(0.58, Math.max(0.50, megaQ + hitQ));
@@ -1139,20 +1287,26 @@ export function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = nu
 
   const sortedZ = [...playableZ].sort((a, b) => a - b);
   let anchors = [[-2.0, 10], [-0.7, 50], [-0.15, 76], [0.55, 88], [1.1, 94], [2.8, 99.0]];
+  let zTop = null;
+  let zMax = null;
   if (sortedZ.length >= 2) {
     const q25 = otSortedQuantile(sortedZ, 0.25);
     const qHit = Math.max(q25 + 0.04, otSortedQuantile(sortedZ, 1 - megaPlusHit));
     const qKey = Math.max(qHit + 0.04, otSortedQuantile(sortedZ, 1 - keyQ));
     const qMega = Math.max(qKey + 0.04, otSortedQuantile(sortedZ, 1 - effMegaQ));
     const zMin = Math.min(sortedZ[0] - 0.1, q25 - 0.35);
-    const zMax = Math.max(sortedZ[sortedZ.length - 1], qMega + 0.25);
-    anchors = [[zMin, 10], [q25, 50], [qHit, 76], [qKey, 88], [qMega, 94], [zMax, 99.0]];
+    zMax = Math.max(sortedZ[sortedZ.length - 1], qMega + 0.25);
+    const extremeTop = zMax > qMega + 2.2;
+    zTop = extremeTop ? (qMega + 2.2) : zMax;
+    anchors = [[zMin, 10], [q25, 50], [qHit, 76], [qKey, 88], [qMega, 94], [zTop, extremeTop ? 96.5 : 99.0]];
   }
 
   const results = new Map();
   for (const r of rows) {
-    const cal = r.hasSignal ? Math.round(otPiecewiseCalibrate(r.totalZ, anchors) * 10) / 10 : null;
-    const score = cal == null ? null : (r.isLowRetention ? Math.min(48, cal) : cal);
+    const cal = r.hasSignal
+      ? Math.round(otCalibrateOpenTail(r.totalZ, anchors, { zTop, zMax, yTop: 96.5, yCap: 99.0 }) * 10) / 10
+      : 0;
+    const score = r.isLowRetention ? Math.min(48, cal) : cal;
     results.set(r.b, {
       score,
       hasSignal: r.hasSignal,
