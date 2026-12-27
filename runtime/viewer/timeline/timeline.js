@@ -771,10 +771,18 @@
         (state.archiveKind && state.archiveKind !== "all") ||
         (state.sort && state.sort !== "recommended")
       );
+      const hasViewerQuery = typeof location !== "undefined" && new URLSearchParams(location.search || "").get("viewer") === "1";
       const q = hasScopedQuery ? V.queryFromState(periodQueryState) : new URLSearchParams();
       const pUrl = new URL("../period/", location.href);
       pUrl.search = q.toString();
+      if (hasViewerQuery) pUrl.searchParams.set("viewer", "1");
       $("mt-period-link").href = pUrl.href;
+      const mtCal = $("mt-calendar-link");
+      if (mtCal && hasViewerQuery) {
+        const cUrl = new URL("../", location.href);
+        cUrl.searchParams.set("viewer", "1");
+        mtCal.href = cUrl.href;
+      }
       const dUrl = new URL("../", location.href);
       dUrl.search = "";
       dUrl.searchParams.set("view", "search");
@@ -790,6 +798,7 @@
         if (explicitSelected) dUrl.searchParams.set("broadcast", explicitSelected);
         if (state.focusedVideo) dUrl.searchParams.set("video", state.focusedVideo);
       }
+      if (hasViewerQuery) dUrl.searchParams.set("viewer", "1");
       $("mt-dayline-link").href = dUrl.href;
       try {
         const cur = new URL(location.href);
@@ -798,6 +807,7 @@
         else tlQ.delete("density");
         if (replayHitWeight !== DEFAULT_TIMELINE_REPLAY_HIT_WEIGHT) tlQ.set("hrw", String(replayHitWeight));
         if (youtubeHitWeight !== DEFAULT_TIMELINE_EDIT_HIT_WEIGHT) tlQ.set("hyw", String(youtubeHitWeight));
+        if (hasViewerQuery) tlQ.set("viewer", "1");
         cur.search = tlQ.toString();
         history[pushHistory ? "pushState" : "replaceState"](history.state, "", cur);
       } catch {}
@@ -2007,18 +2017,22 @@
       const videoKind = station.edit?.videoId && !b
         ? (station.edit.videoKind === "youtube_short" || station.edit.isShort ? "youtube_short" : "youtube_edit")
         : sharedVideoKind(kindFilter);
+      const hasViewerQueryTl = typeof location !== "undefined" && typeof URL === "function" && new URL(location.href).searchParams.get("viewer") === "1";
+      const isViewerOnlyMetaTl = typeof document !== "undefined" && (document?.querySelector?.('meta[name="dayline-viewer-only"]')?.getAttribute("content") || "").trim() === "true";
       detailUrl.search = V.queryFromState({ ...state, allRecords: false, videoKind }).toString();
+      if (hasViewerQueryTl) detailUrl.searchParams.set("viewer", "1");
       const detailLink = el("a", "mt-pop-period-btn is-primary", "기간 탐색에서 상세 열기 →");
       detailLink.href = detailUrl.href;
 
       const calUrl = new URL("../", location.href);
       if (station.coordDate) calUrl.searchParams.set("month", station.coordDate.slice(0, 7));
+      if (hasViewerQueryTl) calUrl.searchParams.set("viewer", "1");
       const calLink = el("a", "mt-pop-period-btn", "방송 달력에서 이 달 보기 →");
       calLink.href = calUrl.href;
 
       foot.append(calLink, detailLink);
-      const isViewerPreviewTl = new URLSearchParams(location.search).get("viewer") === "1";
-      const isLoopbackTl = !isViewerPreviewTl
+      const isLoopbackTl = !hasViewerQueryTl
+        && !isViewerOnlyMetaTl
         && typeof location !== "undefined"
         && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
         && (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content") || "").trim() === "local-api"
@@ -3845,7 +3859,23 @@
         else mtHeaderActions.prepend(group);
       }
     }
-    if (['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'local-api') {
+    const hasViewerQueryHdr = typeof location !== "undefined" && new URLSearchParams(location.search || "").get("viewer") === "1";
+    const isViewerOnlyMetaHdr = (document?.querySelector?.('meta[name="dayline-viewer-only"]')?.getAttribute("content") || "").trim() === "true";
+    if (hasViewerQueryHdr) {
+      const mtBrand = document.querySelector("a.mt-brand");
+      if (mtBrand) {
+        const bu = new URL(mtBrand.getAttribute("href") || "./", location.href);
+        bu.searchParams.set("viewer", "1");
+        mtBrand.href = bu.href;
+      }
+      const mtCalInit = $("mt-calendar-link");
+      if (mtCalInit) {
+        const cu = new URL("../", location.href);
+        cu.searchParams.set("viewer", "1");
+        mtCalInit.href = cu.href;
+      }
+    }
+    if (!hasViewerQueryHdr && !isViewerOnlyMetaHdr && data?.viewerOnly !== true && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'local-api') {
       const mtActions = document.querySelector('.mt-header-actions');
       if (mtActions && !document.getElementById('timeline-studio-link')) {
         const a = el('a', 'mt-nav-tab mt-studio-nav-link', 'Studio');

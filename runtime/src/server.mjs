@@ -512,8 +512,14 @@ export async function startDaylineServer({
   const sendCachedJson = (res, req, rev, cacheKey, serializedOrPayload, extraHeaders = {}) => {
     const rawStr = typeof serializedOrPayload === 'string' ? serializedOrPayload : JSON.stringify(serializedOrPayload);
     if (rev) {
-      if (responseCache.size > 64) responseCache.clear();
-      responseCache.set(`${rev}:${cacheKey}`, rawStr);
+      const fullKey = `${rev}:${cacheKey}`;
+      if (responseCache.has(fullKey)) responseCache.delete(fullKey);
+      while (responseCache.size >= 64) {
+        const oldestKey = responseCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        responseCache.delete(oldestKey);
+      }
+      responseCache.set(fullKey, rawStr);
     }
     return sendJson(res, 200, rawStr, { 'X-Dayline-Cache': 'MISS', ...extraHeaders }, req);
   };

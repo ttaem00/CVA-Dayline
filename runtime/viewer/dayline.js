@@ -119,6 +119,16 @@ export function enhanceVideoLink(anchor,link){
     : visualFallback;
   anchor.classList.add('enhanced-video');const media=make('span','related-link-media');thumbnail(media,preferredThumb,fallbackThumb);if(meta.duration){const duration=make('span','related-link-duration',meta.duration);duration.setAttribute('aria-label','영상 길이 '+meta.duration);media.append(duration);}anchor.querySelector('.related-link-icon')?.replaceWith(media);anchor.querySelector('.related-link-title').textContent=meta.title;const source=anchor.querySelector('.related-link-source');source.replaceChildren(platformBadge(meta.platform,meta.platform==='chzzk' && meta.playbackStatus!=='restricted'?'치지직 · 다시보기':videoSource(link)+(link.publishedOn && ['broadcast_edit','broadcast_replay'].includes(link.relation)?' · 당일 업로드':'')));anchor.setAttribute('aria-label',meta.title+' · '+(meta.platform==='youtube'?'YouTube':'치지직')+' · 새 탭');
 }
+export function replayFor(record){
+  for(const link of record.links||[]){
+    const video=videos[link.url];
+    if(link.kind==='chzzk' && /^https:\/\/chzzk\.naver\.com\/video\/\d+$/.test(link.url) &&
+       video?.durationSeconds>0 && Date.parse(video.start)===Date.parse(record.startAt)){
+      return {...video,url:link.url};
+    }
+  }
+  return null;
+}
 export function groupRecordLinks(records,links){
   const key=link=>(videoKey(link)||link.url)+'|'+(link.relation||'');
   const consumed=new Set();
