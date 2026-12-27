@@ -24,6 +24,8 @@ import {
 const DAY_MS = 86_400_000;
 const MIN_LOKI_VERSION_CODE = 3_000_007_000;
 const PERIOD_MONTHS = [1, 3, 6, 12];
+export const PERIOD_VERSION = 12;
+const MEMBERS_ONLY_REPLAY_TITLE_RE = /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i;
 function sortSegmentsChronologically(list) {
   if (!Array.isArray(list) || list.length < 2) return list;
   const n = list.length;
@@ -764,6 +766,7 @@ export async function getPeriodMeta(db, params = new URLSearchParams(), now = Da
 
     const fpStr = [
       'adaptive-v9',
+      `pv${PERIOD_VERSION}`,
       `${reCnt}:${reMaxe}:${reSd}`,
       row.cur || '',
       row.iv || '',
@@ -778,7 +781,7 @@ export async function getPeriodMeta(db, params = new URLSearchParams(), now = Da
     const windowKey = `${requestedFrom || ''}|${effectiveEndDate}|${requestedBroadcast || ''}`;
     const cacheKey = `${windowKey}|${corpusRevision}|${fpStr}`;
     const etagHash = await digestShortHex(cacheKey);
-    const etagRaw = `dl-${etagHash}`;
+    const etagRaw = `dl-pv${PERIOD_VERSION}-${etagHash}`;
     return {
       requestedFrom,
       requestedEnd,
@@ -799,6 +802,14 @@ export async function getPeriodMeta(db, params = new URLSearchParams(), now = Da
 
 export async function publicPeriod(db, params = new URLSearchParams(), now = Date.now(), precomputedMeta = null, options = {}) {
   const channelPack = normalizeChannelPack(options.channelPack || DEFAULT_CHANNEL_PACK);
+  const ytVodChId = String(channelPack.streamer.youtubeVodChannelId || '').trim();
+  const ytMainChId = String(channelPack.streamer.youtubeChannelId || '').trim();
+  const isEligiblePublicReplayVideo = (v) => {
+    if (!v || v.playbackStatus === 'members_only' || v.membershipOnly === true) return false;
+    if (MEMBERS_ONLY_REPLAY_TITLE_RE.test(v.title || '')) return false;
+    if (ytVodChId && ytVodChId !== ytMainChId && v.channelId && String(v.channelId).trim() !== ytVodChId) return false;
+    return true;
+  };
   const scoringProfile = normalizeScoringProfile(options.scoringProfile ?? channelPack.scoringProfile ?? channelPack.streamer?.scoringProfile ?? null);
   const packCacheTag = [
     ...(options.requireReplayClock ? ['replay-clock'] : []),
@@ -1970,16 +1981,16 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       }
     }
 
-    // Linked YouTube full replays (exclude held)
+    // Linked YouTube full replays (exclude held, membership-only, and non-dedicated replay channel)
     const youtubeReplaysMap = new Map();
     for (const v of linkedVideos) {
-      if (v.platform === 'youtube' && v.matchStatus !== 'held' && isFullReplayVideo(v)) {
+      if (v.platform === 'youtube' && v.matchStatus !== 'held' && isFullReplayVideo(v) && isEligiblePublicReplayVideo(v)) {
         youtubeReplaysMap.set(v.videoId, v);
       }
     }
     for (const editVideoId of replayIntervalsByVideo.keys()) {
       const v = videosByKey.get('youtube:' + editVideoId);
-      if (v && v.matchStatus !== 'held') youtubeReplaysMap.set(editVideoId, v);
+      if (v && v.matchStatus !== 'held' && isEligiblePublicReplayVideo(v)) youtubeReplaysMap.set(editVideoId, v);
     }
     const youtubeReplays = [...youtubeReplaysMap.values()].map(v => {
       const obs = latestObsByVideo.get(v.key);
@@ -2503,7 +2514,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const todayKstStr = kstToday(now);
   for (const v of videosByKey.values()) {
     if (v.platform !== 'youtube' || v.matchStatus === 'held' || v.playbackStatus === 'withdrawn') continue;
-    if (!isFullReplayVideo(v) || broadcastsByReplayVideoId.has(v.videoId)) continue;
+    if (!isFullReplayVideo(v) || !isEligiblePublicReplayVideo(v) || broadcastsByReplayVideoId.has(v.videoId)) continue;
     const explicitDates = [];
     for (const em of String(v.title || '').matchAll(/(?<![\d./-])(20\d{2})[.\-/년\s]+(0?[1-9]|1[0-2])[.\-/월\s]+(0?[1-9]|[12]\d|3[01])(?![\d./-])/g)) {
       const yr = Number(em[1]), mo = Number(em[2]), da = Number(em[3]);
@@ -2754,9 +2765,6 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   // dedicated replay-channel YouTube full-replay thumbnails to b.thumbnail unless an explicit custom curated scene exists.
   // Keep main-channel / membership / combined_day_broadcast / shared / repeated static-banner replays non-overriding.
   const SHARED_REPLAY_THUMB_SCOPES = new Set(['same_day_shared', 'combined_day_broadcast', 'date_only']);
-  const MEMBERS_ONLY_TITLE_RE = /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i;
-  const vodChId = String(channelPack.streamer.youtubeVodChannelId || '').trim();
-  const mainChId = String(channelPack.streamer.youtubeChannelId || '').trim();
   const replayThumbVideoIds = new Map();
   for (const b of broadcasts) {
     for (const r of b.links?.youtubeReplays || []) {
@@ -2771,10 +2779,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     [...replayThumbVideoIds.entries()].filter(([, vids]) => vids.size >= 3).map(([u]) => u)
   );
   const isDedicatedReplayThumbEligible = (r) => {
-    if (!r || r.matchStatus === 'held' || r.playbackStatus === 'restricted' || r.playbackStatus === 'members_only' || r.membershipOnly === true) return false;
+    if (!isEligiblePublicReplayVideo(r) || r.matchStatus === 'held' || r.playbackStatus === 'restricted') return false;
     if (!r.thumbnailUrl || repeatedReplayThumbUrls.has(String(r.thumbnailUrl).trim())) return false;
-    if (MEMBERS_ONLY_TITLE_RE.test(r.title || '')) return false;
-    if (vodChId && vodChId !== mainChId && r.channelId && String(r.channelId).trim() !== vodChId) return false;
     return true;
   };
   for (const b of broadcasts) {
@@ -3197,7 +3203,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       }
       if (!target?.replayVideoId || seenReplayIds.has(target.replayVideoId)) continue;
       const repVid = videosByKey.get(`youtube:${target.replayVideoId}`);
-      if (!repVid || repVid.matchStatus === 'held' || repVid.playbackStatus === 'withdrawn') continue;
+      if (!repVid || repVid.matchStatus === 'held' || repVid.playbackStatus === 'withdrawn' || !isEligiblePublicReplayVideo(repVid)) continue;
       seenReplayIds.add(target.replayVideoId);
       const repObs = latestObsByVideo.get(repVid.key);
       sourceReplays.push({
@@ -3544,7 +3550,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const replayCandidates = [];
   for (const v of videosByKey.values()) {
     if (v.platform !== 'youtube' || v.matchStatus === 'held' || v.playbackStatus === 'withdrawn') continue;
-    if (!isFullReplayVideo(v)) continue;
+    if (!isFullReplayVideo(v) || !isEligiblePublicReplayVideo(v)) continue;
     const relatedEntries = broadcastsByReplayVideoId.get(v.videoId) || [];
     const replayDates = (v.relations || []).filter(r => r.relation === 'broadcast_replay').map(r => r.date).sort();
     const bDate = replayDates[0] || relatedEntries[0]?.broadcast?.broadcastDate || null;
@@ -3938,7 +3944,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   }
   let replayObservedCount = 0;
   for (const v of videosByKey.values()) {
-    if (v.platform === 'youtube' && isFullReplayVideo(v) && latestObsByVideo.has(v.key)) replayObservedCount += 1;
+    if (v.platform === 'youtube' && isFullReplayVideo(v) && isEligiblePublicReplayVideo(v) && latestObsByVideo.has(v.key)) replayObservedCount += 1;
   }
   const selectionSummary = {
     totalBroadcastCount: scopedBroadcasts.length,
@@ -4014,7 +4020,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     version: 2,
     mode: 'public-d1',
     corpusRevision,
-    _pv: 11,
+    _pv: PERIOD_VERSION,
     title: `${channelPack.streamer.name || 'DAYLINE'} · 다시 볼 방송`,
     channel: {
       id: channelPack.streamer.channelId || '',

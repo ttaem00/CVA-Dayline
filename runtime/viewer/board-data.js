@@ -10,6 +10,8 @@ const base = (globalThis.document?.querySelector('meta[name="dayline-base-path"]
 const api = (base === '/' ? '' : base.replace(/\/+$/, '')) + '/api/';
 const cache = new Map();
 const ttl = 30_000;
+const CORPUS_TTL = 300_000;
+let lastCorpusRevision = '';
 
 function getDataSource() {
   return globalThis.DaylineDataSource?.createDataSource
@@ -17,7 +19,7 @@ function getDataSource() {
     : null;
 }
 
-function cachedCall(key, refresh, loader) {
+function cachedCall(key, refresh, loader, entryTtl = ttl) {
   const prev = cache.get(key);
   if (prev && (prev.pending || (!refresh && Date.now() < prev.expires))) return prev.promise;
   const entry = { pending: true };
@@ -25,7 +27,7 @@ function cachedCall(key, refresh, loader) {
     .then(loader)
     .then(value => {
       entry.pending = false;
-      entry.expires = Date.now() + ttl;
+      entry.expires = Date.now() + entryTtl;
       return value;
     })
     .catch(error => {
@@ -36,15 +38,37 @@ function cachedCall(key, refresh, loader) {
   return entry.promise;
 }
 
-function resource(path, refresh, parse) {
+function hasFreshCorpusEntry(key) {
+  const prev = cache.get(key);
+  return Boolean(prev && !prev.pending && Date.now() < prev.expires);
+}
+
+function readCachedRevision() {
+  try {
+    return globalThis.sessionStorage?.getItem?.('dayline:corpusRevision')
+      || globalThis.localStorage?.getItem?.('dayline:corpusRevision')
+      || '';
+  } catch {
+    return '';
+  }
+}
+
+function resource(path, refresh, parse, entryTtl = ttl) {
   return cachedCall('http:' + path, refresh, () =>
     fetch(api + path, { cache: 'no-store', signal: AbortSignal.timeout(6500) })
       .then(response => {
         if (!response.ok) throw new Error(path);
+        const rev = response.headers?.get?.('X-Corpus-Revision') || '';
+        if (rev) lastCorpusRevision = rev;
         return response.json();
       })
-      .then(parse)
+      .then(parse),
+    entryTtl
   );
+}
+
+export function fetchLiveObservations(month, { refresh = false } = {}) {
+  return resource('observations?month=' + month, refresh, p => checkRows(p, 'days', month), ttl);
 }
 
 const time = stamp => stamp?.slice(11, 16) || '';
@@ -114,39 +138,73 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   const ds = getDataSource();
   const isStatic = ds?.mode === 'static-json';
   const query = '?month=' + month;
-  const requests = {
-    schedule: ds
-      ? cachedCall('ds:schedule', refresh, () => ds.fetchSchedule().then(p => checkRows(p?.schedule, 'events')))
-      : resource('schedule', refresh, p => checkRows(p?.schedule, 'events')),
-    artwork: ds
-      ? cachedCall('ds:artwork', refresh, () => ds.fetchGameArtwork().then(p => checkRows(p, 'games').games))
-      : resource('game-artwork', refresh, p => checkRows(p, 'games').games),
-    records: ds
-      ? cachedCall('ds:records:' + month, refresh, () =>
-          ds.fetchRecords(month).then(p => {
-            const { records } = checkRows(p, 'records', month);
-            return {
-              records: projectBroadcastRecords(records),
-              complete: records.length < 2000 && p.complete !== false && !p.truncated && !p.partial
-            };
-          })
-        )
-      : resource('records' + query, refresh, p => {
+  const isCurrentOrFutureMonth = month >= today.slice(0, 7);
+  const scheduleKey = ds ? 'ds:schedule' : 'http:schedule';
+  const artworkKey = ds ? 'ds:artwork' : 'http:game-artwork';
+  const recordsKey = ds ? 'ds:records:' + month : 'http:records' + query;
+  const archiveKey = ds ? 'ds:archive:' + month : 'http:archive/month' + query;
+
+  const loadSchedule = () => ds
+    ? cachedCall(scheduleKey, refresh, () => ds.fetchSchedule().then(p => {
+        const rev = readCachedRevision() || p?.corpusRevision || '';
+        if (rev) lastCorpusRevision = rev;
+        return checkRows(p?.schedule, 'events');
+      }), ttl)
+    : resource('schedule', refresh, p => checkRows(p?.schedule, 'events'), ttl);
+  const loadObs = (forceObs) => isStatic
+    ? Promise.resolve({ month, days: [] })
+    : fetchLiveObservations(month, { refresh: forceObs });
+  const loadArtwork = (forceCorpus) => ds
+    ? cachedCall(artworkKey, forceCorpus, () => ds.fetchGameArtwork().then(p => checkRows(p, 'games').games), CORPUS_TTL)
+    : resource('game-artwork', forceCorpus, p => checkRows(p, 'games').games, CORPUS_TTL);
+  const loadRecords = (forceCorpus) => ds
+    ? cachedCall(recordsKey, forceCorpus, () =>
+        ds.fetchRecords(month).then(p => {
           const { records } = checkRows(p, 'records', month);
           return {
             records: projectBroadcastRecords(records),
             complete: records.length < 2000 && p.complete !== false && !p.truncated && !p.partial
           };
         }),
-    observations: isStatic
-      ? Promise.resolve({ month, days: [] })
-      : resource('observations' + query, refresh, p => checkRows(p, 'days', month)),
-    archive: ds
-      ? cachedCall('ds:archive:' + month, refresh, () => ds.fetchArchiveMonth(month).then(p => checkRows(p, 'items', month)))
-      : resource('archive/month' + query, refresh, p => checkRows(p, 'items', month))
-  };
-  const keys = Object.keys(requests);
-  const replies = await Promise.allSettled(Object.values(requests));
+        CORPUS_TTL
+      )
+    : resource('records' + query, forceCorpus, p => {
+        const { records } = checkRows(p, 'records', month);
+        return {
+          records: projectBroadcastRecords(records),
+          complete: records.length < 2000 && p.complete !== false && !p.truncated && !p.partial
+        };
+      }, CORPUS_TTL);
+  const loadArchive = (forceCorpus) => ds
+    ? cachedCall(archiveKey, forceCorpus, () => ds.fetchArchiveMonth(month).then(p => checkRows(p, 'items', month)), CORPUS_TTL)
+    : resource('archive/month' + query, forceCorpus, p => checkRows(p, 'items', month), CORPUS_TTL);
+
+  let keys;
+  let replies;
+  const canGateByRevision = refresh && Boolean(lastCorpusRevision)
+    && hasFreshCorpusEntry(artworkKey) && hasFreshCorpusEntry(recordsKey) && hasFreshCorpusEntry(archiveKey);
+  if (canGateByRevision) {
+    const prevRev = lastCorpusRevision;
+    const [schedRes, obsRes] = await Promise.allSettled([loadSchedule(), loadObs(isCurrentOrFutureMonth)]);
+    const corpusChanged = !lastCorpusRevision || lastCorpusRevision !== prevRev;
+    const [artRes, recRes, arcRes] = await Promise.allSettled([
+      loadArtwork(corpusChanged),
+      loadRecords(corpusChanged),
+      loadArchive(corpusChanged),
+    ]);
+    keys = ['schedule', 'artwork', 'records', 'observations', 'archive'];
+    replies = [schedRes, artRes, recRes, obsRes, arcRes];
+  } else {
+    const requests = {
+      schedule: loadSchedule(),
+      artwork: loadArtwork(refresh),
+      records: loadRecords(refresh),
+      observations: loadObs(refresh),
+      archive: loadArchive(refresh)
+    };
+    keys = Object.keys(requests);
+    replies = await Promise.allSettled(Object.values(requests));
+  }
   const failures = keys.filter((_, i) => replies[i].status === 'rejected');
   const data = Object.fromEntries(keys.map((key, i) => [key, replies[i].value]));
   const schedule = data.schedule || { events: [], linksByDate: {} };

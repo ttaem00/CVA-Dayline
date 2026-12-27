@@ -1660,8 +1660,8 @@
         const datePrefix = multiSource ? `${dateLabel(sb.time)} · ` : "";
         const targetInfo = V.resolveTargetVideo(sb, sb.id === b?.id ? state : { ...state, focusedVideo: "" });
         const verifiedVod = targetInfo.verifiedVod;
-        const activeReplay = targetInfo.activeReplays.find(r => r.playbackStatus !== "restricted" && r.relationScope !== "same_day_shared")
-          || targetInfo.activeReplays.find(r => r.playbackStatus !== "restricted")
+        const activeReplay = targetInfo.activeReplays.find(r => r.playbackStatus !== "restricted" && r.relationScope !== "same_day_shared" && (!V.isDedicatedReplayThumbEligible || V.isDedicatedReplayThumbEligible(r, sb)))
+          || targetInfo.activeReplays.find(r => r.playbackStatus !== "restricted" && (!V.isDedicatedReplayThumbEligible || V.isDedicatedReplayThumbEligible(r, sb)))
           || null;
         const hasChzzkThumb = Boolean(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(sb, mediaContext));
         const sbChzzkSc = hasChzzkThumb ? V.representativeScene(sb, "") : null;
@@ -1728,7 +1728,13 @@
         }
       }
       const sourceReplays = station.isEditCard
-        ? (station.edit?.sourceReplays || []).filter(sr => sr?.url && sr.playbackStatus !== "restricted")
+        ? (station.edit?.sourceReplays || []).filter(sr => {
+            if (!sr?.url || sr.playbackStatus === "restricted") return false;
+            const srDateMatches = sr.broadcastDate ? model.catalog.filter(cb => cb.broadcastDate === sr.broadcastDate) : [];
+            const srBroadcast = (sr.broadcastId && model.broadcastMap.get(sr.broadcastId))
+              || (srDateMatches.length === 1 ? srDateMatches[0] : null);
+            return !V.isDedicatedReplayThumbEligible || V.isDedicatedReplayThumbEligible(sr, srBroadcast);
+          })
         : [];
       const multiPreReplay = sourceReplays.length > 1;
       for (const sr of sourceReplays.slice(0, 6)) {
@@ -1972,7 +1978,7 @@
         const edRef = iv._edit || station.edit;
         const sb = (iv.broadcastId && model.broadcastMap.get(iv.broadcastId)) || b || sourceBroadcasts[0] || null;
         const chzzkBase = sb?.links?.vod?.playbackStatus === "playable" || sb?.links?.vod?.playbackStatus === "restricted" ? sb.links.vod.url : "";
-        const ytRepBase = (sb?.links?.youtubeReplays || []).find(r => r?.url && r.playbackStatus !== "restricted")?.url || "";
+        const ytRepBase = (sb?.links?.youtubeReplays || []).find(r => r?.url && r.playbackStatus !== "restricted" && (!V.isDedicatedReplayThumbEligible || V.isDedicatedReplayThumbEligible(r, sb)))?.url || "";
         if (!Number.isFinite(srcSec) && !Number.isFinite(editSec)) continue;
         sceneRows.push({ srcSec, editSec, edRef, sb, chzzkBase, ytRepBase });
       }
@@ -2359,7 +2365,7 @@
             const linkedEdits = editsByBroadcast.get(b.id) || [];
             const copy = viewerCopy(b), sc = V.representativeScene(b, "");
             const verifiedVod = b.links?.vod?.matchStatus === "verified" ? b.links.vod : null;
-            const playableReplays = (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held" && r.playbackStatus !== "restricted");
+            const playableReplays = (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held" && r.playbackStatus !== "restricted" && (!V.isDedicatedReplayThumbEligible || V.isDedicatedReplayThumbEligible(r, b)));
             const activeReplay = playableReplays.find(r => r.relationScope !== "same_day_shared" && r.relationScope !== "combined_day_broadcast")
               || (!verifiedVod || verifiedVod.playbackStatus !== "playable" ? playableReplays[0] : null)
               || null;

@@ -87,7 +87,7 @@ const MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
-const HEAD_BOOT_CSP_HASH = "'sha256-kP4RJJJmja6MiJ2Tz3EWfkp16Swh4uvx4KWzJrJ7/Dw='";
+const HEAD_BOOT_CSP_HASH = "'sha256-mwZHql7gDNIRWA0xAGxV7//VXlZwyri3HaylixTm4f8='";
 
 export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -1168,12 +1168,22 @@ export async function startDaylineServer({
         return sendCachedJson(res, req, rev, cacheKey, payload, pubHeaders);
       }
       if (url.pathname === '/api/archive/videos') {
+        const rev = await readRevision();
+        const cacheKey = `${url.pathname}${url.search}`;
+        const hit = responseCache.get(`${rev}:${cacheKey}`);
+        const pubHeaders = { 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=86400', 'X-Corpus-Revision': rev };
+        if (hit !== undefined) return sendJson(res, 200, hit, { 'X-Dayline-Cache': 'HIT', ...pubHeaders }, req);
         const payload = await engine.archiveApi.publicArchiveVideos(store.DB, url.searchParams);
-        return sendJson(res, 200, payload, {}, req);
+        return sendCachedJson(res, req, rev, cacheKey, payload, pubHeaders);
       }
       if (url.pathname === '/api/archive/summaries') {
+        const rev = await readRevision();
+        const cacheKey = `${url.pathname}${url.search}`;
+        const hit = responseCache.get(`${rev}:${cacheKey}`);
+        const pubHeaders = { 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=86400', 'X-Corpus-Revision': rev };
+        if (hit !== undefined) return sendJson(res, 200, hit, { 'X-Dayline-Cache': 'HIT', ...pubHeaders }, req);
         const payload = await engine.archiveApi.publicArchiveSummaries(store.DB, url.searchParams);
-        return sendJson(res, 200, payload, {}, req);
+        return sendCachedJson(res, req, rev, cacheKey, payload, pubHeaders);
       }
       if (url.pathname === '/api/public-schedule' || url.pathname === '/public-schedule.json') {
         const rev = await readRevision();
@@ -1308,6 +1318,11 @@ export async function startDaylineServer({
         return sendCachedJson(res, req, rev, recCacheKey, { month, records }, pubHeaders);
       }
       if (url.pathname === '/api/game-artwork') {
+        const rev = await readRevision();
+        const artKey = '/api/game-artwork';
+        const artHit = responseCache.get(`${rev}:${artKey}`);
+        const artHeaders = { 'Cache-Control': 'public, max-age=120, s-maxage=300, stale-while-revalidate=86400', 'X-Corpus-Revision': rev };
+        if (artHit !== undefined) return sendJson(res, 200, artHit, { 'X-Dayline-Cache': 'HIT', ...artHeaders }, req);
         const { results } = await store.DB.prepare(
           'SELECT game_name AS name, image_id AS imageId FROM schedule_game_artwork ORDER BY game_key'
         ).all();
@@ -1333,9 +1348,9 @@ export async function startDaylineServer({
               mergedMap.set(key, { name, imageId: ev.visual.imageId });
             }
           }
-          return sendJson(res, 200, { games: [...mergedMap.values()] });
+          return sendCachedJson(res, req, rev, artKey, { games: [...mergedMap.values()] }, artHeaders);
         } catch {
-          return sendJson(res, 200, { games: filteredRows });
+          return sendCachedJson(res, req, rev, artKey, { games: filteredRows }, artHeaders);
         }
       }
       if (url.pathname === '/api/observations') {

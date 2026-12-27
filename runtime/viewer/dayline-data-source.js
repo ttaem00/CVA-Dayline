@@ -1091,7 +1091,8 @@
     }
 
     const CLIENT_CACHE_NAME = "dayline-client-v4";
-    const EXPECTED_PERIOD_PV = 9;
+    const EXPECTED_PERIOD_PV = 12;
+    const isCompatiblePeriodPv = d => Boolean(d && (d._pv === EXPECTED_PERIOD_PV || (d._pv === undefined && !d.compact && !d.mode)));
     const REV_STORAGE_KEY = "dayline:corpusRevision";
     const hasCustomFetcher = typeof options.fetch === "function";
     const hasBrowserCacheStorage = () => typeof caches !== "undefined" && Boolean(caches?.open);
@@ -1140,7 +1141,7 @@
         const knownRev = readStoredRevision();
         const staleRev = Boolean(knownRev && cachedRev && cachedRev !== knownRev);
         const data = await hit.json();
-        if (keyUrl.includes("/api/period") && (!data || data._pv !== EXPECTED_PERIOD_PV)) {
+        if (keyUrl.includes("/api/period") && !isCompatiblePeriodPv(data)) {
           if (typeof cache.delete === "function") void cache.delete(keyUrl).catch(() => {});
           return null;
         }
@@ -1234,7 +1235,7 @@
           try {
             // Boot owns the revision. Its cached payload can predate a completed revalidation.
             const bootData = await boot.promise;
-            if (bootData && bootData._pv === EXPECTED_PERIOD_PV) {
+            if (isCompatiblePeriodPv(bootData)) {
               return hydratePeriodPayload(bootData);
             }
             if (hasBrowserCacheStorage()) {

@@ -37,6 +37,8 @@
   }
   const href = apiUrl.href;
   const CLIENT_CACHE = "dayline-client-v4";
+  const EXPECTED_PERIOD_PV = 12;
+  const isCompatiblePeriodPv = d => Boolean(d && (d._pv === EXPECTED_PERIOD_PV || (d._pv === undefined && !d.compact && !d.mode)));
   const CACHE_FRESH_MS = 60_000;
   const CACHE_MAX_MS = 7 * 86_400_000;
   const REV_KEY = "dayline:corpusRevision";
@@ -133,6 +135,10 @@
       const knownRev = readStoredRev();
       const staleRev = Boolean(knownRev && cachedRev && cachedRev !== knownRev);
       const data = await hit.json();
+      if (!isCompatiblePeriodPv(data)) {
+        if (typeof cache.delete === "function") void cache.delete(targetHref).catch(() => {});
+        return null;
+      }
       if (overrideMonths && data && typeof data === "object") data.defaultMonths = overrideMonths;
       return { data, age, etag, cachedRev, staleRev, fromUrl: targetHref };
     } catch {
