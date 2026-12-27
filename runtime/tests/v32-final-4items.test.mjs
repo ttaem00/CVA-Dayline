@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { initWorkspace } from '../src/init.mjs';
-import { openDaylineStore } from '../src/store.mjs';
-import { prepareAnnualReview, applyAnnualReview } from '../src/recap-review.mjs';
+import { openDaylineStore, readEnvLocalFile } from '../src/store.mjs';
+import { prepareAnnualReview, applyAnnualReview, selectResidualCaptionTargets } from '../src/recap-review.mjs';
+import { recapRange, runAnnualRecap } from '../src/recap.mjs';
+import { writeWorkspaceEnvLocal } from '../src/youtube-key-setup.mjs';
 import { applyVodMatchLinks } from '../src/vodmatch-assist.mjs';
 import { applyCuratedActivities } from '../src/curate.mjs';
 import { resolveEffectiveMaxAudioSources } from '../src/vodmatch-vtt.mjs';
@@ -376,5 +378,121 @@ test('Item 4: first /api/period?broadcast=...&months=12 request warms m12 cache 
     if (srv) await srv.close();
     await new Promise((r) => setTimeout(r, 100));
     await rm(wsDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('CLI boundary: readEnvLocalFile unescapes JSON-quoted Windows paths with spaces idempotently', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cva env space '));
+  try {
+    const spacedDir = path.join(root, 'dir with spaces');
+    await mkdir(spacedDir, { recursive: true });
+    const keyFile = path.join(spacedDir, 'yt-key.txt');
+    await writeFile(keyFile, 'AIzaSyntheticSpacePathKey0000000001\n', 'utf8');
+
+    const ws = path.join(root, 'ws with spaces');
+    await initWorkspace(ws, {
+      name: 'SpacePathStreamer',
+      slug: 'space-path',
+      chzzkChannelId: '11112222333344445555666677778888',
+      youtubeChannelId: 'UCSpacePath0000000000001',
+      provider: 'youtube_api',
+      youtubeApiKeyFile: keyFile,
+    });
+
+    const expected = path.resolve(keyFile);
+    const envPath = path.join(ws, '.env.local');
+    assert.equal((await readEnvLocalFile(envPath)).YOUTUBE_API_KEY_FILE, expected);
+
+    await writeWorkspaceEnvLocal(ws, { DAYLINE_PROVIDER: 'youtube_api' });
+    await writeWorkspaceEnvLocal(ws, { CUSTOM_QUOTED_NOTE: 'hello "world" \\ path' });
+    const afterResave = await readEnvLocalFile(envPath);
+    assert.equal(afterResave.YOUTUBE_API_KEY_FILE, expected);
+    assert.equal(afterResave.CUSTOM_QUOTED_NOTE, 'hello "world" \\ path');
+
+    await writeFile(envPath, 'BROKEN_QUOTED="unterminated\\x"\nSINGLE_QUOTED=\'a b\\c\'\n', 'utf8');
+    const fallback = await readEnvLocalFile(envPath);
+    assert.equal(fallback.BROKEN_QUOTED, 'unterminated\\x');
+    assert.equal(fallback.SINGLE_QUOTED, 'a b\\c');
+  } finally {
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('CLI boundary: selectResidualCaptionTargets and recap --match-captions --review include held youtube_short', async () => {
+  const nowMs = Date.parse('2026-12-20T00:00:00Z');
+  const range = recapRange('2026', nowMs);
+  const ws = await mkdtemp(path.join(os.tmpdir(), 'cva-held-short-'));
+  try {
+    await initWorkspace(ws, {
+      name: 'HeldShortStreamer',
+      slug: 'held-short',
+      chzzkChannelId: '33334444555566667777888899990000',
+      youtubeChannelId: 'UCHeldShort0000000000001',
+      provider: 'rss_public',
+    });
+
+    const st = await openDaylineStore(ws);
+    try {
+      await st.DB.prepare(
+        `INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, details_json)
+         VALUES ('chzzk', '555001', '2026-11-10', '2026-11-10T10:00:00Z', '2026-11-10T14:00:00Z', ?, 'Short Host Broadcast', '게임', '2026-11-10T14:00:00Z', '{"broadcastId":"chzzk:555001"}')`,
+      ).bind(Date.parse('2026-11-10T14:00:00Z')).run();
+      await st.DB.prepare(
+        `INSERT INTO dayline_archive_videos (platform, video_id, channel_id, title, published_on, metadata_json, video_kind, playback_status, match_status)
+         VALUES ('youtube', 'HeldShrt001', 'UCHeldShort0000000000001', '보류된 쇼츠 테스트 #shorts', '2026-11-12', ?, 'youtube_short', 'playable', 'unmatched')`,
+      ).bind(JSON.stringify({
+        videoId: 'HeldShrt001',
+        isShort: true,
+        durationSeconds: 45,
+        url: 'https://www.youtube.com/shorts/HeldShrt001',
+      })).run();
+    } finally {
+      st.close();
+    }
+
+    await writeFile(path.join(ws, 'state', 'annual-review-receipt.json'), JSON.stringify({
+      schema: 'dayline.annual-review-receipt.v1',
+      channelId: '33334444555566667777888899990000',
+      from: range.from,
+      end: range.end,
+      updatedAt: new Date(nowMs).toISOString(),
+      reviewedReplays: {},
+      reviewedEdits: {
+        HeldShrt001: {
+          outcome: 'held',
+          reason: 'needs_caption_or_audio_check',
+          appliedAt: new Date(nowMs).toISOString(),
+          broadcastCount: 1,
+        },
+      },
+      lastRejected: [],
+    }, null, 2), 'utf8');
+
+    const included = await selectResidualCaptionTargets(ws, range, { nowMs });
+    assert.equal(included.receiptValid, true);
+    assert.deepEqual(included.hostHeldEditIds, ['HeldShrt001']);
+
+    const recapRes = await runAnnualRecap(
+      {
+        workspace: ws,
+        existing: true,
+        'match-captions': true,
+        'no-tool-downloads': true,
+        year: '2026',
+      },
+      { nowMs, review: true, contextFirst: true },
+    );
+    assert.notEqual(recapRes.sources?.captions?.skipReason, 'no_held_edits');
+    assert.notEqual(recapRes.sources?.captions?.skipped, true);
+
+    const cfgPath = path.join(ws, 'cva-dayline.workspace.json');
+    const cfg = JSON.parse(await readFile(cfgPath, 'utf8'));
+    cfg.streamer.includeShorts = false;
+    await writeFile(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    const excluded = await selectResidualCaptionTargets(ws, range, { nowMs });
+    assert.deepEqual(excluded.hostHeldEditIds, []);
+  } finally {
+    await new Promise((r) => setTimeout(r, 100));
+    await rm(ws, { recursive: true, force: true }).catch(() => {});
   }
 });

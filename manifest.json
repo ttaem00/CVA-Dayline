@@ -534,8 +534,8 @@
     },
     {
       "path": "runtime/src/recap-review.mjs",
-      "sha256": "5c8b448908054974d6da97e01d3405b8745b550bb8ff9dd3bc48daaa14911592",
-      "bytes": 87915
+      "sha256": "e4051f9389c877713216ceaa07c409c46099e12983b2be3d3d0b17df3e08a16f",
+      "bytes": 88110
     },
     {
       "path": "runtime/src/recap-tools.mjs",
@@ -569,8 +569,8 @@
     },
     {
       "path": "runtime/src/store.mjs",
-      "sha256": "d400903b96760a4e5fdd2afd33660b5bcdc7d7a20d324b3dc661dfe04d0553e5",
-      "bytes": 14270
+      "sha256": "bace95969fde0043fd27058851a17b595dfb95f046d60346de3ae3dd77e058dd",
+      "bytes": 14459
     },
     {
       "path": "runtime/src/studio-cli.mjs",
@@ -689,8 +689,8 @@
     },
     {
       "path": "runtime/tests/v32-final-4items.test.mjs",
-      "sha256": "f612df6a60eec5eb7b4accca6f0fc314160449dde258e4ad093290eb29dc15ee",
-      "bytes": 20040
+      "sha256": "801911b927f7a6dbf211c1185368b15f8757869567a28c5145cb141ca6eced70",
+      "bytes": 25178
     },
     {
       "path": "runtime/tests/vodmatch-v25.test.mjs",

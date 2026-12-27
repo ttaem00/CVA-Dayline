@@ -360,7 +360,14 @@ export async function readEnvLocalFile(envPath) {
     if (eq <= 0) continue;
     const key = line.slice(0, eq).trim();
     let val = line.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+    if (val.startsWith('"') && val.endsWith('"')) {
+      try {
+        const parsed = JSON.parse(val);
+        val = typeof parsed === 'string' ? parsed : val.slice(1, -1);
+      } catch {
+        val = val.slice(1, -1);
+      }
+    } else if (val.startsWith("'") && val.endsWith("'")) {
       val = val.slice(1, -1);
     }
     out[key] = val;
