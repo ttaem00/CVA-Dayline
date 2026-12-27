@@ -26,6 +26,7 @@ description: "기존 CVA-Dayline 작업공간에서 미연결 유튜브 편집�
 - 기존 작업공간 `W`만 대상으로 실행하며, 채널 폴더를 새로 덮어쓰지 않는다.
 
 ### 1단계: 자동 자막·잠금·신규 영상 보정 (`reconcile`)
+- **치지직 다시보기 전용 채널(유튜브 풀 다시보기 없음)**은 기본적으로 **`record_ai`**(증분 8kHz 경량 오디오 + LLM 문맥)로 보정한다. 로컬 Whisper(`vodmatch-stt --stt-scope nominated --confirm-heavy-stt`)는 **방송 분량·PC 사양에 따라 어마어마한 시간(GPU 수~수십 시간, CPU 수십 시간~수일)과 높은 점유율**이 들 수 있으므로 사용자가 명시 승인한 경우에만 안내·실행한다.
 호스트 AI가 직접 검토하는 기본 모드(`--llm none`):
 ```sh
 node "CLI" reconcile --workspace "W" --months 12 --llm none

@@ -43,7 +43,10 @@ story는 방송인이 직접 플레이한 스토리 게임의 본편·캠페인�
 - edit은 원방송 직접 링크를 확인한 편집본이고 replay는 연결된 다시보기다. datedTitle은 다시보기 전용 채널의 제목에 적힌 방송일에 원방송이 한 건만 있는 경우다. 이 단서는 게임 후보에만 쓰며 게시일·대표 게임·원방송 영상 링크·회차 시각을 추론하지 않는다. 발표, 예고편, 중계, 관전, 언박싱만 있거나 실제 플레이가 불확실하면 해당 작품을 뺀다.
 - candidateSignals.channelEpisodes는 채널 회차명이다. 같은 작품의 연속 플레이와 결말을 검토할 때 참고하되 특정 날짜를 배정할 때는 직접 연결된 회차와 방송 기록을 대조한다. 엔딩 이후 탐색이나 다른 엔딩 감상은 본편에서 분리한다. 게임명이 확인됐더라도 본편 진행 근거가 없으면 스토리로 분류하지 않는다.
 - broadcastCurations의 displayTitle은 짧고 구체적으로 쓴다. roleLabel, whatHappened, whyWatch에는 확인된 사실만 넣는다. 실제 시각이 있는 구간에만 gameChapters의 category, title, startSeconds, endSeconds를 쓴다. 모르는 시각·승패·감상평은 생략한다.
-- youtubeEdits 중 편집본과 전체 다시보기를 구분한다. needsBroadcastMatch이면 candidateBroadcasts와 transcriptExcerpt의 장면을 대조한다. 업로드 날짜가 방송일이라는 가정이나 제목 유사성만으로 연결하지 않는다. 근거가 분명할 때만 matchedBroadcastKeys, matchConfidence "high", matchReason을 함께 쓴다. 주간·월간 모음은 compilationWindow 안의 여러 @MM:SS 장면으로 확인된 원본 2~12개를 연결한다. 독립 촬영이 확실한 경우에만 빈 배열과 "none" 및 사유를 쓴다. 원본 삭제·후보 부족·판단 유보 시에는 매칭 필드를 생략한다.
+- youtubeEdits는 일반 편집본(`youtube_edit`)과 쇼츠(`youtube_short`)를 모두 포함하며, `description`(앞 600자: 날짜·원본 링크·해시태그·타임라인)과 `transcriptExcerpt`를 함께 대조한다. 업로드 날짜가 방송일이라는 가정이나 제목 유사성만으로 연결하지 않는다. 3-Layer 규칙을 따른다:
+  - **Step A (후보 1~3개 지목 → 런타임 핀포인트 검증)**: 근거가 분명하면 `matchedBroadcastKeys`(1~3개, 90일 내 후보 및 `compilationWindow` 우선; 주간·월간 모음은 2~12개), `matchConfidence: "high"`, `matchReason`을 제출한다. 런타임이 VTT·8kHz 오디오 핀포인트 검증을 수행해 통과 시에만 `verified_broadcast`(+타임스탬프)로 승격한다.
+  - **Step B (근거 명시형 `inferred` / 시리즈 귀속)**: 원본 만료·파형 불가로 검증되지 않은 LLM 단독 매칭은 항상 `inferred`(추정 원방송, 가짜 시점 금지)로 저장된다. 다회차 시리즈 중 특정 일차를 확정할 수 없으면 억지로 하루를 찍지 말고 `explicitActivityIds`와 `seriesOnly: true`로 시리즈/활동에만 귀속한다.
+  - **Step C (단독 음원 분리 · 방송 LIVE CLIP 보호)**: `【COVER】`, `Official M/V`, `Band Ver.`, `BGM`, `歌ってみた`, `Original Song`, `Teaser` 등 비방송 단독 음원이 확실하면 빈 배열 `[]`, `"none"`, 사유로 잠근다. 단, `【활동명 LIVE CLIP】`처럼 실제 방송 활동·콘서트 라이브 클립은 절대 단독 음원으로 잠그지 않고 원방송과 연결한다. 원본 삭제·후보 부족·판단 유보 시에는 매칭 필드를 생략한다.
 
 ## 출력 계약
 

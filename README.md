@@ -183,6 +183,17 @@ node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치�
 - 별도 다시보기 채널이 메인 유튜브에 추천 등록되어 있으면 `--youtube-vod`를 생략해도 자동으로 감지·연결됩니다(미등록 시에만 `--youtube-vod "다시보기채널주소"`를 추가하세요).
 - 기본값(`--youtube-mode auto`)은 저장된 API 키/동의가 있으면 **YouTube Data API v3**를 우선 사용하고, 미연결 시 터미널 프롬프트(`[1/2/3, Enter=1]`)를 안내한 뒤 불가·거부 시 자동으로 **`yt-dlp → 내장 스크립트 직접 수집 → 공개 RSS → LLM 직접 수집`**으로 폴백합니다.
 
+#### Track A (유튜브 다시보기 보유) vs Track B (치지직 다시보기 전용) 매칭 안내
+
+| 환경 | 선택지 / 플래그 | 예상 소요 | 동작 방식 및 주의 |
+| --- | --- | --- | --- |
+| **Track A** (유튜브 다시보기 있음) | 기본 자동 (`recap`) | 약 3~15분 | 1차 VTT·8kHz 오디오 정밀 대조(`verified_broadcast`) → 2차 3-Layer LLM 하이브리드(쇼츠 + 설명란 600자 + 90일 후보 + 핀포인트 재검증) |
+| **Track B — `[1]` 권장 기본** (치지직 다시보기만 있음) | `--chzzk-match-mode record_ai` *(기본값)* | **약 3~10분** | 방송기록·제목·설명란 AI 문맥 매칭(`inferred`) + 최근 60일 AI 지목 후보 `1~3개` 경량 8kHz 오디오 대조 |
+| **Track B — `[2-A]` 선택** | `--chzzk-match-mode whisper --stt-scope nominated --confirm-heavy-stt` | **수 시간~수십 시간** | 유력 치지직 VOD 후보만 144p MP4 병렬 추출 → 16kHz WAV → 로컬 Whisper 전사 → VTT 정밀 대조 *(임시 오디오 즉시 삭제, 체크포인트 재개)* |
+| **Track B — `[2-B]` 선택** | `--chzzk-match-mode whisper --stt-scope all --confirm-heavy-stt` | **수십 시간~수일** | 재생 가능한 전체 치지직 VOD(60일 만료·19+ 제외) 전수 전사 *(높은 CPU/GPU 점유율 주의)* |
+
+> **로컬 Whisper(STT) 사전 경고:** 유튜브 풀 다시보기가 없는 치지직 전용 채널에서 Whisper를 실행하면 **방송 분량·PC 사양에 따라 어마어마한 시간(GPU 수~수십 시간, CPU 단독 수십 시간~수일)과 높은 CPU/GPU 점유율**이 들 수 있습니다. 비대화형 실행에서는 절대 Whisper를 무단 자동 실행하지 않으며(기본값 `record_ai`), 반드시 `--confirm-heavy-stt` 명시 승인이 필요합니다. 60일 만료·19+ 연령제한 VOD는 Whisper로도 전사할 수 없어 방송기록·AI 문맥 매칭으로 자동 보완됩니다.
+
 `--auto-curate`를 붙이면 PC에 설치된 `codex`/`claude`/`gemini` CLI로 활동·스토리(`#map-events`)와 편집본 원방송 연결까지 한 번에 정리합니다(도구가 없으면 기본 규칙 기반 분류로 시작하며, 나중에 AI 대화나 Studio `자동화` 탭의 **✨ AI 활동·스토리 자동 분류** 버튼으로 실행할 수 있습니다).
 
 ### AI 에이전트 실행 시 주의사항 (자주 헷갈리는 핵심 규칙)
@@ -194,6 +205,9 @@ node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치�
 | **비대화형(Non-TTY) API 연결** | 먼저 `setup-youtube-key --workspace W --inspect`(미설치 시 `--install-gcloud`)로 저장 동의 확인 후 `recap` 실행 | 대화형 프롬프트를 기다리며 멈춤 |
 | **`ready` 출력 이후** | 첫 `ready` 턴에서 **반드시** Wave 1·2(`--apply-review`) + `curate-export`/`curate-apply --keep-auto` 실행 후 링크 안내 | `ready` JSON만 보고 정리·연결 완료로 오보고 |
 | **비게임·업로드일 구분** | `talk`·`저챗`·`미분류`·`드라마`·`애니메이션`·`노래`·`스포츠/월드컵`은 `story`/게임 시리즈 제외(다회차 관전만 `watchparty`) | 업로드일을 방송일로 가정, MV/커버곡을 방송에 억지 연결 |
+| **비대화형 Whisper 무단 실행 금지** | 치지직 전용 채널은 기본 `record_ai`로 진행하고, Whisper는 장시간 경고 안내 + 사용자 명시 승인 시 `--confirm-heavy-stt`로만 실행 | 사전 경고 없이 장시간 로컬 STT를 자동 실행 |
+| **LLM 단독 매칭 신뢰도 구분** | 파형·자막 검증 없는 LLM 단독 매칭은 `inferred`(추정 원방송, 가짜 시점 금지)로 유지하고, 핀포인트 VTT/오디오 통과 시에만 `verified_broadcast`로 승격 | LLM 단독 추론 결과를 `verified_broadcast`로 위장 |
+| **`COVER`/`M/V` vs `LIVE CLIP`** | `【COVER】`·`Official M/V`·`Band Ver.`·`BGM`·`歌ってみた`·`Teaser`는 `standalone`으로 격리하되, 방송 활동 `LIVE CLIP`은 보호해 원방송과 연결 | `【봉봉팜 LIVE CLIP】` 같은 실제 방송 무대 클립을 단독 음원으로 오분류 |
 | **정적 내보내기 보안** | `export-static` 결과물만 배포 (`.env.local`, `dayline.sqlite`, `.tools/`, `/studio/` 자동 제외) | 작업 폴더 전체를 공개 호스팅에 업로드 |
 
 `--serve`에서 처음으로 `ready`가 나오면 **`links.calendar`의 전체 주소를 여세요.** 방송이 있는 마지막 달이 보입니다. `no_records`에 `links.progress`가 있으면 그 주소에서 Studio의 수집 상태를 확인하세요. `statusUrl`은 같은 상태를 JSON으로 보여 줍니다. `youtubeResume`이 남아 있으면 명령을 중복 실행하지 말고 후속 결과를 기다리세요.

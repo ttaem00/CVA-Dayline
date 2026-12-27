@@ -207,8 +207,9 @@
   }
 
   const templateMode = ["local-api", "static-json"].includes(document.querySelector('meta[name="dayline-data-mode"]')?.content);
-  const inferredEdit = edit => templateMode && edit?.matchStatus === "inferred";
-  const sourceLabel = edit => inferredEdit(edit) ? "추정 원방송" : "원방송";
+  const standaloneEdit = edit => Boolean(edit?.agentStandaloneLocked || edit?.matchStatus === "standalone");
+  const inferredEdit = edit => templateMode && !standaloneEdit(edit) && edit?.matchStatus === "inferred";
+  const sourceLabel = edit => standaloneEdit(edit) ? "단독 영상" : (inferredEdit(edit) ? "추정 원방송" : "원방송");
   const SERVER_EVENT_IDS = new Set(activePack.taxonomy?.timelineServerEventIds || []);
   const STORY_EVENT_IDS = new Set(activePack.taxonomy?.timelineStoryEventIds || []);
   const COLLAB_EVENT_IDS = new Set(activePack.taxonomy?.timelineCollabEventIds || []);
@@ -244,7 +245,7 @@
     return null;
   };
   const isServerEvent = (evId, ev) => SERVER_EVENT_IDS.has(evId) || ev?.activityType === "server";
-  const isStoryEvent = (evId, ev) => STORY_EVENT_IDS.has(evId) || Boolean(ev?.isStory) || ev?.activityType === "story";
+  const isStoryEvent = (evId, ev) => STORY_EVENT_IDS.has(evId) || Boolean(ev?.isStory) || ev?.activityType === "story" || ev?.type === "story" || ev?.kind === "스토리";
   const isCollabEvent = (evId, ev) =>
     COLLAB_EVENT_IDS.has(evId) || ev?.activityType === "collab" || Boolean(ev?.isDerivedCollab);
   const isTournamentEvent = (evId, ev) =>
@@ -1768,7 +1769,7 @@
       h2.id = "mt-modal-title";
       const subCounts = [
         stationLabel(station),
-        inferredEdit(station.edit) ? sourceLabel(station.edit) : station.isUploadDateOnly ? "업로드일 기준" : (station.origBroadcastDate ? `원방송 ${station.origBroadcastDate.replaceAll("-", ".")} · 업로드일 위치` : "방송일"),
+        standaloneEdit(station.edit) ? "단독 영상" : inferredEdit(station.edit) ? sourceLabel(station.edit) : station.isUploadDateOnly ? "업로드일 기준" : (station.origBroadcastDate ? `원방송 ${station.origBroadcastDate.replaceAll("-", ".")} · 업로드일 위치` : "방송일"),
         uniqueVideos ? `영상 ${uniqueVideos}개` : null,
         orderedIdx >= 0 ? `${orderedIdx + 1} / ${currentStations.length}` : null
       ].filter(Boolean).join(" · ");
@@ -2102,6 +2103,8 @@
         content.append(el("p", "record-title", "이 영상은 현재 재생이 제한되어 있습니다."));
       } else if (station.edit && V.isUnplayableDeadVideo(station.edit)) {
         content.append(el("p", "record-title", "유튜브에서 비공개 전환되었거나 삭제되어 현재 재생·조회수를 확인할 수 없는 아카이브 기록입니다."));
+      } else if (standaloneEdit(station.edit)) {
+        content.append(el("p", "record-title", "단독 영상 · 방송 외 업로드(커버곡·MV·티저 등)로 분류된 영상입니다."));
       } else if (inferredEdit(station.edit) && station.edit.broadcastDate) {
         content.append(el("p", "record-title", `${station.edit.broadcastDate.replaceAll("-", ".")} 방송으로 추정됩니다. 연결된 다시보기가 없습니다.`));
       } else if (station.edit?.broadcastDate) {
@@ -2496,11 +2499,11 @@
               origBroadcastDate,
               isUnplayable: deadEdit,
               coordDate,
-              dateOriginLabel: inferredEdit(e) ? sourceLabel(e) : (isUploadAnchored && origBroadcastDate) ? `원방송 ${origBroadcastDate.replaceAll("-", ".")} · 업로드 ${dateLabel(t)}` : (isUploadAnchored ? "최근 업로드 · 원방송 이전 구간" : (disp?.isSpanDistributed ? "활동 기간 배분" : (isUploadDateOnly ? "업로드일 · 원방송 미확인" : "원방송일 기준"))),
+              dateOriginLabel: standaloneEdit(e) ? "단독 영상" : inferredEdit(e) ? sourceLabel(e) : (isUploadAnchored && origBroadcastDate) ? `원방송 ${origBroadcastDate.replaceAll("-", ".")} · 업로드 ${dateLabel(t)}` : (isUploadAnchored ? "최근 업로드 · 원방송 이전 구간" : (disp?.isSpanDistributed ? "활동 기간 배분" : (isUploadDateOnly ? "업로드일 · 원방송 미확인" : "원방송일 기준"))),
               primaryPlatform: "youtube",
               hasEdits: true,
               hasLoki: editHasLoki,
-              kindLabel: isShortItem ? "YouTube 쇼츠" : "YouTube",
+              kindLabel: standaloneEdit(e) ? (isShortItem ? "단독 쇼츠" : "단독 영상") : (isShortItem ? "YouTube 쇼츠" : "YouTube"),
               durationSeconds: e.durationSeconds || 0,
               broadcast: linkedB, edit: e, edits: [e],
               time: t, sortTime: Number.isFinite(disp?.plotTime) ? disp.plotTime : t, monthKey: coordDate.slice(0, 7),

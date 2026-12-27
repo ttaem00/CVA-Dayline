@@ -1282,6 +1282,17 @@ function renderAutomationPanel() {
   });
   saveBar.append(el('span', 'studio-auto-unsaved', '저장 전 변경'), discard, save);
   rows.append(saveBar);
+  if (automationOverview?.chzzkOnlyMatchChoice) {
+    const ch = automationOverview.chzzkOnlyMatchChoice;
+    const notice = el('div', 'studio-auto-card');
+    notice.setAttribute('role', 'note');
+    notice.append(
+      el('strong', '', '치지직 다시보기 전용 채널 · 매칭 모드 안내'),
+      el('p', 'quiet', ch.warningKo || ''),
+      el('p', 'quiet', `재생 가능 VOD ${ch.playableChzzkVodCount ?? 0}편 (유력 후보 ${ch.nominatedPlayableCount ?? 0}편) · 만료·미보관 ${ch.expiredOrMissingVodCount ?? 0}편 · 19+ ${ch.adultVodCount ?? 0}편 · 기본 권장: record_ai`),
+    );
+    host.append(notice);
+  }
   host.append(rows);
   updateCafeReviewLink();
 }

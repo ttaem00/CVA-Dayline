@@ -334,6 +334,7 @@ export async function discoverStreamerChannels({
     replayCandidates = await scanYoutubeReplayCandidates(youtubeMain.channelId, resolvedName, { fetchFn });
   }
 
+  const hasYoutubeReplayChannel = replayCandidates.some((c) => c.likelyReplay);
   return {
     ok: true,
     name: resolvedName,
@@ -341,7 +342,40 @@ export async function discoverStreamerChannels({
     youtubeMain,
     replayCandidates,
     detectedReplayChannel: replayCandidates.find((c) => c.likelyReplay) || null,
-    hasReplayChannel: replayCandidates.some((c) => c.likelyReplay),
+    hasReplayChannel: hasYoutubeReplayChannel,
+    hasYoutubeReplayChannel,
+    ...(!hasYoutubeReplayChannel && chzzk.channelId && youtubeMain.channelId ? {
+      chzzkOnlyMatchChoice: {
+        recommended: 'record_ai',
+        defaultMode: 'record_ai',
+        requiresConfirmationForWhisper: true,
+        confirmFlag: '--confirm-heavy-stt',
+        warningSummaryKo: '이 채널은 유튜브 풀 다시보기 채널이 없고 치지직 다시보기만 확인됩니다. 로컬 Whisper(STT)를 실행하면 방송 분량·PC 사양에 따라 어마어마한 시간(GPU 수~수십 시간, CPU 수십 시간~수일)과 높은 점유율이 들 수 있습니다. 권장 기본값은 방송기록·AI 문맥 매칭(--chzzk-match-mode record_ai)입니다.',
+        options: [
+          {
+            id: 'record_ai',
+            recommended: true,
+            estimatedDurationKo: '약 3~10분',
+            flag: '--chzzk-match-mode record_ai',
+            summary: '방송기록·제목·설명란 AI 문맥 매칭 + 최근 60일 AI 지목 후보 1~3개 경량 8kHz 오디오 대조 (권장 기본값)',
+          },
+          {
+            id: 'whisper_nominated',
+            recommended: false,
+            estimatedDurationKo: '수 시간~수십 시간 (후보 우선)',
+            flag: '--chzzk-match-mode whisper --stt-scope nominated --confirm-heavy-stt',
+            summary: '유력 치지직 VOD 후보만 골라 144p 고속 추출 후 로컬 Whisper 전사 및 VTT 정밀 대조 (명시 승인 필수)',
+          },
+          {
+            id: 'whisper_all',
+            recommended: false,
+            estimatedDurationKo: '수십 시간~수일 (전체 전수)',
+            flag: '--chzzk-match-mode whisper --stt-scope all --confirm-heavy-stt',
+            summary: '재생 가능한 전체 치지직 VOD(60일 만료·19+ 제외) 전수 로컬 Whisper 전사 (명시 승인 필수)',
+          },
+        ],
+      },
+    } : {}),
     vodmatchChoices: [
       {
         id: 'llm_inferred',

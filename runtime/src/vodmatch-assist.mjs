@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
 import { isKeyWithdrawnByHash, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
-import { extractTitleDateCandidates, buildVttDirIndex, isOffStreamReplayTitle, recordingSession, replayExceedsSource, fetchVideoVttText, parseCompilationCalendarWindow, parseVttCues, runVodMatchVtt } from './vodmatch-vtt.mjs';
+import { extractTitleDateCandidates, buildVttDirIndex, isOffStreamReplayTitle, isStandaloneMusicOrOffstream, recordingSession, replayExceedsSource, fetchVideoVttText, parseCompilationCalendarWindow, parseVttCues, runVodMatchVtt } from './vodmatch-vtt.mjs';
+import { downloadWithParallelRange, resolveChzzkPublicAudio } from './vodmatch-audio.mjs';
 import { gameEvidence } from './game-evidence.mjs';
 import { broadcastTimestamp } from './chzzk-sync.mjs';
 import { editSourceList, officialReplayHints, replayIsAvailable } from './vodmatch-lite.mjs';
@@ -14,7 +15,7 @@ import { ensureYtDlpBinary } from './ytdlp-bootstrap.mjs';
 
 const defaultExecFile = promisify(nodeExecFile);
 const DAY_MS = 86_400_000;
-const DEFAULT_ADAPTIVE_LAG_DAYS = 180;
+const DEFAULT_ADAPTIVE_LAG_DAYS = 90;
 const MAX_HARD_LOOKBACK_DAYS = 366;
 const LONG_LAG_RATIONALE_DAYS = 90;
 const MIN_LONG_LAG_RATIONALE_LEN = 12;
@@ -654,7 +655,7 @@ export async function exportVodMatchCandidates(workspaceDir, {
       store.DB.prepare(
         `SELECT video_id, video_kind, title, published_on, metadata_json, search_text, match_status
          FROM dayline_archive_videos
-         WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_full_replay')
+         WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_short', 'youtube_full_replay')
            AND COALESCE(playback_status, '') <> 'withdrawn'
            AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
            AND (published_on IS NULL OR published_on >= ?)
@@ -694,7 +695,7 @@ export async function exportVodMatchCandidates(workspaceDir, {
       if (items.length >= editLimit) break;
       let meta = {};
       try { meta = JSON.parse(row.metadata_json || '{}'); } catch { meta = {}; }
-      if (meta.isShort || protectedMatch(meta, row.match_status) || (!includeInferredResolved && linkedEdits.has(row.video_id))) continue;
+      if (protectedMatch(meta, row.match_status) || (!includeInferredResolved && linkedEdits.has(row.video_id))) continue;
       const pubOn = row.published_on || meta.publishedOn || '';
       const vttText = await fetchVideoVttText(row.video_id, {
         workspaceDir, vttIndex,
@@ -780,7 +781,7 @@ export async function exportVodMatchCandidates(workspaceDir, {
         .map(b => ({ candidate: b, score: scoreBroadcastClues(b) }))
         .sort((a, b) => b.score - a.score || String(b.candidate.date).localeCompare(String(a.candidate.date)))
         .map(entry => entry.candidate)
-        .slice(0, 80);
+        .slice(0, 35);
 
       const extractedDateClues = [
         ...[...explicitDateClues].sort(),
@@ -799,11 +800,12 @@ export async function exportVodMatchCandidates(workspaceDir, {
       items.push({
         videoId: row.video_id,
         videoKind: row.video_kind || 'youtube_edit',
+        isShort: Boolean(row.video_kind === 'youtube_short' || meta.isShort),
         title: row.title || '',
         publishedOn: pubOn,
         ...(meta.publicationFromFeed ? { publishedAt: meta.publishedAt } : {}),
         durationSeconds: meta.durationSeconds ?? null,
-        descriptionExcerpt: clues.descriptionExcerpt,
+        descriptionExcerpt: String(clues.descriptionExcerpt || meta.description || '').slice(0, 600),
         ...(datedReplay ? {publisherSource:datedReplay} : {}),
         ...(pendingReplayCount ? {pendingReplayCount} : {}),
         peerVods: clues.peerVods,
@@ -971,9 +973,33 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
       // never erase an accepted link, a manager override or verified captions.
       const correctTitle = item.decision === 'standalone_offstream' && existingVid.matchStatus === 'inferred'
         && !existingVid.meta.matchProof && !protectedIds.has(videoId);
-      if (protectedMatch(existingVid.meta, existingVid.matchStatus) || existingVid.meta.isShort
+      if (protectedMatch(existingVid.meta, existingVid.matchStatus)
         || (!correctTitle && (linkedIds.has(videoId) || existingVid.matchStatus === 'inferred'))) {
         rejected.push({ videoId, reason: 'protected_match' });
+        continue;
+      }
+
+      if (String(item?.decision || '').trim().toLowerCase() === 'series_activity_only') {
+        const seriesActIds = Array.isArray(item?.explicitActivityIds)
+          ? [...new Set(item.explicitActivityIds.map((id) => String(id || '').trim()).filter(Boolean))].slice(0, 8)
+          : [];
+        if (!seriesActIds.length) {
+          rejected.push({ videoId, reason: 'missing_series_activity_ids' });
+          continue;
+        }
+        const nextMeta = {
+          ...existingVid.meta,
+          explicitActivityIds: seriesActIds,
+          seriesAttributed: true,
+          matchProof: 'series_activity_only',
+        };
+        await saveMatch(async () => {
+          await store.DB.prepare(
+            `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`,
+          ).bind(JSON.stringify(nextMeta), videoId).run();
+        });
+        existingVid.meta = nextMeta;
+        applied += 1;
         continue;
       }
 
@@ -1461,14 +1487,46 @@ export async function applyVodMatchLinks(workspaceDir, inputOrPath, {
 }
 
 /**
+ * Build consistent heavy-runtime warning copy for Chzzk-only channels (no YouTube full replay channel).
+ */
+export function buildChzzkOnlyWarningKo({
+  playableCount = 0,
+  expiredOrMissingCount = 0,
+  adultCount = 0,
+  totalHours = 0,
+  gpuHoursRange = [0, 0],
+  cpuHoursRange = [0, 0],
+  sttScope = 'nominated',
+} = {}) {
+  const scopeLabel = sttScope === 'all' ? '전체 전수' : '유력 후보 우선';
+  return [
+    `이 채널은 유튜브 풀 다시보기 채널이 없고 치지직 다시보기만 확인됩니다.`,
+    `로컬 Whisper(STT · ${scopeLabel})로 재생 가능한 치지직 다시보기 ${playableCount}편(총 ${totalHours}시간)을 전사할 경우`,
+    `방송 분량·PC 사양에 따라 어마어마한 시간(GPU: 약 ${gpuHoursRange[0]}~${gpuHoursRange[1]}시간, CPU 단독: 약 ${cpuHoursRange[0]}~${cpuHoursRange[1]}시간~수일)과 높은 CPU/GPU 점유율이 들 수 있습니다.`,
+    `(임시 144p 오디오는 편당 약 85MB 병렬 추출·변환 후 즉시 삭제되며 중단 시 체크포인트에서 재개됩니다.`,
+    `60일 만료·미보관 ${expiredOrMissingCount}편과 19+ 연령제한 ${adultCount}편은 Whisper로 전사할 수 없어 방송기록·AI 문맥 매칭으로 자동 보완됩니다.)`,
+    `권장 기본값은 방송기록·AI 문맥 매칭(--chzzk-match-mode record_ai)이며, Whisper를 실행하려면 --confirm-heavy-stt 를 명시하세요.`,
+  ].join(' ');
+}
+
+function tokenizeSimpleMatchText(text = '') {
+  const toks = String(text || '').normalize('NFKC').toLowerCase().match(/[가-힣a-z0-9]{2,}/g) || [];
+  const stop = new Set(['방송', '다시보기', '하이라이트', '편집', '영상', '쇼츠', 'shorts', '클립', '오늘', '진짜', '레전드']);
+  return new Set(toks.filter((t) => !/^\d+$/.test(t) && !stop.has(t)));
+}
+
+/**
  * Step 6 Option 2 Preflight (`vodmatch-stt-plan`):
- * Computes concrete broadcast count, audio hours, estimated runtime & disk warning BEFORE user confirms heavy STT.
+ * Counts ONLY playable & non-adult Chzzk VODs, separates expired/adult exclusions,
+ * splits GPU vs CPU runtime estimates, and supports `sttScope: 'nominated' | 'all'`.
  */
 export async function planLocalSttVodMatch(workspaceDir, {
   months = 3,
   maxBroadcasts = 0,
+  sttScope = 'all',
   includeInferred = false,
   rootDir = undefined,
+  store: externalStore = null,
   nowMs = Date.now(),
 } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
@@ -1477,60 +1535,197 @@ export async function planLocalSttVodMatch(workspaceDir, {
     ? new Set((await readdir(vttCacheDir)).filter((f) => f.endsWith('.vtt')).map((f) => f.split('.')[0]))
     : new Set();
 
+  const normScope = String(sttScope || 'all').trim().toLowerCase() === 'nominated' ? 'nominated' : 'all';
   const lookbackMonths = Math.max(1, Number(months) || 3);
   const lookbackDays = lookbackMonths === 12 ? 366 : Math.round(lookbackMonths * 30.5);
   const cutoffDate = new Date(nowMs + 9 * 3_600_000 - lookbackDays * DAY_MS).toISOString().slice(0, 10);
-  const store = await openDaylineStore(workspaceDir, { rootDir });
+  const chzzkExpiryCutoffDate = new Date(nowMs + 9 * 3_600_000 - 60 * DAY_MS).toISOString().slice(0, 10);
+  const ownedStore = externalStore ? null : await openDaylineStore(workspaceDir, { rootDir });
+  const store = externalStore || ownedStore;
   try {
-    const [{ results: records }, { results: edits }] = await Promise.all([
+    const [{ results: records }, { results: edits }, { results: chzzkVods }] = await Promise.all([
       store.DB.prepare(
-        `SELECT source, record_id, local_date, start_at, end_at, title, details_json
-         FROM broadcast_records WHERE local_date >= ? AND ended_ms <= ? ORDER BY local_date DESC, start_at DESC`
+        `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
+         FROM broadcast_records WHERE local_date >= ? AND ended_ms <= ? AND NOT COALESCE(json_extract(details_json, '$.withdrawn'), 0)
+         ORDER BY local_date DESC, start_at DESC`
       ).bind(cutoffDate, nowMs).all(),
       store.DB.prepare(
-        `SELECT video_id FROM dayline_archive_videos
-         WHERE platform = 'youtube' AND video_kind = 'youtube_edit'
+        `SELECT video_id, title, video_kind, published_on, metadata_json FROM dayline_archive_videos
+         WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_short')
            AND COALESCE(playback_status, '') <> 'withdrawn'
            AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
            AND COALESCE(match_status, 'unmatched') NOT IN (${includeInferred ? `'verified', 'verified_broadcast', 'multi_broadcast'` : `'verified', 'verified_broadcast', 'multi_broadcast', 'inferred'`})`
       ).all(),
+      store.DB.prepare(
+        `SELECT video_id, playback_status, metadata_json FROM dayline_archive_videos WHERE platform = 'chzzk'`
+      ).all(),
     ]);
 
+    const chzzkStatusMap = new Map();
+    for (const cv of chzzkVods || []) {
+      let cm = {};
+      try { cm = JSON.parse(cv.metadata_json || '{}'); } catch { cm = {}; }
+      chzzkStatusMap.set(String(cv.video_id), {
+        playable: cv.playback_status === 'playable',
+        adult: Boolean(cv.playback_status === 'restricted' || cm.adult === true || Number(cm.ageLimit || 0) > 0),
+        expired: Boolean(cm.expired === true || cv.playback_status === 'unavailable' || cv.playback_status === 'deleted'),
+      });
+    }
+
+    const activeEdits = (edits || []).filter((e) => !isStandaloneMusicOrOffstream(e.title || ''));
+    const editSignals = activeEdits.map((e) => {
+      let m = {};
+      try { m = JSON.parse(e.metadata_json || '{}'); } catch { m = {}; }
+      return {
+        videoId: e.video_id,
+        publishedOn: String(e.published_on || m.publishedOn || '').slice(0, 10),
+        tokens: tokenizeSimpleMatchText(`${e.title || ''} ${String(m.description || '').slice(0, 240)}`),
+      };
+    });
+
     const targets = [];
+    const allPlayableTargets = [];
+    let expiredOrMissingVodCount = 0;
+    let adultVodCount = 0;
+    let alreadyCachedVttCount = 0;
+
     for (const r of records || []) {
       let details = {};
       try { details = JSON.parse(r.details_json || '{}'); } catch { details = {}; }
-      const vodId = String(details.originalVodId || (/^[1-9]\d{0,19}$/.test(String(r.record_id)) ? r.record_id : '') || '');
-      if (!vodId || cachedVtts.has(vodId)) continue;
+      const vodId = String(details.originalVodId || (/^[1-9]\d{0,19}$/.test(String(r.record_id)) ? r.record_id : '') || '').trim();
+      if (!vodId) {
+        expiredOrMissingVodCount += 1;
+        continue;
+      }
+      const cvStatus = chzzkStatusMap.get(vodId);
+      const isAdult = Boolean(details.adult === true || Number(details.ageLimit || 0) > 0 || cvStatus?.adult);
+      if (isAdult) {
+        adultVodCount += 1;
+        continue;
+      }
+      const isExpiredOrUnplayable = Boolean(
+        (chzzkVods && chzzkVods.length > 0)
+          ? (!cvStatus || !cvStatus.playable || cvStatus.expired)
+          : (r.local_date < chzzkExpiryCutoffDate)
+      );
+      if (isExpiredOrUnplayable) {
+        expiredOrMissingVodCount += 1;
+        continue;
+      }
+      if (cachedVtts.has(vodId)) {
+        alreadyCachedVttCount += 1;
+        continue;
+      }
       const sMs = Date.parse(r.start_at);
       const eMs = Date.parse(r.end_at);
       const durationSec = (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs > sMs) ? Math.round((eMs - sMs) / 1000) : 10_800;
-      targets.push({ vodId, date: r.local_date, title: r.title || '', durationSec });
+      const bTokens = tokenizeSimpleMatchText(`${r.title || ''} ${r.category || ''} ${(Array.isArray(details.changes) ? details.changes.map((c) => `${c?.title || ''} ${c?.category || ''}`).join(' ') : '')}`);
+      let nominationScore = 0;
+      for (const ed of editSignals) {
+        if (!ed.publishedOn || !r.local_date) continue;
+        const lag = dateDiffDays(ed.publishedOn, r.local_date);
+        if (lag == null || lag < 0 || lag > 30) continue;
+        let overlap = 0;
+        for (const t of ed.tokens) if (bTokens.has(t)) overlap += 1;
+        if (overlap > 0 || lag <= 7) {
+          nominationScore += overlap * 10 + (lag <= 7 ? (8 - lag) : 0);
+        }
+      }
+      const item = { vodId, date: r.local_date, title: r.title || '', durationSec, nominationScore };
+      allPlayableTargets.push(item);
+      if (normScope === 'all' || nominationScore > 0) {
+        targets.push(item);
+      }
     }
 
+    if (normScope === 'nominated') {
+      targets.sort((a, b) => (b.nominationScore - a.nominationScore) || String(b.date).localeCompare(String(a.date)));
+    }
+    const nominatedTargets = allPlayableTargets.filter((item) => item.nominationScore > 0);
+    const nominatedPlayableHours = Number((nominatedTargets.reduce((acc, t) => acc + t.durationSec, 0) / 3600).toFixed(1));
     const bounded = maxBroadcasts > 0 ? targets.slice(0, maxBroadcasts) : targets;
     const totalHours = Number((bounded.reduce((acc, t) => acc + t.durationSec, 0) / 3600).toFixed(1));
-    const estHoursLow = Number(Math.max(0.1, totalHours * 0.12).toFixed(1));
-    const estHoursHigh = Number(Math.max(0.2, totalHours * 0.45).toFixed(1));
+    const gpuLow = totalHours > 0 ? Number(Math.max(0.1, totalHours * 0.08).toFixed(1)) : 0;
+    const gpuHigh = totalHours > 0 ? Number(Math.max(0.2, totalHours * 0.18).toFixed(1)) : 0;
+    const cpuLow = totalHours > 0 ? Number(Math.max(0.3, totalHours * 0.9).toFixed(1)) : 0;
+    const cpuHigh = totalHours > 0 ? Number(Math.max(0.8, totalHours * 2.2).toFixed(1)) : 0;
     const tempAudioMbPerVod = 85;
+    const warningKo = buildChzzkOnlyWarningKo({
+      playableCount: bounded.length,
+      expiredOrMissingCount: expiredOrMissingVodCount,
+      adultCount: adultVodCount,
+      totalHours,
+      gpuHoursRange: [gpuLow, gpuHigh],
+      cpuHoursRange: [cpuLow, cpuHigh],
+      sttScope: normScope,
+    });
 
     return {
       ok: true,
       requiresConfirmation: true,
       confirmFlag: '--confirm-heavy-stt',
-      months: Number(months) || 3,
-      unmatchedEditCount: (edits || []).length,
+      sttScope: normScope,
+      months: lookbackMonths,
+      unmatchedEditCount: activeEdits.length,
+      playableChzzkVodCount: allPlayableTargets.length,
+      nominatedPlayableCount: nominatedTargets.length,
+      nominatedPlayableHours,
+      expiredOrMissingVodCount,
+      adultVodCount,
+      alreadyCachedVttCount,
       candidateBroadcastCount: bounded.length,
       totalCandidateCountBeforeCap: targets.length,
       totalAudioHours: totalHours,
-      estimatedRuntimeHoursRange: [estHoursLow, estHoursHigh],
+      totalPlayableHours: totalHours,
+      estimatedWhisperGpuHours: [gpuLow, gpuHigh],
+      estimatedWhisperCpuHours: [cpuLow, cpuHigh],
+      estimatedRuntimeHoursRange: [gpuLow, cpuHigh],
       estimatedTempAudioMbPerVod: tempAudioMbPerVod,
-      warningKo: `로컬 STT 원본 생성 주의: 대상 방송 ${bounded.length}편(총 ${totalHours}시간)에 대해 저비트레이트 오디오를 스트리밍 추출·전사 후 즉시 삭제합니다. PC 사양·네트워크에 따라 약 ${estHoursLow}~${estHoursHigh}시간이 소요될 수 있으며 중단 시 체크포인트에서 이어집니다. 계속하려면 --confirm-heavy-stt 를 명시하세요.`,
+      warningKo,
       targets: bounded,
       sampleTargets: bounded.slice(0, 10),
     };
   } finally {
-    store.close();
+    if (ownedStore) ownedStore.close();
+  }
+}
+
+/**
+ * Fast Chzzk 144p MP4 parallel range download -> 16 kHz mono WAV extraction via ffmpeg.
+ * Always deletes intermediate MP4 immediately; caller deletes WAV in `finally`.
+ */
+export async function extractChzzkMonoWav16k(vodId, destWavPath, {
+  tempDir = '',
+  fetchFn = globalThis.fetch,
+  execFileFn = defaultExecFile,
+  ffmpegBin = 'ffmpeg',
+  maxBytes = 256 * 1024 * 1024,
+} = {}) {
+  const resolved = await resolveChzzkPublicAudio(vodId, { fetchFn });
+  if (!resolved?.ok || !resolved.url) {
+    return { ok: false, reason: resolved?.reason || 'resolve_failed' };
+  }
+  const workDir = tempDir || dirname(destWavPath);
+  await mkdir(workDir, { recursive: true });
+  const tmpMp4 = join(workDir, `${vodId}.144p.tmp.mp4`);
+  try {
+    await downloadWithParallelRange(resolved.url, tmpMp4, {
+      maxBytes,
+      timeoutMs: 300_000,
+      chunkTimeoutMs: 45_000,
+      fetchFn,
+    });
+    await execFileFn(
+      ffmpegBin,
+      ['-y', '-loglevel', 'error', '-i', tmpMp4, '-vn', '-ac', '1', '-ar', '16000', destWavPath],
+      { timeout: 600_000, windowsHide: true },
+    );
+    return { ok: true, durationSec: resolved.durationSec || 0, contentLength: resolved.contentLength || 0, wavPath: destWavPath };
+  } catch (err) {
+    await rm(destWavPath, { force: true }).catch(() => {});
+    return { ok: false, reason: String(err?.message || 'extract_failed').slice(0, 160) };
+  } finally {
+    await rm(tmpMp4, { force: true }).catch(() => {});
   }
 }
 
@@ -1575,12 +1770,15 @@ export async function runLocalSttVodMatch(workspaceDir, {
   confirmHeavyStt = false,
   months = 3,
   maxBroadcasts = 10,
+  sttScope = 'all',
   rootDir = undefined,
   nowMs = Date.now(),
   transcribeFn = null,
+  downloadAndExtractFn = null,
   sttCommand = '',
   autoDetectStt = true,
   execFileFn = defaultExecFile,
+  fetchFn = globalThis.fetch,
 } = {}) {
   if (confirmHeavyStt !== true) {
     throw new Error('HEAVY_STT_CONFIRMATION_REQUIRED: run `vodmatch-stt-plan` first and pass --confirm-heavy-stt');
@@ -1592,7 +1790,7 @@ export async function runLocalSttVodMatch(workspaceDir, {
   await mkdir(vttCacheDir, { recursive: true });
   await mkdir(tmpAudioDir, { recursive: true });
 
-  const plan = await planLocalSttVodMatch(workspaceDir, { months, maxBroadcasts, rootDir, nowMs });
+  const plan = await planLocalSttVodMatch(workspaceDir, { months, maxBroadcasts, sttScope, rootDir, nowMs });
   let checkpoint = { completedVodIds: [] };
   if (existsSync(checkpointPath)) {
     try { checkpoint = JSON.parse(await readFile(checkpointPath, 'utf8')); } catch { checkpoint = { completedVodIds: [] }; }
@@ -1600,23 +1798,25 @@ export async function runLocalSttVodMatch(workspaceDir, {
   const doneSet = new Set(checkpoint.completedVodIds || []);
   let transcribed = 0;
 
+  const acquireMonoWav = async (vodId, wavPath) => {
+    if (typeof downloadAndExtractFn === 'function') {
+      return downloadAndExtractFn({ vodId, destWavPath: wavPath, tempDir: tmpAudioDir });
+    }
+    return extractChzzkMonoWav16k(vodId, wavPath, { tempDir: tmpAudioDir, fetchFn, execFileFn });
+  };
+
   let effectiveTranscribeFn = typeof transcribeFn === 'function' ? transcribeFn : null;
   const trimmedSttCmd = String(sttCommand || process.env.CVA_DAYLINE_STT_CMD || '').trim();
   let detectedBackend = null;
   if (!effectiveTranscribeFn && trimmedSttCmd) {
-    const binRes = await ensureYtDlpBinary(workspaceDir, { provider: 'subtitle_vtt', execFileFn, nowMs });
-    const ytDlpBin = binRes.binaryPath;
     const cmdTokens = trimmedSttCmd.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((t) => t.replace(/^"|"$/g, '')) || [];
     const cmdExe = cmdTokens[0] || '';
     const cmdArgsTemplate = cmdTokens.slice(1);
     if (cmdExe) {
       detectedBackend = { kind: 'custom-cmd', exe: cmdExe };
       effectiveTranscribeFn = async ({ vodId, tempAudioPath }) => {
-        await execFileFn(
-          ytDlpBin,
-          ['--ignore-config', '--no-cookies', '--no-cookies-from-browser', '-f', 'ba[abr<=96]/ba', '-o', tempAudioPath, `https://chzzk.naver.com/video/${vodId}`],
-          { timeout: 1_800_000 },
-        );
+        const extRes = await acquireMonoWav(vodId, tempAudioPath);
+        if (!extRes?.ok) return '';
         const hasPlaceholders = cmdArgsTemplate.some((a) => /\{(?:audio|vttDir|vodId)\}/.test(a));
         const finalArgs = hasPlaceholders
           ? cmdArgsTemplate.map((a) => a.replace(/\{audio\}/g, tempAudioPath).replace(/\{vttDir\}/g, vttCacheDir).replace(/\{vodId\}/g, vodId))
@@ -1629,18 +1829,11 @@ export async function runLocalSttVodMatch(workspaceDir, {
   } else if (!effectiveTranscribeFn && autoDetectStt) {
     detectedBackend = await detectLocalSttBackend(execFileFn);
     if (detectedBackend) {
-      const binRes = await ensureYtDlpBinary(workspaceDir, { provider: 'subtitle_vtt', execFileFn, nowMs });
-      const ytDlpBin = binRes.binaryPath;
       effectiveTranscribeFn = async ({ vodId, tempAudioPath }) => {
-        await execFileFn(
-          ytDlpBin,
-          ['--ignore-config', '--no-cookies', '--no-cookies-from-browser', '-f', 'ba[abr<=96]/ba', '-o', tempAudioPath, `https://chzzk.naver.com/video/${vodId}`],
-          { timeout: 1_800_000 },
-        );
+        const extRes = await acquireMonoWav(vodId, tempAudioPath);
+        if (!extRes?.ok) return '';
         const outVttPath = join(vttCacheDir, `${vodId}.ko.vtt`);
-        if (detectedBackend.kind === 'faster-whisper-cli') {
-          await execFileFn(detectedBackend.exe, [tempAudioPath, '--language', 'ko', '--output_format', 'vtt', '--output_dir', vttCacheDir], { timeout: 3_600_000 });
-        } else if (detectedBackend.kind === 'whisper-cli') {
+        if (detectedBackend.kind === 'faster-whisper-cli' || detectedBackend.kind === 'whisper-cli') {
           await execFileFn(detectedBackend.exe, [tempAudioPath, '--language', 'ko', '--output_format', 'vtt', '--output_dir', vttCacheDir], { timeout: 3_600_000 });
         } else if (detectedBackend.moduleName === 'faster_whisper') {
           const pyCode = `import sys; from faster_whisper import WhisperModel; m = WhisperModel("small", compute_type="int8"); segs, _ = m.transcribe(sys.argv[1], language="ko"); fmt=lambda t: f"{int(t//3600):02d}:{int((t%3600)//60):02d}:{t%60:06.3f}"; open(sys.argv[2],"w",encoding="utf-8").write("WEBVTT\\n\\n"+"\\n".join(f"{fmt(s.start)} --> {fmt(s.end)}\\n{s.text.strip()}\\n" for s in segs if s.text.strip()))`;
@@ -1661,7 +1854,7 @@ export async function runLocalSttVodMatch(workspaceDir, {
     && (await readdir(vttCacheDir)).some((f) => f.endsWith('.vtt') && targetVodIds.has(f.split('.')[0]));
   if (typeof effectiveTranscribeFn !== 'function' && pendingTargets.length > 0 && !hasAnyCachedChzzkVtt) {
     throw new Error(
-      'LOCAL_STT_TRANSCRIBER_REQUIRED: install local STT (`pip install faster-whisper` or `openai-whisper`), pass --stt-cmd (or CVA_DAYLINE_STT_CMD), or place CHZZK <vodId>.ko.vtt inside state/vtt-cache before running vodmatch-stt',
+      'LOCAL_STT_TRANSCRIBER_REQUIRED: 로컬 Whisper가 설치되어 있지 않습니다. `pip install faster-whisper` (NVIDIA GPU 권장) 또는 `pip install openai-whisper` 설치 후 다시 실행하거나, `--stt-cmd` (또는 `CVA_DAYLINE_STT_CMD`)를 지정하세요. Whisper 없이 진행하려면 기본 권장 `--chzzk-match-mode record_ai`를 사용하세요.',
     );
   }
 
@@ -1669,7 +1862,7 @@ export async function runLocalSttVodMatch(workspaceDir, {
     if (typeof effectiveTranscribeFn === 'function') {
       for (const target of targets) {
         if (doneSet.has(target.vodId)) continue;
-        const audioPath = join(tmpAudioDir, `${target.vodId}.m4a`);
+        const audioPath = join(tmpAudioDir, `${target.vodId}.16k.wav`);
         try {
           const vttText = await effectiveTranscribeFn({ ...target, tempAudioPath: audioPath, vttCacheDir });
           if (vttText) {
@@ -1679,6 +1872,7 @@ export async function runLocalSttVodMatch(workspaceDir, {
           doneSet.add(target.vodId);
           await writeFile(checkpointPath, JSON.stringify({
             updatedAt: new Date().toISOString(),
+            sttScope: plan.sttScope,
             completedVodIds: [...doneSet],
           }, null, 2) + '\n', 'utf8');
         } finally {
@@ -1694,12 +1888,14 @@ export async function runLocalSttVodMatch(workspaceDir, {
     months,
     rootDir,
     nowMs,
+    enableAudio: false,
     skipReplayDownload: true,
     skipEditDownload: false,
   });
   return {
     ok: true,
     confirmed: true,
+    sttScope: plan.sttScope,
     detectedSttBackend: detectedBackend?.kind || (transcribeFn ? 'injected' : 'cached-only'),
     plannedBroadcasts: plan.candidateBroadcastCount,
     transcribedCount: transcribed,

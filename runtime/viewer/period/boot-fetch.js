@@ -28,7 +28,10 @@
     reqMonths = 12;
     apiUrl.searchParams.set("months", "12");
   } else {
-    const hasExp = q.has("months") || q.has("viewStart") || qFrom || q.has("month");
+    const vs = Number(q.get("viewStart")), ve = Number(q.get("viewEnd"));
+    const isAnnualViewSpan = !q.has("months") && !qFrom && !q.has("month")
+      && Number.isFinite(vs) && Number.isFinite(ve) && (ve - vs) > 90 * 86_400_000;
+    const hasExp = q.has("months") || (q.has("viewStart") && !isAnnualViewSpan) || qFrom || q.has("month");
     const m = q.has("months") ? Number(q.get("months")) : (hasExp ? NaN : 12);
     if ([1, 3, 6, 12].includes(m)) {
       reqMonths = m;

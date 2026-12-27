@@ -4618,7 +4618,7 @@
     const canonCollabs = taxSet(model, "canonicalCollabIds");
     const derivedCollabs = taxSet(model, "derivedCollabIds");
     if (model && (ev.isWatchparty || ev.activityType === "watchparty")) return "watchparty";
-    if (storyIds.has(ev.id) || ev.activityType === "story" || ev.isStory) return "story";
+    if (storyIds.has(ev.id) || ev.activityType === "story" || ev.type === "story" || ev.kind === "스토리" || Boolean(ev.isStory)) return "story";
     if (model && ev.activityType === "event") return "event";
     if (ev.activityType === "collab" || canonCollabs.has(ev.id) || derivedCollabs.has(ev.id)) return "collab";
     return "server_tournament";

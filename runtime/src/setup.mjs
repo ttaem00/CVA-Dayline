@@ -312,9 +312,38 @@ export async function runSetup(workspaceDir, options = {}) {
     serverInfo = { origin: srv.origin, port: srv.port, intervalMs };
   }
 
+  let chzzkOnlyMatchChoice = null;
+  if (!initResult.streamer?.youtubeVodChannelId && initResult.streamer?.channelId && initResult.streamer?.youtubeChannelId) {
+    try {
+      const { planLocalSttVodMatch } = await import('./vodmatch-assist.mjs');
+      const [planNom, planAll] = await Promise.all([
+        planLocalSttVodMatch(workspaceDir, { months: 12, sttScope: 'nominated', rootDir: options.rootDir, nowMs }),
+        planLocalSttVodMatch(workspaceDir, { months: 12, sttScope: 'all', rootDir: options.rootDir, nowMs }),
+      ]);
+      chzzkOnlyMatchChoice = {
+        hasYoutubeReplayChannel: false,
+        recommended: 'record_ai',
+        selectedMode: String(options.chzzkMatchMode || 'record_ai') === 'whisper' && options.confirmHeavyStt ? 'whisper' : 'record_ai',
+        sttScope: String(options.sttScope || 'nominated') === 'all' ? 'all' : 'nominated',
+        playableChzzkVodCount: planAll.playableChzzkVodCount,
+        expiredOrMissingVodCount: planAll.expiredOrMissingVodCount,
+        adultVodCount: planAll.adultVodCount,
+        totalPlayableHours: planAll.totalPlayableHours,
+        estimatedWhisperGpuHours: planAll.estimatedWhisperGpuHours,
+        estimatedWhisperCpuHours: planAll.estimatedWhisperCpuHours,
+        nominatedPlayableCount: planNom.candidateBroadcastCount,
+        nominatedHours: planNom.totalPlayableHours,
+        warningKo: planAll.warningKo,
+        options: ['record_ai', 'whisper_nominated', 'whisper_all'],
+      };
+    } catch { /* non-fatal */ }
+  }
+
   return {
     ok: true,
     init: initResult,
+    hasYoutubeReplayChannel: Boolean(initResult.streamer?.youtubeVodChannelId),
+    ...(chzzkOnlyMatchChoice ? { chzzkOnlyMatchChoice } : {}),
     ...(youtubeKeySetup ? { youtubeKeySetup } : {}),
     ...(youtubeApiPrompt ? { youtubeApiPrompt } : {}),
     ...(youtubeLlmCollect ? { youtubeLlmCollect } : {}),

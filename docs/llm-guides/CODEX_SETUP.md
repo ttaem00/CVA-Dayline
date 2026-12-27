@@ -36,6 +36,8 @@ node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치�
 ```
 
 > 유튜브 채널이 있으면 기본값으로 **1순위 Google 로그인 원클릭 연결(전용 무료 읽기 연결 자동 준비·기존 프로젝트 보호)**을 먼저 안내해 800편+ 전수 수집을 보장합니다. 연결을 건너뛰거나 불가·할당량 초과·미수집 잔여 시 자동으로 **`2순위 yt-dlp` → `3순위 내장 스크립트 직접 수집` → `4순위 공개 RSS 피드` → `5순위 AI(LLM) 직접 수집(youtube-missing-export → youtube-import / youtube-llm-collect)`** 순으로 폴백합니다. (강제 무로그인 실행은 `--youtube-mode fast --no-youtube-prompt`.)
+>
+> **치지직 다시보기 전용 채널(유튜브 풀 다시보기 없음) 안내:** 기본값은 빠른 **`record_ai`**(방송기록·AI 문맥 매칭 + 최근 60일 AI 지목 후보 경량 8kHz 오디오 대조, 약 3~10분)입니다. 로컬 Whisper 정밀 전사는 방송 분량·PC 사양에 따라 어마어마한 시간(GPU 수~수십 시간, CPU 단독 수십 시간~수일)과 높은 점유율이 들 수 있으므로 사용자가 명시 승인한 경우에만 `--chzzk-match-mode whisper --stt-scope nominated --confirm-heavy-stt`로 실행하세요.
 
 `--serve`에서 처음으로 `ready`가 나오면 `links.calendar`의 전체 주소를 여세요. `no_records`에 `links.progress`가 있으면 그 주소에서 Studio의 수집 상태를 확인하세요. `statusUrl`은 같은 상태를 JSON으로 보여 줍니다. `youtubeResume`이 남아 있으면 명령을 중복 실행하지 말고 후속 결과를 기다리세요. `workspace`에 나온 **작업 폴더의 전체 경로**를 보관하세요. `links.search`, `links.period`, `links.timeline`은 같은 기간의 기록 찾기, 기간 탐색, 타임라인 주소입니다.
 

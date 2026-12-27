@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadSharedEngine } from './deps.mjs';
 import { hashWithdrawnKey, isKeyWithdrawnByHash, resolveWorkspacePaths } from './store.mjs';
-import { extractTitleDateCandidates, fitsContinuationDate, isCompilationEditTitle, isOffStreamReplayTitle, lastBroadcastDay, pairReplayToBroadcast, publishedBeforeStart, recordingEnd, recordingSession, replayDescriptionHeading, replayExceedsSource } from './vodmatch-vtt.mjs';
+import { extractTitleDateCandidates, fitsContinuationDate, isCompilationEditTitle, isOffStreamReplayTitle, isStandaloneMusicOrOffstream, lastBroadcastDay, pairReplayToBroadcast, publishedBeforeStart, recordingEnd, recordingSession, replayDescriptionHeading, replayExceedsSource } from './vodmatch-vtt.mjs';
 
 export function isLowInformationBroadcastTitle(title = '', streamerName = '') {
   const s = String(title || '').normalize('NFKC').trim();
@@ -1671,7 +1671,7 @@ export async function runVodMatchLite(store, options = {}) {
   const inferUniqueShortOrRestrictedOrigin = (v, meta, isShortItem) => {
     if (v.playbackStatus !== 'playable') return null;
     const rawTitle = String(v.title || '').trim();
-    if (!rawTitle || TIER_B_HARD_REJECT_RE.test(rawTitle)) return null;
+    if (!rawTitle || TIER_B_HARD_REJECT_RE.test(rawTitle) || isStandaloneMusicOrOffstream(rawTitle)) return null;
     const pubDate = String(v.publishedOn || meta.publishedOn || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(pubDate)) return null;
     const pubMs = Date.parse(String(meta.publishedAt || `${pubDate}T23:59:59+09:00`));
