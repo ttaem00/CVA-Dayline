@@ -518,9 +518,9 @@
       return out;
     };
     const inferredEdit = edit => library && edit?.matchStatus === "inferred";
-    const editLabel = (edit, label = "YouTube 편집본") => inferredEdit(edit) ? label + " · 원방송 추정" : label;
+    const editLabel = (edit, label = "YouTube 편집본") => inferredEdit(edit) ? label + " · 추정 원방송" : label;
     const editHookText = (e, primaryBroadcast = null) => {
-      if (inferredEdit(e) && primaryBroadcast) return `원방송 추정 · ${dateLabel(primaryBroadcast.time)} ${stripChannelPrefix(viewerCopy(primaryBroadcast).title)}`;
+      if (inferredEdit(e) && primaryBroadcast) return `추정 원방송 · ${dateLabel(primaryBroadcast.time)} ${stripChannelPrefix(viewerCopy(primaryBroadcast).title)}`;
       const curated = displayCopy.editText ? displayCopy.editText(e)?.hook : "";
       if (curated) return cleanBroadcastWhy(curated, stripChannelPrefix(e?.title));
       const cleanHint = isUsefulProse(e?.topicHint)
@@ -3866,7 +3866,8 @@
       if($("data-cutoff-note") && win?.period?.startDate && win?.period?.endDate && data?.defaultEndDate){
         const latestRecDate = model.catalog.at(-1)?.broadcastDate || "";
         const latestSuffix = latestRecDate && latestRecDate !== data.defaultEndDate ? ` · 최신 방송 ${latestRecDate.replaceAll("-",".")}` : "";
-        $("data-cutoff-note").textContent=`탐색 ${win.period.startDate.replaceAll("-",".")}–${win.period.endDate.replaceAll("-",".")} · 자료 기준일 ${data.defaultEndDate.replaceAll("-",".")}${latestSuffix}`;
+        const vmSummarySuffix = (library && data?.vodmatchSummary?.summaryKo) ? ` · ${data.vodmatchSummary.summaryKo}` : "";
+        $("data-cutoff-note").textContent=`탐색 ${win.period.startDate.replaceAll("-",".")}–${win.period.endDate.replaceAll("-",".")} · 자료 기준일 ${data.defaultEndDate.replaceAll("-",".")}${latestSuffix}${vmSummarySuffix}`;
       }
       $("map-count").textContent=recordsOnly ? `방송 기록 ${visibleRows.length}건 · 활동 ${mapEvents.length}개` : context.active
         ? `조건 일치 다시보기·방송 ${broadcastPlan.candidateCount}건 · 편집본 ${editPlan.candidateCount}편 · 활동 ${mapEvents.length}개`
@@ -4791,7 +4792,7 @@
         const metaWrap = el("div", "paired-edit-meta");
         metaWrap.append(el("strong", "paired-edit-title", stripChannelPrefix(e.title)));
         const subMeta = el("div", "paired-edit-submeta");
-        if (inferredEdit(e)) subMeta.append(el("span", "", "원방송 추정"));
+        if (inferredEdit(e)) subMeta.append(el("span", "", "추정 원방송"));
         const eDateTxt = V.describeEditDate ? V.describeEditDate(e).inlineLabel : "";
         if (eDateTxt) subMeta.append(el("span", "", eDateTxt));
         const eViewsTxt = formatViews(e.metrics?.views?.value);
@@ -5024,7 +5025,7 @@
               actions.append(el("span","unavailable-link",`외 ${playableSourceReplays.length-4}개 회차 풀 다시보기 포함`));
             }
           }else if(!replay && e.broadcastDate){
-            actions.append(el("span","unavailable-link",`${inferredEdit(e)?"원방송 추정":"원방송"} ${e.broadcastDate.replaceAll("-",".")} · 다시보기 미업로드`));
+            actions.append(el("span","unavailable-link",`${inferredEdit(e)?"추정 원방송":"원방송"} ${e.broadcastDate.replaceAll("-",".")} · 다시보기 미업로드`));
           }else if(isPartialClipOnly){
             actions.append(el("span","unavailable-link","일부 구간 자막 일치 · 대표 원방송 미확정"));
           }else{

@@ -279,7 +279,15 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     await mkdir(paths.root, { recursive: true });
     const ALLOWED_PREINIT_ENTRIES = new Set(['.env.local', '.tools', '.gitignore']);
     const existingEntries = (await readdir(paths.root)).filter((name) => !ALLOWED_PREINIT_ENTRIES.has(name));
-    if (existingEntries.length) throw new Error('RECAP_NEW_WORKSPACE_REQUIRED');
+    const unexpectedEntries = [];
+    for (const name of existingEntries) {
+      if (name === 'state') {
+        const stateEntries = await readdir(join(paths.root, 'state')).catch(() => null);
+        if (Array.isArray(stateEntries) && stateEntries.every((s) => s === 'gcp-consent.json')) continue;
+      }
+      unexpectedEntries.push(name);
+    }
+    if (unexpectedEntries.length) throw new Error('RECAP_NEW_WORKSPACE_REQUIRED');
     const init = await initWorkspace(paths.root, {
       ...options, youtubeIdentity, onYoutubeBlocked, name: flags.name, chzzkUrl: flags.chzzk, youtubeUrl: flags.youtube,
       youtubeVodUrl: flags['youtube-vod'], recordsOnly: Boolean(records),
@@ -790,6 +798,7 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         nominatedSourceTargetIds = [], nominatedSourceRequestedIds = [], nominatedSourceSecuredIds = [],
         nominatedComparisonsExecutedCount = 0, cacheOnlyComparisonsCount = 0, pendingNominatedEditsCount = 0,
         comparablePairsCount = 0, alignedSessionVerifiedEdits = 0, alignedSessionInferredEdits = 0, unalignedComparableEdits = 0,
+        audioAlignedEdits = 0, audioIntervalsAdded = 0, vodmatchSummary = null,
         captionRequestedIds = [], captionSecuredIds = [], captionNewlyLinkedIds = [], stillHeldIds = [] } = captions;
       sources.captions = { publicAttempts, publicCaptions, alignedEdits, pairedReplays, totalIntervals,
         editsEvaluated, editsWithCaptions, editsWithSources, replaysWithVtt, captionRoute, captionOutcomes,
@@ -799,6 +808,8 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
         nominatedSourceTargetIds, nominatedSourceRequestedIds, nominatedSourceSecuredIds,
         nominatedComparisonsExecutedCount, cacheOnlyComparisonsCount, pendingNominatedEditsCount,
         comparablePairsCount, alignedSessionVerifiedEdits, alignedSessionInferredEdits, unalignedComparableEdits,
+        audioAlignedEdits, audioIntervalsAdded,
+        ...(vodmatchSummary ? { vodmatchSummary } : {}),
         limited: Boolean(providerBlocked || captions.runnerBlocked),
         sets: {
           hostDecidedIds: residualTargets?.hostDecidedIds || [],
@@ -966,7 +977,9 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     const highlights = featuredIds.slice(0, 3).map(id => broadcasts.find(b => b.id === id)).filter(Boolean)
       .map(b => ({ date: b.broadcastDate, title: b.displayTitle || b.title }));
     return {
-      ok: true, warnings, sources, ...(youtubeResume ? { youtubeResume } : {}), ...(reviewReport ? { review: reviewReport, ...(reviewReport.reviewStatus ? { reviewStatus: reviewReport.reviewStatus } : {}) } : {}), status: broadcasts.length ? 'ready' : 'no_records', streamer: streamer.name,
+      ok: true, warnings, sources,
+      ...(sources.captions?.vodmatchSummary ? { vodmatchSummary: sources.captions.vodmatchSummary } : {}),
+      ...(youtubeResume ? { youtubeResume } : {}), ...(reviewReport ? { review: reviewReport, ...(reviewReport.reviewStatus ? { reviewStatus: reviewReport.reviewStatus } : {}) } : {}), status: broadcasts.length ? 'ready' : 'no_records', streamer: streamer.name,
       workspace: paths.root, ...range, timeZone: 'Asia/Seoul', broadcasts: broadcasts.length,
       missingGame, nonGame, inferredGames, unclassified, days: days.length, first: days[0] ?? null, last: days.at(-1) ?? null, monthly, highlights,
       coverage: broadcasts.length ? '확인된 방송만 집계했습니다. 휴방 추정은 참고 표시이며 확정 기록에 포함하지 않습니다.'

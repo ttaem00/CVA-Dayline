@@ -37,7 +37,9 @@ import { rewriteViewerHtmlForPack, syncWorkspaceViewerAssets, writeChannelPackFi
 import { importWorkspaceImage, MAX_STUDIO_IMAGE_BYTES } from './image-store.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
-import { youtubePauseUntil } from './vodmatch-vtt.mjs';
+import { probeFfmpegAvailable } from './vodmatch-audio.mjs';
+import { buildVodmatchHonestSummary, youtubePauseUntil } from './vodmatch-vtt.mjs';
+import { installedYtDlp } from './youtube-archive.mjs';
 import { createYoutubeConnectController } from './youtube-connect.mjs';
 import { redactSecrets } from './youtube-key-setup.mjs';
 import { readProgress, retryDelay, youtubeChannelKey, youtubeSlotBusy, youtubeUserCache } from './youtube-retry.mjs';
@@ -1128,6 +1130,7 @@ export async function startDaylineServer({
           },
         );
         const wirePayload = rawReq ? payload : engine.periodApi.compactPeriodPayload(payload);
+        await attachPeriodVodmatchSummary(wirePayload, payload, url.searchParams, channelPack);
         return sendCachedJson(res, req, rev, cacheKey, wirePayload, pubHeaders);
       }
       if (url.pathname === '/api/archive/month') {
@@ -1480,6 +1483,42 @@ export async function startDaylineServer({
     });
   });
 
+  const [startupFfmpegAvailable, startupYtDlpPath] = await Promise.all([
+    probeFfmpegAvailable().catch(() => false),
+    installedYtDlp().catch(() => ''),
+  ]);
+  const startupYtDlpAvailable = Boolean(
+    startupYtDlpPath
+    || existsSync(join(paths.root, '.tools', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')),
+  );
+  const attachPeriodVodmatchSummary = async (wireObj, rawPayload, searchParams, channelPack) => {
+    try {
+      let runnerBlocked = false;
+      try {
+        const ledgerPath = join(paths.stateDir, 'vtt-cache', '.vtt-attempts.json');
+        if (existsSync(ledgerPath)) {
+          const ledger = JSON.parse(await readFile(ledgerPath, 'utf8'));
+          runnerBlocked = Number(ledger?._meta?.runnerBlockedUntilMs || 0) > Date.now();
+        }
+      } catch {
+        runnerBlocked = false;
+      }
+      const vmFrom = searchParams?.get?.('from') || rawPayload?.period?.startDate || null;
+      const vmEnd = searchParams?.get?.('to') || searchParams?.get?.('end') || rawPayload?.period?.endDate || null;
+      const vmSummary = buildVodmatchHonestSummary(store, {
+        from: vmFrom,
+        end: vmEnd,
+        runnerBlocked,
+        ffmpegAvailable: startupFfmpegAvailable,
+        ytDlpAvailable: startupYtDlpAvailable,
+        includeShorts: channelPack?.streamer?.includeShorts !== false,
+      });
+      if (vmSummary && wireObj && typeof wireObj === 'object') wireObj.vodmatchSummary = vmSummary;
+    } catch {
+      // Optional summary telemetry must not break /api/period.
+    }
+  };
+
   // Pre-warm in-memory responseCache for instant first browser load
   void (async () => {
     try {
@@ -1498,7 +1537,9 @@ export async function startDaylineServer({
           hasImageFile: (imgId) => hasArtworkFileOnDisk(imgId, webImagesDir, tplImagesDir),
         },
       );
-      responseCache.set(`${rev}:/api/period?months=12`, JSON.stringify(engine.periodApi.compactPeriodPayload(p12)));
+      const p12Wire = engine.periodApi.compactPeriodPayload(p12);
+      await attachPeriodVodmatchSummary(p12Wire, p12, m12Params, channelPack);
+      responseCache.set(`${rev}:/api/period?months=12`, JSON.stringify(p12Wire));
       const a30 = await engine.archiveApi.publicArchive(store.DB, new URLSearchParams({ limit: '30' }), Date.now(), channelPack ? { channelPack } : {});
       responseCache.set(`${rev}:/api/archive?limit=30`, JSON.stringify(a30));
     } catch {}

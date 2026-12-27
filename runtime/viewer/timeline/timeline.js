@@ -208,7 +208,7 @@
 
   const templateMode = ["local-api", "static-json"].includes(document.querySelector('meta[name="dayline-data-mode"]')?.content);
   const inferredEdit = edit => templateMode && edit?.matchStatus === "inferred";
-  const sourceLabel = edit => inferredEdit(edit) ? "원방송 추정" : "원방송";
+  const sourceLabel = edit => inferredEdit(edit) ? "추정 원방송" : "원방송";
   const SERVER_EVENT_IDS = new Set(activePack.taxonomy?.timelineServerEventIds || []);
   const STORY_EVENT_IDS = new Set(activePack.taxonomy?.timelineStoryEventIds || []);
   const COLLAB_EVENT_IDS = new Set(activePack.taxonomy?.timelineCollabEventIds || []);

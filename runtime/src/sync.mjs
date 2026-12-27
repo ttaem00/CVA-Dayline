@@ -627,6 +627,9 @@ async function collectRssPublicFallback({
 export async function runSyncOnce(workspaceDir, options = {}) {
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   const cutoffMs = options.cutoffMs ?? nowMs - 366 * DAY_MS;
+  const sourceCutoffMs = Number.isFinite(Number(options.sourceCutoffMs))
+    ? Number(options.sourceCutoffMs)
+    : (cutoffMs - 45 * DAY_MS);
   const engine = await loadSharedEngine(options.rootDir);
   const { collectorProvider } = engine;
   const paths = resolveWorkspacePaths(workspaceDir);
@@ -731,7 +734,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
         chzzkResult = await syncChzzkChannel(store, {
           channelId: streamer.channelId,
           nowMs,
-          cutoffMs,
+          cutoffMs: sourceCutoffMs,
           requireList: options.publicOnly,
           fullBackfill: doChzzkFull,
           rescanList,
@@ -922,7 +925,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
             apiKey: youtubeApiKey,
             fetchFn,
             nowMs,
-            cutoffMs,
+            cutoffMs: (streamer.youtubeVodChannelId && chId === streamer.youtubeVodChannelId) ? sourceCutoffMs : cutoffMs,
             fullBackfill: doYtFull,
             includeShorts,
             refreshVideoIds: channelRefreshIds,
