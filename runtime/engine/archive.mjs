@@ -1768,6 +1768,8 @@ function enrichRecordContext(record, ctx, { category, activity, videoKind, keyOn
       return {
         platform: 'youtube',
         videoId: video.videoId,
+        ...(video.channelId ? { channelId: video.channelId } : {}),
+        ...(video.membershipOnly ? { membershipOnly: true } : {}),
         url: video.url,
         title: video.title,
         thumbnailUrl: video.thumbnailUrl,
@@ -1789,6 +1791,8 @@ function enrichRecordContext(record, ctx, { category, activity, videoKind, keyOn
       editsMap.set(video.videoId, {
         platform: 'youtube',
         videoId: video.videoId,
+        ...(video.channelId ? { channelId: video.channelId } : {}),
+        ...(video.membershipOnly ? { membershipOnly: true } : {}),
         url: video.url,
         title: video.title,
         thumbnailUrl: video.thumbnailUrl,

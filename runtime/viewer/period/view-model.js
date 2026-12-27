@@ -370,13 +370,20 @@
       && b?.vodThumbnail && imagePath(b.vodThumbnail, context)
     );
     const bThumbIsYtReplay = Boolean(b?.thumbnail && isYoutubeCdnThumbUrl(imagePath(b.thumbnail, context) || ""));
-    const candidates = preferYtReplay
-      ? ((scIsYtReplayThumb || bThumbIsYtReplay)
-          ? [b.thumbnail, scThumb, b.vodThumbnail].filter(Boolean)
-          : (isUncroppedEarlyFrame ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean) : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean)))
-      : ((((scIsYtReplayThumb || bThumbIsYtReplay) && hasChzzkBaseThumb) || isUncroppedEarlyFrame)
-          ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean)
-          : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean));
+    const bThumbSrc = bThumbIsYtReplay ? String(imagePath(b.thumbnail, context) || "") : "";
+    const bThumbReplayRow = bThumbIsYtReplay
+      ? (b?.links?.youtubeReplays || []).find(r => r?.videoId && bThumbSrc.includes(`/${r.videoId}/`))
+      : null;
+    const bThumbDisqualified = Boolean(bThumbReplayRow && !isDedicatedReplayThumbEligible(bThumbReplayRow, b));
+    const candidates = (bThumbDisqualified && hasChzzkBaseThumb)
+      ? [b.vodThumbnail, scThumb, b.thumbnail].filter(Boolean)
+      : preferYtReplay
+        ? ((scIsYtReplayThumb || bThumbIsYtReplay)
+            ? [b.thumbnail, scThumb, b.vodThumbnail].filter(Boolean)
+            : (isUncroppedEarlyFrame ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean) : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean)))
+        : ((((scIsYtReplayThumb || bThumbIsYtReplay) && hasChzzkBaseThumb) || isUncroppedEarlyFrame)
+            ? [b.vodThumbnail, b.thumbnail, scThumb].filter(Boolean)
+            : [scThumb, b.thumbnail, b.vodThumbnail].filter(Boolean));
     for (const t of candidates) {
       if (imagePath(t, context) && (!t.originalVodId || !b.originalVodId || String(t.originalVodId) === String(b.originalVodId) || String(t.originalVodId).startsWith("youtube:"))) {
         return t;
@@ -1865,6 +1872,8 @@
     const events = data.events.map(e => ({ ...e, ranges: D.eventRanges(e) }));
     const eventMap = new Map(events.map(e => [e.id, e]));
     const sourceIds = new Set(data.sources?.map(s => s.id));
+    const _vodChannelId = String(data?.channel?.youtubeVodChannelId || data?.channelPack?.streamer?.youtubeVodChannelId || "").trim();
+    const _mainChannelId = String(data?.channel?.youtubeChannelId || data?.channelPack?.streamer?.youtubeChannelId || "").trim();
     const broadcasts = data.broadcasts.map(b => {
       const snapshotScore = Number.isFinite(b.scoreSnapshot?.value) && b.scoreSnapshot.value >= 0 && b.scoreSnapshot.value <= 100
         ? {
@@ -1876,7 +1885,7 @@
             ...(b.scoreSnapshot.components ? { components: b.scoreSnapshot.components } : {})
           }
         : null;
-      const item = { ...b, time: D.broadcastDay(b), _domainEndMs: domain.endExclusive - D.DAY, eventIds: b.eventIds || [],
+      const item = { ...b, _vodChannelId, _mainChannelId, time: D.broadcastDay(b), _domainEndMs: domain.endExclusive - D.DAY, eventIds: b.eventIds || [],
         editEvidence: editEvidence(b, sourceIds),
         featuredOrder:(data.featuredIds||[]).indexOf(b.id),
         activityLabel: eventMap.get(b.eventIds?.[0])?.title.split(" · ")[0] || "방송" };
@@ -3466,6 +3475,16 @@
   }
   const YT_EDIT_SINGLE_SCOPES = new Set(["exact_start", "verified_source_vod", "inferred_episode", "vodmatch_interval", "single_day_broadcast", "record_link"]);
   const REPLAY_SHARED_SCOPES = new Set(["same_day_shared", "combined_day_broadcast", "date_only"]);
+  const MEMBERS_ONLY_REPLAY_TITLE_RE = /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i;
+  function isDedicatedReplayThumbEligible(r, b) {
+    if (!r || r.matchStatus === "held" || r.playbackStatus === "restricted" || r.playbackStatus === "members_only" || r.membershipOnly === true) return false;
+    if (MEMBERS_ONLY_REPLAY_TITLE_RE.test(r.title || "")) return false;
+    const streamer = (typeof lastActivePack !== "undefined" && lastActivePack?.streamer) || globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
+    const vodChId = String(b?._vodChannelId || streamer.youtubeVodChannelId || "").trim();
+    const mainChId = String(b?._mainChannelId || streamer.youtubeChannelId || "").trim();
+    if (vodChId && vodChId !== mainChId && r.channelId && String(r.channelId).trim() !== vodChId) return false;
+    return true;
+  }
   function fallbackYoutubeReplayThumbUrl(b, imageContext = {}) {
     if (!b) return null;
     const isPrimarySingleDayCombinedReplay = r =>
@@ -3476,7 +3495,7 @@
       && Number.isFinite(b.durationSeconds) && Number.isFinite(r.durationSeconds) && r.durationSeconds > 0
       && b.durationSeconds >= r.durationSeconds * 0.5;
     const replays = (b.links?.youtubeReplays || [])
-      .filter(r => r && r.matchStatus !== "held" && r.playbackStatus !== "restricted"
+      .filter(r => isDedicatedReplayThumbEligible(r, b)
         && r.relationScope
         && ((!REPLAY_SHARED_SCOPES.has(r.relationScope) && r.attribution !== "same-day-unattributed")
           || isPrimarySingleDayCombinedReplay(r))
