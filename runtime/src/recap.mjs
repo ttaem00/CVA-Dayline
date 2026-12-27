@@ -278,12 +278,13 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     if (flags.records) records = await readRecords(flags.records, engine);
     await mkdir(paths.root, { recursive: true });
     const ALLOWED_PREINIT_ENTRIES = new Set(['.env.local', '.tools', '.gitignore']);
+    const ALLOWED_PREINIT_STATE_ENTRIES = new Set(['gcp-consent.json', 'gcp-inspect-preview.json']);
     const existingEntries = (await readdir(paths.root)).filter((name) => !ALLOWED_PREINIT_ENTRIES.has(name));
     const unexpectedEntries = [];
     for (const name of existingEntries) {
       if (name === 'state') {
         const stateEntries = await readdir(join(paths.root, 'state')).catch(() => null);
-        if (Array.isArray(stateEntries) && stateEntries.every((s) => s === 'gcp-consent.json')) continue;
+        if (Array.isArray(stateEntries) && stateEntries.every((s) => ALLOWED_PREINIT_STATE_ENTRIES.has(s))) continue;
       }
       unexpectedEntries.push(name);
     }

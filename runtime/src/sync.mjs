@@ -1200,6 +1200,24 @@ export async function runSyncOnce(workspaceDir, options = {}) {
           let hadTabErrors = false;
           let hadTruncatedTabs = false;
           const batchWindowLimit = Number(options.maxPlaylistItems || 800);
+          const checkpointBatch = [];
+          let lastStderrEnriched = 0;
+          const flushCheckpointBatch = async (force = false) => {
+            if (!checkpointBatch.length || (!force && checkpointBatch.length < 25)) return;
+            const items = checkpointBatch.splice(0, checkpointBatch.length);
+            await store.withTransaction(async () => {
+              for (const item of items) {
+                if (item.platform === 'youtube' && !item.metrics && Number.isSafeInteger(item.viewCount) && item.viewCount > 0) {
+                  item.metrics = { viewCount: item.viewCount };
+                }
+                await upsertVideoSafely(store, item, nowMs);
+              }
+            }).catch(() => {});
+            if (fetchFn === globalThis.fetch && youtubeSyncDetail.enrichedCount - lastStderrEnriched >= 50) {
+              lastStderrEnriched = youtubeSyncDetail.enrichedCount;
+              process.stderr.write(`[cva-dayline] YouTube metadata enriched: ${youtubeSyncDetail.enrichedCount}\n`);
+            }
+          };
           for (const chId of ytChannels) {
             const chCursor = fastCursor.channels[chId] || {};
             const allChTabsAlreadyDone = requiredTabs.every((tk) => chCursor?.[tk]?.done === true);
@@ -1359,6 +1377,14 @@ export async function runSyncOnce(workspaceDir, options = {}) {
               if (!entry.fromHeadGapProbe && reachedYearCutoffByTab[tabKey] && consecutiveOldByTab[tabKey] >= 8 && !entry.publishedAt) {
                 keylessTailSkippedSet.add(entry.videoId);
                 tabCounts[tabKey].tailSkipped += 1;
+                if (options.skipWatchEnrich !== true) {
+                  const exTail = existingYtMap.get(entry.videoId);
+                  let exTailMeta = {};
+                  try { exTailMeta = JSON.parse(exTail?.metadata_json || '{}'); } catch { exTailMeta = {}; }
+                  if (exTail && isStage1PlaceholderRow(exTail, exTailMeta)) {
+                    stalePlaceholderIdsToDelete.add(entry.videoId);
+                  }
+                }
                 continue;
               }
               const exRow = existingYtMap.get(entry.videoId);
@@ -1648,7 +1674,12 @@ export async function runSyncOnce(workspaceDir, options = {}) {
               }
               tabCounts[tabKey].saved += 1;
               fetchedVideos.push(mergedItem);
+              if (options.skipWatchEnrich !== true && mergedItem.publishedAt && !mergedItem.watchEnrichPending) {
+                checkpointBatch.push(mergedItem);
+                if (checkpointBatch.length >= 25) await flushCheckpointBatch(false);
+              }
             }
+            await flushCheckpointBatch(true);
             const nextChCursor = { ...chCursor };
             for (const tk of ['videos', 'streams', 'shorts']) {
               if (tk === 'shorts' && !includeShorts) continue;
@@ -1924,7 +1955,10 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                   resolvedPendingDetailsCount += 1;
                   continue;
                 }
-                fetchedVideos.push({ ...mergedRetry, ...evaluatedRetry.item });
+                const retrySaved = { ...mergedRetry, ...evaluatedRetry.item };
+                fetchedVideos.push(retrySaved);
+                checkpointBatch.push(retrySaved);
+                if (checkpointBatch.length >= 25) await flushCheckpointBatch(false);
                 delete fastCursor.pendingDetails[pItem.videoId];
                 keylessDetailMissingSet.delete(pItem.videoId);
                 keylessNonPublicSet.delete(pItem.videoId);
@@ -1942,6 +1976,7 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                 };
               }
             }
+            await flushCheckpointBatch(true);
           }
           for (const remId of Object.keys(fastCursor.pendingDetails || {})) {
             keylessDetailMissingSet.add(remId);
@@ -2811,8 +2846,8 @@ export async function runSyncOnce(workspaceDir, options = {}) {
     try {
       await store.withTransaction(async () => {
         for (const delId of stalePlaceholderIdsToDelete) {
-          await store.DB.prepare(
-            `DELETE FROM dayline_archive_videos
+          const placeholderRow = await store.DB.prepare(
+            `SELECT 1 AS ok FROM dayline_archive_videos
              WHERE platform = 'youtube'
                AND video_id = ?
                AND (
@@ -2826,6 +2861,21 @@ export async function runSyncOnce(workspaceDir, options = {}) {
                    )
                  )
                )`,
+          ).bind(delId).first();
+          if (!placeholderRow) continue;
+          await store.DB.prepare(
+            `DELETE FROM dayline_video_observations WHERE platform = 'youtube' AND video_id = ?`,
+          ).bind(delId).run();
+          await store.DB.prepare(
+            `DELETE FROM dayline_archive_relations WHERE platform = 'youtube' AND video_id = ?`,
+          ).bind(delId).run();
+          await store.DB.prepare(
+            `DELETE FROM dayline_vodmatch_intervals
+             WHERE (edit_platform = 'youtube' AND edit_video_id = ?)
+                OR (source_platform = 'youtube' AND source_video_id = ?)`,
+          ).bind(delId, delId).run();
+          await store.DB.prepare(
+            `DELETE FROM dayline_archive_videos WHERE platform = 'youtube' AND video_id = ?`,
           ).bind(delId).run();
         }
         for (const v of fetchedVideos) {
@@ -3036,7 +3086,7 @@ async function isAwaitingContextFirstHostReview(stateDir) {
   try {
     const raw = await readFile(join(stateDir, 'annual-review.json'), 'utf8');
     const parsed = JSON.parse(raw);
-    return parsed?.mode === 'context-first' && parsed?.reviewStatus === 'awaiting_host_review';
+    return parsed?.mode === 'context-first' && (parsed?.reviewStatus === 'awaiting_host_review' || parsed?.reviewStatus === 'awaiting_youtube_enrichment');
   } catch {
     return false;
   }

@@ -606,7 +606,7 @@ export async function prepareAnnualReview(workspace, { from, end }, { fetchFn, r
   const paths = resolveWorkspacePaths(workspace);
   const { streamer } = await readJson(paths.configPath);
   const { channelId } = streamer;
-  const { corpus } = await exportCurationCorpus(workspace, { packOverviewOnly: true, maxBroadcasts: 2500, maxEdits: 0, rootDir, nowMs });
+  const { corpus } = await exportCurationCorpus(workspace, { packOverviewOnly: false, maxBroadcasts: 2500, maxEdits: 0, rootDir, nowMs });
   const within = d => d >= from && d <= end;
   const rawBroadcasts = corpus.broadcasts.filter(b => within(b.date) && !b.managerLocked && !b.withdrawn);
   const dateStats = new Map();
@@ -648,7 +648,13 @@ export async function prepareAnnualReview(workspace, { from, end }, { fetchFn, r
         `SELECT SUM(CASE WHEN video_kind = 'youtube_edit' THEN 1 ELSE 0 END) AS editCount,
                 SUM(CASE WHEN video_kind = 'youtube_short' THEN 1 ELSE 0 END) AS shortCount,
                 SUM(CASE WHEN video_kind = 'youtube_full_replay' THEN 1 ELSE 0 END) AS replayCount
-         FROM dayline_archive_videos WHERE platform = 'youtube' AND COALESCE(playback_status, '') <> 'withdrawn'`,
+         FROM dayline_archive_videos
+         WHERE platform = 'youtube'
+           AND COALESCE(playback_status, '') <> 'withdrawn'
+           AND NOT (
+             (published_on IS NULL OR published_on = '')
+             AND COALESCE(json_extract(metadata_json, '$.watchEnrichPending'), 0) = 1
+           )`,
       ).get();
       const cats = new Set(broadcasts.flatMap((b) => b.categories || []).filter(Boolean));
       const monthsSet = new Set(broadcasts.map((b) => String(b.date || '').slice(0, 7)).filter(Boolean));
@@ -710,13 +716,28 @@ export async function prepareAnnualReview(workspace, { from, end }, { fetchFn, r
     });
     const unreviewedEditIds = annotatedVideos.filter(v => v.needsReview).map(v => v.videoId);
     const unreviewedReplayIds = annotatedReplays.filter(r => r.needsReview).map(r => r.videoId);
+    let watchEnrichPendingCount = 0;
+    const enrichStore = await openDaylineStore(workspace, { rootDir });
+    try {
+      const enrichRow = enrichStore.sqlite.prepare(
+        `SELECT COUNT(*) AS cnt FROM dayline_archive_videos
+         WHERE platform='youtube'
+           AND (published_on IS NULL OR published_on = '')
+           AND COALESCE(json_extract(metadata_json, '$.watchEnrichPending'), 0) = 1
+           AND NOT COALESCE(json_extract(metadata_json, '$.withdrawn'), 0)`,
+      ).get();
+      watchEnrichPendingCount = Number(enrichRow?.cnt || 0);
+    } finally {
+      enrichStore.close();
+    }
     const reviewStatus = (unreviewedEditIds.length + unreviewedReplayIds.length) > 0
       ? 'awaiting_host_review'
-      : 'host_reviewed';
+      : (watchEnrichPendingCount > 0 ? 'awaiting_youtube_enrichment' : 'host_reviewed');
     await saveJson(packet, {
       ...base,
       mode,
       reviewStatus,
+      ...(watchEnrichPendingCount > 0 ? { watchEnrichPendingCount } : {}),
       editsPendingReview: unreviewedEditIds.length,
       replaysPendingReview: unreviewedReplayIds.length,
       unreviewedEditIds,
@@ -730,6 +751,7 @@ export async function prepareAnnualReview(workspace, { from, end }, { fetchFn, r
       ...timing,
       mode,
       reviewStatus,
+      ...(watchEnrichPendingCount > 0 ? { watchEnrichPendingCount } : {}),
       broadcasts: broadcasts.length,
       videos: videos.length,
       editsToReview: videos.length,

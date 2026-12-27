@@ -14,8 +14,8 @@
     },
     {
       "path": ".agents/skills/cva-dayline/SKILL.md",
-      "sha256": "dc2b96ef2401f351d442d953a54b4572d3402c91b1cc101cbcb351deabc5919d",
-      "bytes": 13785
+      "sha256": "f076e9e8ce43326129133f44c64d2ec33b255b49e00f863539d8097cdeb3d17f",
+      "bytes": 13988
     },
     {
       "path": ".agents/skills/cva-dayline/references/evidence-and-resume-guide.md",
@@ -189,7 +189,7 @@
     },
     {
       "path": "prompts/vodmatch-llm-assist-prompt.md",
-      "sha256": "916545dd523715bfe45bd7cbccc1522244b413369679b8dfd58f5a79ff96d57c",
+      "sha256": "a493a7be001a282f0e47852f6462d83cf0d3a5f326287f30e6e1b4ca5ed6762c",
       "bytes": 24480
     },
     {
@@ -404,7 +404,7 @@
     },
     {
       "path": "runtime/prompts/vodmatch-llm-assist-prompt.md",
-      "sha256": "916545dd523715bfe45bd7cbccc1522244b413369679b8dfd58f5a79ff96d57c",
+      "sha256": "a493a7be001a282f0e47852f6462d83cf0d3a5f326287f30e6e1b4ca5ed6762c",
       "bytes": 24480
     },
     {
@@ -454,8 +454,8 @@
     },
     {
       "path": "runtime/src/daemon.mjs",
-      "sha256": "901a36348f25e1a015787581303a2caa883a4afee44099645c57ef8b01200dbb",
-      "bytes": 20270
+      "sha256": "6449378bdc62f21089f8f5ecadd3a50d7f4b088f3c6daf392c4a90988059e977",
+      "bytes": 20333
     },
     {
       "path": "runtime/src/deps.mjs",
@@ -534,8 +534,8 @@
     },
     {
       "path": "runtime/src/recap-review.mjs",
-      "sha256": "e4051f9389c877713216ceaa07c409c46099e12983b2be3d3d0b17df3e08a16f",
-      "bytes": 88110
+      "sha256": "c08bb4f358538c965605dd6ab3fb1c7b05c47f5c5ca5d6729e42e9243b84e384",
+      "bytes": 89132
     },
     {
       "path": "runtime/src/recap-tools.mjs",
@@ -544,8 +544,8 @@
     },
     {
       "path": "runtime/src/recap.mjs",
-      "sha256": "83be8041eb7a2cd06af8e22ec546b5450fad18cbc048a9c8d0afafe81ddd4c72",
-      "bytes": 66245
+      "sha256": "2626fcaf750e8f41396ae30b0f6ccd87f10b9f33b3186475b4b005c051e050ef",
+      "bytes": 66358
     },
     {
       "path": "runtime/src/score-profile.mjs",
@@ -579,8 +579,8 @@
     },
     {
       "path": "runtime/src/sync.mjs",
-      "sha256": "493424eea5d62340dccf494deb903843dd0fbcc91c9fdab04277d4b94643b5b6",
-      "bytes": 161235
+      "sha256": "fe180d6a6765fea2a9b34446c9fb104942bbf0070d83b71a1c56ff96d92bd1da",
+      "bytes": 164165
     },
     {
       "path": "runtime/src/vodmatch-assist.mjs",
@@ -604,8 +604,8 @@
     },
     {
       "path": "runtime/src/vodmatch-vtt.mjs",
-      "sha256": "038a7e180362e179ea06f37d207fb15f675c51738b6f90771337b530df134154",
-      "bytes": 223880
+      "sha256": "8653cffff738a7f8d476aea98d4b0c19b0b21f465cd7c418fc4f35def7abec42",
+      "bytes": 224057
     },
     {
       "path": "runtime/src/youtube-archive.mjs",
@@ -676,6 +676,11 @@
       "path": "runtime/studio/youtube-progress.js",
       "sha256": "a92e85242e3fc5255788590696d04245ec54e45a427055878db36049079e59af",
       "bytes": 6206
+    },
+    {
+      "path": "runtime/tests/cold-realuse-fixes.test.mjs",
+      "sha256": "dd31cfb76dc6fbc95d27d07e28264f2d2ca56d22685b9b810a9538ad2d3ef7b5",
+      "bytes": 8923
     },
     {
       "path": "runtime/tests/replay-thumb-and-automation.test.mjs",
@@ -1844,8 +1849,8 @@
     },
     {
       "path": "skills/cva-dayline/SKILL.md",
-      "sha256": "dc2b96ef2401f351d442d953a54b4572d3402c91b1cc101cbcb351deabc5919d",
-      "bytes": 13785
+      "sha256": "f076e9e8ce43326129133f44c64d2ec33b255b49e00f863539d8097cdeb3d17f",
+      "bytes": 13988
     },
     {
       "path": "skills/cva-dayline/references/evidence-and-resume-guide.md",

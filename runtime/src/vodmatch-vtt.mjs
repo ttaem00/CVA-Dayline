@@ -2073,6 +2073,10 @@ export async function runVodMatchVtt(workspaceDir, {
          WHERE platform = 'youtube'
            AND COALESCE(playback_status, '') <> 'withdrawn'
            AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
+           AND NOT (
+             (published_on IS NULL OR published_on = '')
+             AND COALESCE(json_extract(metadata_json, '$.watchEnrichPending'), 0) = 1
+           )
            AND (published_on IS NULL OR published_on >= ?)
            AND (? IS NULL OR published_on <= ?)
          ORDER BY published_on DESC`
