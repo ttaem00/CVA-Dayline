@@ -16,9 +16,11 @@ import {
   computeAdaptiveTierCutoffs,
   computeConcaveAnnualKeyBudget,
   normalizeScoringProfile,
+  otIsStandaloneVideo,
   scoreAdaptiveMetricCohort,
   scoreBroadcastOpenTailCohort,
-  scoreEditOpenTailCohort
+  scoreEditOpenTailCohort,
+  scoreShortOpenTailCohort
 } from './adaptive-scoring.mjs';
 
 const DAY_MS = 86_400_000;
@@ -804,10 +806,12 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   const channelPack = normalizeChannelPack(options.channelPack || DEFAULT_CHANNEL_PACK);
   const ytVodChId = String(channelPack.streamer.youtubeVodChannelId || '').trim();
   const ytMainChId = String(channelPack.streamer.youtubeChannelId || '').trim();
+  const chzzkChId = String(channelPack.streamer.channelId || '').trim();
   const isEligiblePublicReplayVideo = (v) => {
     if (!v || v.playbackStatus === 'members_only' || v.membershipOnly === true) return false;
     if (MEMBERS_ONLY_REPLAY_TITLE_RE.test(v.title || '')) return false;
-    if (ytVodChId && ytVodChId !== ytMainChId && v.channelId && String(v.channelId).trim() !== ytVodChId) return false;
+    const vChId = String(v.channelId || '').trim();
+    if (ytVodChId && ytVodChId !== ytMainChId && vChId && vChId !== ytVodChId && vChId !== chzzkChId) return false;
     return true;
   };
   const scoringProfile = normalizeScoringProfile(options.scoringProfile ?? channelPack.scoringProfile ?? channelPack.streamer?.scoringProfile ?? null);
@@ -3733,8 +3737,9 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       } : {})
     });
   }
+  const highlightEditCandidates = editCandidates.filter(e => !otIsStandaloneVideo(e));
   const editViewCohort = scoreAdaptiveMetricCohort(
-    editCandidates.map(e => ({
+    highlightEditCandidates.map(e => ({
       key: e.id,
       value: e.metrics?.views?.value ?? null,
       publishedAt: e.publishedAt ?? null,
@@ -3744,7 +3749,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     { tauHours: scoringProfile.tauHours, profile: scoringProfile, nowMs: now }
   );
   const editLikeCohort = scoreAdaptiveMetricCohort(
-    editCandidates.map(e => ({
+    highlightEditCandidates.map(e => ({
       key: e.id,
       value: e.metrics?.likes?.value ?? null,
       publishedAt: e.publishedAt ?? null,
@@ -3805,8 +3810,9 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     }
   }
 
+  const highlightShortCandidates = shortCandidates.filter(s => !otIsStandaloneVideo(s));
   const shortViewCohort = scoreAdaptiveMetricCohort(
-    shortCandidates.map(s => ({
+    highlightShortCandidates.map(s => ({
       key: s.id,
       value: s.metrics?.views?.value ?? null,
       publishedAt: s.publishedAt ?? null,
@@ -3816,7 +3822,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     { tauHours: scoringProfile.shortTauHours, profile: scoringProfile, nowMs: now }
   );
   const shortLikeCohort = scoreAdaptiveMetricCohort(
-    shortCandidates.map(s => ({
+    highlightShortCandidates.map(s => ({
       key: s.id,
       value: s.metrics?.likes?.value ?? null,
       publishedAt: s.publishedAt ?? null,
@@ -3824,16 +3830,6 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       observedAt: s.metrics?.likes?.observedAt ?? null
     })),
     { tauHours: scoringProfile.shortTauHours, profile: scoringProfile, nowMs: now }
-  );
-  const shortSeparatePct = s => blendWeightedMetricScores([
-    [shortViewCohort.scores.get(s.id), 0.65],
-    [shortLikeCohort.scores.get(s.id), 0.35]
-  ], 2);
-  shortCandidates.sort((a, b) =>
-    ((shortSeparatePct(b) ?? -1) - (shortSeparatePct(a) ?? -1)) ||
-    ((shortViewCohort.matureValues.get(b.id) ?? b.metrics?.views?.value ?? -1) - (shortViewCohort.matureValues.get(a.id) ?? a.metrics?.views?.value ?? -1)) ||
-    String(b.publishedAt || b.publishedDate || '').localeCompare(String(a.publishedAt || a.publishedDate || '')) ||
-    a.videoId.localeCompare(b.videoId)
   );
   for (const s of shortCandidates) {
     const vMat = shortViewCohort.matureValues.get(s.id);
@@ -3848,15 +3844,20 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       s.metrics.likes.matureValue = lMat;
       s.metrics.likes.maturityFactor = lFac;
     }
-    const base = shortSeparatePct(s);
-    if (Number.isFinite(base) && (s.metrics?.views?.value > 0 || s.metrics?.likes?.value > 0)) {
-      s.shortRecommendationScore = Math.min(100, Math.round(base * 10) / 10);
-      s.editRecommendationScore = s.shortRecommendationScore;
-    } else {
-      s.shortRecommendationScore = null;
-      s.editRecommendationScore = null;
-    }
   }
+  const shortOt = scoreShortOpenTailCohort(shortCandidates, { scoringProfile });
+  for (const s of shortCandidates) {
+    const ot = shortOt.results.get(s);
+    const scoreVal = (ot && ot.hasSignal && Number.isFinite(ot.score)) ? ot.score : null;
+    s.shortRecommendationScore = scoreVal;
+    s.editRecommendationScore = scoreVal;
+  }
+  shortCandidates.sort((a, b) =>
+    ((b.shortRecommendationScore ?? -1) - (a.shortRecommendationScore ?? -1)) ||
+    ((shortViewCohort.matureValues.get(b.id) ?? b.metrics?.views?.value ?? -1) - (shortViewCohort.matureValues.get(a.id) ?? a.metrics?.views?.value ?? -1)) ||
+    String(b.publishedAt || b.publishedDate || '').localeCompare(String(a.publishedAt || a.publishedDate || '')) ||
+    a.videoId.localeCompare(b.videoId)
+  );
 
   const replayViewCohort = scoreAdaptiveMetricCohort(
     replayCandidates.map(r => ({
@@ -3959,6 +3960,28 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     if (wp) b.isWatchparty = true;
   }
 
+  // Attach non-enumerable linked non-standalone playable shorts onto broadcasts for Chzzk-only expired VOD continuity
+  const linkedShortsByBroadcastId = new Map();
+  for (const s of shortCandidates) {
+    if (!s || otIsStandaloneVideo(s) || s.matchStatus === 'held' || s.playbackStatus === 'withdrawn' || s.playbackStatus === 'restricted') continue;
+    const relIds = new Set();
+    for (const rb of s.relatedBroadcasts || []) {
+      if (rb?.broadcastId) relIds.add(rb.broadcastId);
+    }
+    if (s.broadcastId) relIds.add(s.broadcastId);
+    for (const bid of relIds) {
+      if (!linkedShortsByBroadcastId.has(bid)) linkedShortsByBroadcastId.set(bid, []);
+      linkedShortsByBroadcastId.get(bid).push(s);
+    }
+  }
+  for (const b of broadcasts) {
+    const linked = linkedShortsByBroadcastId.get(b.id);
+    if (linked && linked.length) {
+      Object.defineProperty(b, '_linkedShorts', { value: linked, configurable: true, enumerable: false });
+      Object.defineProperty(b, '_hasPlayableLinkedShort', { value: true, configurable: true, enumerable: false });
+    }
+  }
+
   for (const ev of events) {
     if (watchpartyActSet.has(ev.id) || ev.isWatchparty) continue;
     const evMembers = broadcasts
@@ -3966,12 +3989,14 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       .sort((a, b) => {
         const va = Number(a.metrics?.vodViews?.value ?? a.metrics?.chzzkVodViews?.value ?? 0);
         const vb = Number(b.metrics?.vodViews?.value ?? b.metrics?.chzzkVodViews?.value ?? 0);
-        const sa = va + Number(a.metrics?.peakViewers?.value ?? 0) * 0.9 + (a.isKey ? 2000 : 0);
-        const sb = vb + Number(b.metrics?.peakViewers?.value ?? 0) * 0.9 + (b.isKey ? 2000 : 0);
+        const ea = Math.max(0, ...(a.links?.edits || []).filter(e => !otIsStandaloneVideo(e)).map(e => Number(e.metrics?.views?.value) || 0), ...(a._linkedShorts || []).map(sh => Number(sh.metrics?.views?.value) || 0));
+        const eb = Math.max(0, ...(b.links?.edits || []).filter(e => !otIsStandaloneVideo(e)).map(e => Number(e.metrics?.views?.value) || 0), ...(b._linkedShorts || []).map(sh => Number(sh.metrics?.views?.value) || 0));
+        const sa = va + ea * 0.35 + Number(a.metrics?.peakViewers?.value ?? 0) * 0.9 + (a.isKey ? 2000 : 0);
+        const sb = vb + eb * 0.35 + Number(b.metrics?.peakViewers?.value ?? 0) * 0.9 + (b.isKey ? 2000 : 0);
         return sb - sa;
       });
     if (evMembers[0]) evMembers[0]._arcRank = Math.min(evMembers[0]._arcRank || 99, 1);
-    if (evMembers.length >= 6 && evMembers[1]) evMembers[1]._arcRank = Math.min(evMembers[1]._arcRank || 99, 2);
+    if (evMembers.length >= 4 && evMembers[1]) evMembers[1]._arcRank = Math.min(evMembers[1]._arcRank || 99, 2);
   }
 
   // Compute CHZZK cohort scores strictly separate from YouTube edit/replay reaction metrics.
@@ -3979,7 +4004,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     scoringProfile,
     nowMs: now,
     editResults: editOt.results,
-    totalEditCount: editCandidates.length
+    shortResults: shortOt.results,
+    totalEditCount: highlightEditCandidates.length
   });
 
   // Determine defaultEndDate and slice response window AFTER canonical attribution & scoring.
@@ -4096,10 +4122,16 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   };
 
   const eligibleEditScores = scopedEditCandidates
-    .filter(e => e && e.playbackStatus !== 'withdrawn' && e.matchStatus !== 'held')
+    .filter(e => e && !otIsStandaloneVideo(e) && e.playbackStatus !== 'withdrawn' && e.matchStatus !== 'held')
     .map(e => e.editRecommendationScore);
   const eligibleReplayScores = scopedBroadcasts
-    .filter(b => b && ((b.links?.vod?.matchStatus === 'verified' && b.links?.vod?.playbackStatus !== 'restricted') || (b.links?.youtubeReplays || []).some(r => r.matchStatus !== 'held')))
+    .filter(b => b && (
+      (b.links?.vod?.matchStatus === 'verified' && b.links?.vod?.playbackStatus !== 'restricted')
+      || (b.links?.youtubeReplays || []).some(r => r.matchStatus !== 'held')
+      || (b.links?.edits || []).some(e => e && !otIsStandaloneVideo(e) && e.matchStatus !== 'held' && e.playbackStatus !== 'restricted' && e.playbackStatus !== 'withdrawn')
+      || Boolean(b._hasPlayableLinkedShort)
+      || (!b.isWatchparty && (b.isLandmark || (Number.isFinite(b._arcRank) && b._arcRank <= 2)))
+    ))
     .map(b => (b.hasUnifiedSignal ? b.unifiedRecommendationScore : b.recommendationScore));
   const annualKeyBudget = computeConcaveAnnualKeyBudget(
     { editCount: eligibleEditScores.length, replayCount: eligibleReplayScores.length },
@@ -4114,7 +4146,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     ),
     shorts: computeAdaptiveTierCutoffs(
       scopedShortCandidates
-        .filter(s => s && s.playbackStatus !== 'withdrawn' && s.matchStatus !== 'held')
+        .filter(s => s && !otIsStandaloneVideo(s) && s.playbackStatus !== 'withdrawn' && s.matchStatus !== 'held')
         .map(s => s.shortRecommendationScore ?? s.editRecommendationScore),
       scoringProfile,
     ),
@@ -4129,12 +4161,13 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   for (const e of scopedEditCandidates) {
     const isKey = Boolean(
       e &&
+      !otIsStandaloneVideo(e) &&
       e.playbackStatus !== 'withdrawn' &&
       e.matchStatus !== 'held' &&
       Number.isFinite(e.editRecommendationScore) &&
       e.editRecommendationScore >= editKeyCutoff
     );
-    e.isKey = isKey || Boolean(e?.isContentKey);
+    e.isKey = isKey || (!otIsStandaloneVideo(e) && Boolean(e?.isContentKey));
     if (e.isKey && e.videoId) keyEditVideoIds.add(e.videoId);
   }
   for (const b of scopedBroadcasts) {
@@ -4449,6 +4482,7 @@ export function scoreBroadcastCohort(broadcasts, cohortOptions = {}) {
   }
   const broadcastOt = scoreBroadcastOpenTailCohort(broadcasts, {
     editResults: cohortOptions?.editResults || null,
+    shortResults: cohortOptions?.shortResults || null,
     totalEditCount: Number.isFinite(cohortOptions?.totalEditCount) ? cohortOptions.totalEditCount : 0,
     scoringProfile
   });

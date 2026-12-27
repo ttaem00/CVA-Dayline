@@ -11,6 +11,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $shell = New-Object -ComObject WScript.Shell
 $primaryName = -join @('Dayline ', [char]0xB2EC, [char]0xB825, '.lnk')
 $descText = -join @('Dayline ', [char]0xBC14, [char]0xD0D5, [char]0xD654, [char]0xBA74, ' ', [char]0xB2EC, [char]0xB825, ' ', [char]0xC704, [char]0xC82F, ' ', [char]0xC2E4, [char]0xD589)

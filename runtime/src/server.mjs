@@ -87,7 +87,7 @@ const MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
-const HEAD_BOOT_CSP_HASH = "'sha256-Ph9UaJazyaP34G+Yc8hMAe1HrF1fVlV1UIoXGhQipIM='";
+const HEAD_BOOT_CSP_HASH = "'sha256-LigMDjtd2uamhIJwYzkXHEWOS4OnhKxiypU00wTcL50='";
 
 export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -459,6 +459,15 @@ export async function startDaylineServer({
 
   let boundPort = port;
   const responseCache = new Map();
+  let warmedPeriodM12 = null;
+  const recordPeriodM12Cache = (rev, payloadObj, rawStr) => {
+    if (!rev || !rawStr || !Array.isArray(payloadObj?.broadcasts)) return;
+    warmedPeriodM12 = {
+      rev,
+      rawStr,
+      broadcastIds: new Set(payloadObj.broadcasts.map((b) => b?.id).filter(Boolean)),
+    };
+  };
   let cachedChzzkTrackChoice = { key: '', expiresAt: 0, value: null };
   const staticCache = new Map();
   const invalidateAfterStudioWrite = async (refreshTax = false) => {
@@ -1153,13 +1162,34 @@ export async function startDaylineServer({
       }
       if (url.pathname === '/api/period') {
         const rev = await readRevision();
-        const cacheKey = `${url.pathname}${url.search}`;
+        const rawReq = !isViewerSurfaceRequest && url.searchParams.get('raw') === '1';
+        const qFrom = url.searchParams.has('from');
+        const qEnd = url.searchParams.has('end');
+        const qBc = url.searchParams.get('broadcast') || '';
+        const mRaw = url.searchParams.get('months');
+        const targetMonths = (mRaw == null || mRaw === '') ? 12 : Number(mRaw);
+        const canUseM12 = !rawReq && !qFrom && !qEnd && [1, 3, 6, 12].includes(targetMonths);
+        const cacheKey = (!rawReq && !qFrom && !qEnd && !qBc && (mRaw == null || mRaw === ''))
+          ? '/api/period?months=12'
+          : `${url.pathname}${url.search}`;
         const hit = responseCache.get(`${rev}:${cacheKey}`);
         const pubHeaders = { 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=86400', 'X-Corpus-Revision': rev };
         if (hit !== undefined) {
           return sendJson(res, 200, hit, { 'X-Dayline-Cache': 'HIT', ...pubHeaders }, req);
         }
-        const rawReq = !isViewerSurfaceRequest && url.searchParams.get('raw') === '1';
+        if (canUseM12 && warmedPeriodM12?.rev === rev) {
+          const covered = !qBc || warmedPeriodM12.broadcastIds.has(qBc);
+          if (covered) {
+            if (targetMonths === 12) {
+              return sendJson(res, 200, warmedPeriodM12.rawStr, { 'X-Dayline-Cache': 'HIT', ...pubHeaders }, req);
+            }
+            try {
+              const adapted = JSON.parse(warmedPeriodM12.rawStr);
+              adapted.defaultMonths = targetMonths;
+              return sendJson(res, 200, adapted, { 'X-Dayline-Cache': 'HIT', ...pubHeaders }, req);
+            } catch {}
+          }
+        }
         if (url.searchParams.has('raw')) url.searchParams.delete('raw');
         const channelPack = await loadChannelPack();
         const webImagesDir = join(paths.webDir, 'images');
@@ -1176,7 +1206,11 @@ export async function startDaylineServer({
         );
         const wirePayload = rawReq ? payload : engine.periodApi.compactPeriodPayload(payload);
         await attachPeriodVodmatchSummary(wirePayload, payload, url.searchParams, channelPack);
-        return sendCachedJson(res, req, rev, cacheKey, wirePayload, pubHeaders);
+        const serialized = JSON.stringify(wirePayload);
+        if (!rawReq && cacheKey === '/api/period?months=12') {
+          recordPeriodM12Cache(rev, payload, serialized);
+        }
+        return sendCachedJson(res, req, rev, cacheKey, serialized, pubHeaders);
       }
       if (url.pathname === '/api/archive/month') {
         const rev = await readRevision();
@@ -1599,7 +1633,9 @@ export async function startDaylineServer({
       );
       const p12Wire = engine.periodApi.compactPeriodPayload(p12);
       await attachPeriodVodmatchSummary(p12Wire, p12, m12Params, channelPack);
-      responseCache.set(`${rev}:/api/period?months=12`, JSON.stringify(p12Wire));
+      const p12Raw = JSON.stringify(p12Wire);
+      responseCache.set(`${rev}:/api/period?months=12`, p12Raw);
+      recordPeriodM12Cache(rev, p12, p12Raw);
       const a30 = await engine.archiveApi.publicArchive(store.DB, new URLSearchParams({ limit: '30' }), Date.now(), channelPack ? { channelPack } : {});
       responseCache.set(`${rev}:/api/archive?limit=30`, JSON.stringify(a30));
     } catch {}

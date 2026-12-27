@@ -693,7 +693,8 @@ async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath }
   }
   await walk(srcDir);
   const favicon = join(dstDir, 'assets/cva-micro.svg');
-  if (!existsSync(favicon)) await copyFile(join(dirname(cvaLogoPath), 'cva-micro.svg'), favicon);
+  const microSrc = join(dirname(cvaLogoPath), 'cva-micro.svg');
+  if (!existsSync(favicon) && existsSync(microSrc)) await copyFile(microSrc, favicon);
 }
 
 export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) {

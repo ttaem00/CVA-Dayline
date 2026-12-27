@@ -338,7 +338,7 @@ test('adversarial review fixes: shortCandidates linkage, inferred multi-broadcas
     const V = vmSandbox.DAYLINE_VIEW;
 
     assert.equal(ds.buildPeriodQueryParams('?viewStart=1766793600000&viewEnd=1798329600000').toString(), 'months=12');
-    assert.equal(ds.buildPeriodQueryParams('?viewStart=1766793600000&viewEnd=1769385600000').toString(), '');
+    assert.equal(ds.buildPeriodQueryParams('?viewStart=1766793600000&viewEnd=1769385600000').toString(), 'months=12');
     assert.equal(ds.buildPeriodQueryParams('?months=3&viewStart=1766793600000&viewEnd=1798329600000').toString(), 'months=3');
 
     const nowMs = Date.parse('2026-12-27T00:00:00Z');

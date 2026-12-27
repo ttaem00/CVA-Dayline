@@ -101,13 +101,13 @@
     if (qBroadcast && PERIOD_BROADCAST_RE.test(qBroadcast)) out.set("broadcast", qBroadcast);
     if (isTimeline) {
       out.set("months", "12");
+    } else if (qFrom || qEnd) {
+      const explicitM = q.has("months") ? Number(q.get("months")) : NaN;
+      if ([1, 3, 6, 12].includes(explicitM)) out.set("months", String(explicitM));
     } else {
-      const vs = Number(q.get("viewStart")), ve = Number(q.get("viewEnd"));
-      const isAnnualViewSpan = !q.has("months") && !qFrom && !q.has("month")
-        && Number.isFinite(vs) && Number.isFinite(ve) && (ve - vs) > 90 * 86_400_000;
-      const hasExplicitWindow = q.has("months") || (q.has("viewStart") && !isAnnualViewSpan) || qFrom || q.has("month");
-      const qMonths = q.has("months") ? Number(q.get("months")) : (hasExplicitWindow ? NaN : 12);
-      if ([1, 3, 6, 12].includes(qMonths)) out.set("months", String(qMonths));
+      const explicitM = q.has("months") ? Number(q.get("months")) : NaN;
+      const qMonths = [1, 3, 6, 12].includes(explicitM) ? explicitM : 12;
+      out.set("months", String(qMonths));
     }
     return out;
   }

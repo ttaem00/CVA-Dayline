@@ -900,7 +900,7 @@
         if (state.videoKind !== "replay" && !unifiedReplayOnly) {
           const isShort = state.videoKind === "youtube_short";
           const scopedRes = isShort ? shortsForCurrentScope(collectedShorts()) : editsForCurrentScope(collectedEdits());
-          for (const e of (scopedRes.scopedAll || []).filter(x => x?.videoId && !V.isUnplayableDeadVideo(x)).slice(0, 80)) {
+          for (const e of (scopedRes.scopedAll || []).filter(x => x?.videoId && !standaloneEdit(x) && !V.isUnplayableDeadVideo(x)).slice(0, 80)) {
             scopedPool.push({ kind: "edit", id: `yt:${e.videoId}`, item: e });
           }
         }
@@ -908,11 +908,11 @@
       let pool = scopedPool;
       if (!pool.length) {
         for (const b of (model.catalog || [])) {
-          if (b?.id && (b.isKey || (b.links?.edits || []).length || pureReplayViews(b) > 0)) {
+          if (b?.id && (b.isKey || (b.links?.edits || []).some(e => !standaloneEdit(e)) || pureReplayViews(b) > 0)) {
             pool.push({ kind: "broadcast", id: b.id, item: b });
           }
         }
-        const topEdits = collectedEdits().filter(e => e?.videoId && !V.isUnplayableDeadVideo(e)).slice(0, 60);
+        const topEdits = collectedEdits().filter(e => e?.videoId && !standaloneEdit(e) && !V.isUnplayableDeadVideo(e)).slice(0, 60);
         for (const e of topEdits) {
           pool.push({ kind: "edit", id: `yt:${e.videoId}`, item: e });
         }
@@ -1171,8 +1171,12 @@
       const linkedShortsCount = broadcastShorts.filter(s => Boolean(s.broadcastId) || (Array.isArray(s.relatedBroadcasts) && s.relatedBroadcasts.length > 0)).length;
       const linkedTotalCount = linkedEditsCount + linkedShortsCount;
       const matchDenomCount = broadcastEdits.length + broadcastShorts.length;
-      const totalEditViews = allEdits.reduce((acc, e) => acc + (Number(e.metrics?.views?.value) || 0), 0);
-      const combinedViews = totalEditViews + totalReplayViews;
+      const broadcastEditViews = broadcastEdits.reduce((acc, e) => acc + (Number(e.metrics?.views?.value) || 0), 0);
+      const broadcastShortViews = broadcastShorts.reduce((acc, s) => acc + (Number(s.metrics?.views?.value) || 0), 0);
+      const standaloneViews = [...standaloneEdits, ...standaloneShorts].reduce((acc, x) => acc + (Number(x.metrics?.views?.value) || 0), 0);
+      const totalYoutubeViews = broadcastEditViews + broadcastShortViews;
+      const combinedViews = totalYoutubeViews + totalReplayViews;
+      const isShortsOnlyChannel = broadcastEdits.length === 0 && broadcastShorts.length > 0;
       const topGames = playableGames.slice(0, 6);
       const longestReplay = replayBcasts.reduce((best, b) => {
         if (b.durationKnown === false || !(Number(b.durationSeconds) > 0)) return best;
@@ -1220,15 +1224,19 @@
         replayBcasts.length > 0
           ? mkKpi("button", "보관된 다시보기", `${nf.format(replayBcasts.length)}편`, replayDetail, () => { cancelGestures(); applyVideoVersionMode("replay"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "chzzk")
           : mkKpi("div", "확인된 방송 기록", `${nf.format(bcasts.length)}건`, "보관된 다시보기 없음", null, "chzzk"),
-        mkKpi("button", "유튜브 하이라이트", `${nf.format(broadcastEdits.length > 0 ? broadcastEdits.length : allEdits.length)}편`,
-          matchDenomCount === 0
-            ? (standaloneTotal > 0 ? `단독 영상 ${nf.format(standaloneTotal)}편 별도` : `활동일 ${nf.format(daySet.size)}일`)
-            : (broadcastShorts.length > 0
-                ? `쇼츠 ${nf.format(broadcastShorts.length)}편 · 원방송 연결 ${nf.format(linkedTotalCount)}/${nf.format(matchDenomCount)}편${standaloneTotal > 0 ? ` · 단독 ${nf.format(standaloneTotal)}편 별도` : ""}`
-                : `원방송 연결 ${nf.format(linkedEditsCount)}/${nf.format(broadcastEdits.length)}편${standaloneTotal > 0 ? ` · 단독 ${nf.format(standaloneTotal)}편 별도` : ` · 활동일 ${nf.format(daySet.size)}일`}`),
-          () => { cancelGestures(); applyVideoVersionMode("youtube"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "youtube"),
+        isShortsOnlyChannel
+          ? mkKpi("button", "유튜브 쇼츠", `${nf.format(broadcastShorts.length)}편`,
+              `원방송 연결 ${nf.format(linkedShortsCount)}/${nf.format(broadcastShorts.length)}편${standaloneTotal > 0 ? ` · 단독 ${nf.format(standaloneTotal)}편 별도` : ` · 활동일 ${nf.format(daySet.size)}일`}`,
+              () => { cancelGestures(); applyVideoVersionMode("shorts"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "youtube")
+          : mkKpi("button", "유튜브 하이라이트", `${nf.format(broadcastEdits.length)}편`,
+              matchDenomCount === 0
+                ? (standaloneTotal > 0 ? `단독 영상 ${nf.format(standaloneTotal)}편 별도` : `활동일 ${nf.format(daySet.size)}일`)
+                : (broadcastShorts.length > 0
+                    ? `쇼츠 ${nf.format(broadcastShorts.length)}편 · 원방송 연결 ${nf.format(linkedTotalCount)}/${nf.format(matchDenomCount)}편${standaloneTotal > 0 ? ` · 단독 ${nf.format(standaloneTotal)}편 별도` : ""}`
+                    : `원방송 연결 ${nf.format(linkedEditsCount)}/${nf.format(broadcastEdits.length)}편${standaloneTotal > 0 ? ` · 단독 ${nf.format(standaloneTotal)}편 별도` : ` · 활동일 ${nf.format(daySet.size)}일`}`),
+              () => { cancelGestures(); applyVideoVersionMode("youtube"); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }, "youtube"),
         mkKpi("button", "누적 영상 조회수", combinedViews > 0 ? `${compactNf.format(combinedViews)}회` : `${nf.format(daySet.size)}일 기록`,
-          combinedViews > 0 ? `유튜브 ${compactNf.format(totalEditViews)} · 다시보기 ${compactNf.format(totalReplayViews)}` : "조회수 수집 기록 없음",
+          combinedViews > 0 ? `유튜브 ${compactNf.format(totalYoutubeViews)} · 다시보기 ${compactNf.format(totalReplayViews)}${standaloneViews > 0 ? ` · 단독 ${compactNf.format(standaloneViews)} 별도` : ""}` : "조회수 수집 기록 없음",
           () => { cancelGestures(); state.sort = "recommended"; update(true); $("broadcast-browse")?.scrollIntoView({ behavior: "smooth", block: "start" }); }),
         mkKpi("button", "대형 활동 · 시리즈", `${nf.format(activeEvents.length)}개`,
           eventKindSummary || "등록된 활동 시리즈 없음",
