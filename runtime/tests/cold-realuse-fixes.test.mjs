@@ -483,3 +483,162 @@ test('Audit 3: non-automatic noSourceVtt recapWindow raises audio budget to 16 a
   assert.equal(sparseEdit, 3);
   assert.equal(shortCrowded, 1);
 });
+
+test('Residual Audit 1: 0-view & unmeasured playable VODs stay non-key and monotonic; small YT replay cohort stays independent', async () => {
+  const { scoreBroadcastOpenTailCohort } = await import('../engine/adaptive-scoring.mjs');
+  const mkB = (id, chzViews, ytViews = null) => ({
+    id,
+    channelId: 'ch-test',
+    title: `Stream ${id}`,
+    links: {
+      vod: { matchStatus: 'verified', playbackStatus: 'playable' },
+      youtubeReplays: ytViews != null
+        ? [{ videoId: `yt-${id}`, matchStatus: 'verified', metrics: { views: { value: ytViews } } }]
+        : [],
+      edits: [],
+    },
+    metrics: chzViews !== undefined ? { vodViews: { value: chzViews } } : {},
+  });
+
+  const bNull = mkB('b-null', null);
+  const bZero = mkB('b-zero', 0);
+  const bOne = mkB('b-one', 1);
+  const b40 = mkB('b-40', 40);
+  const b80 = mkB('b-80', 80);
+  const b120 = mkB('b-120', 120);
+  const b200 = mkB('b-200', 200);
+  const b400 = mkB('b-400', 400);
+  const scored = scoreBroadcastOpenTailCohort([bNull, bZero, bOne, b40, b80, b120, b200, b400]);
+
+  const sNull = scored.results.get(bNull).score;
+  const sZero = scored.results.get(bZero).score;
+  const sOne = scored.results.get(bOne).score;
+  const s40 = scored.results.get(b40).score;
+  const s120 = scored.results.get(b120).score;
+
+  assert.ok(sNull < 50, `unmeasured playable VOD must stay non-key (<50), got ${sNull}`);
+  assert.ok(sZero < 50, `0-view playable VOD must stay non-key (<50), got ${sZero}`);
+  assert.ok(sNull < sZero, `expected score(null) < score(0), got ${sNull} vs ${sZero}`);
+  assert.ok(sZero < sOne, `expected score(0) < score(1), got ${sZero} vs ${sOne}`);
+  assert.ok(sOne < s40, `expected score(1) < score(40), got ${sOne} vs ${s40}`);
+  assert.ok(s40 < s120, `expected score(40) < score(120), got ${s40} vs ${s120}`);
+
+  // Small-sample (3 items) YouTube replay cohort must NOT be crushed by higher Chzzk VOD median
+  const chzHigh = [1000, 1200, 1500, 1800, 2000, 2500, 3000].map((v, i) => mkB(`chz-${i}`, v));
+  const ytSmall = [
+    mkB('yt-low', null, 80),
+    mkB('yt-mid', null, 120),
+    mkB('yt-hi', null, 200),
+  ];
+  const ytScored = scoreBroadcastOpenTailCohort([...chzHigh, ...ytSmall]);
+  assert.ok(
+    Math.abs(ytScored.ytStats.medianValue - 120) < 15,
+    `small-sample YT replay cohort median should stay near 120, got ${ytScored.ytStats.medianValue}`,
+  );
+  assert.ok(ytScored.ytStats.sigma >= 0.55, `small-sample YT replay sigma floor must be >= 0.55, got ${ytScored.ytStats.sigma}`);
+  assert.ok(
+    ytScored.results.get(ytSmall[1]).score >= 60,
+    `median YT replay (120v) must not be crushed by Chzzk scale, got ${ytScored.results.get(ytSmall[1]).score}`,
+  );
+});
+
+test('Residual Audit 2: vodmatch-lite unlocks >60d record:* Shorts Tier-B and matches 2-char Hangul game stems with particles', async () => {
+  const { runVodMatchLite } = await import('../src/vodmatch-lite.mjs');
+  const dir = await makeTempDir('dayline-tierb-rec');
+  try {
+    const ws = path.join(dir, 'ws');
+    await initWorkspace(ws, {
+      name: 'TierBRecTest',
+      chzzkUrl: 'https://chzzk.naver.com/33445566778899003344556677889900',
+      youtubeUrl: 'https://www.youtube.com/channel/UC3344556677889900334455',
+      provider: 'keyless',
+    });
+    const store = await openDaylineStore(ws);
+    try {
+      const now = Date.parse('2026-12-27T12:00:00+09:00');
+      // >60d expired non-chzzk_vod broadcast records (collector + chhez)
+      await store.DB.prepare(
+        `INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, visual_json, details_json)
+         VALUES ('collector', 'col-20260410', '2026-04-10', '2026-04-10T20:00:00+09:00', '2026-04-10T23:00:00+09:00', ?, '4월 명조 스토리 방송', '명조:워더링 웨이브', ?, '{}', '{}')`,
+      ).bind(Date.parse('2026-04-10T23:00:00+09:00'), now).run();
+      await store.DB.prepare(
+        `INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, visual_json, details_json)
+         VALUES ('chhez', 'chz-20260505', '2026-05-05', '2026-05-05T19:00:00+09:00', '2026-05-05T22:00:00+09:00', ?, '마작 한판', '작혼: 리치 마작', ?, '{}', '{}')`,
+      ).bind(Date.parse('2026-05-05T22:00:00+09:00'), now).run();
+      await store.DB.prepare(
+        `INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, visual_json, details_json)
+         VALUES ('collector', 'col-20260612', '2026-06-12', '2026-06-12T20:00:00+09:00', '2026-06-12T23:00:00+09:00', ?, '티바트 탐험', '원신', ?, '{}', '{}')`,
+      ).bind(Date.parse('2026-06-12T23:00:00+09:00'), now).run();
+
+      const shorts = [
+        ['ShrtWuwa001', '2026-04-11', '명조를 처음 해봤는데 미쳤음'],
+        ['ShrtMahj002', '2026-05-06', '작혼은 진짜 운빨 게임이네요'],
+        ['ShrtFake003', '2026-06-13', '오늘 원신령 이야기 좀 해볼까'],
+      ];
+      for (const [vid, pub, title] of shorts) {
+        await store.DB.prepare(
+          `INSERT INTO dayline_archive_videos
+            (platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status)
+           VALUES ('youtube', ?, 'UC3344556677889900334455', ?, ?, ?, ?, '{}', 'youtube_short', 'playable', 'unmatched')`,
+        ).bind(vid, title, pub, JSON.stringify({ isShort: true, publishedOn: pub }), title.toLowerCase()).run();
+      }
+
+      await runVodMatchLite(store, { nowMs: now });
+      // Run a second time to verify priorTierBInferred preserves record:* relations!
+      await runVodMatchLite(store, { nowMs: now });
+
+      const r1 = store.sqlite.prepare(`SELECT match_status FROM dayline_archive_videos WHERE video_id='ShrtWuwa001'`).get();
+      const rel1 = store.sqlite.prepare(`SELECT local_date, evidence FROM dayline_archive_relations WHERE video_id='ShrtWuwa001'`).get();
+      const r2 = store.sqlite.prepare(`SELECT match_status FROM dayline_archive_videos WHERE video_id='ShrtMahj002'`).get();
+      const rel2 = store.sqlite.prepare(`SELECT local_date, evidence FROM dayline_archive_relations WHERE video_id='ShrtMahj002'`).get();
+      const r3 = store.sqlite.prepare(`SELECT match_status FROM dayline_archive_videos WHERE video_id='ShrtFake003'`).get();
+
+      assert.equal(r1.match_status, 'inferred');
+      assert.equal(rel1.local_date, '2026-04-10');
+      assert.match(rel1.evidence, /target:record:collector:col-20260410/);
+      assert.equal(r2.match_status, 'inferred');
+      assert.equal(rel2.local_date, '2026-05-05');
+      assert.match(rel2.evidence, /target:record:chhez:chz-20260505/);
+      assert.equal(r3.match_status, 'unmatched', '원신령 must not false-match 원신');
+    } finally {
+      store.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Residual Audit 3 & 4: viewer-only studio guards and server responseCache FIFO eviction', async () => {
+  const viewerDir = new URL('../viewer/', import.meta.url);
+  const readViewer = async (rel) => {
+    try {
+      return await readFile(new URL(rel, viewerDir), 'utf8');
+    } catch {
+      return readFile(new URL(`../viewer/${rel}`, import.meta.url), 'utf8');
+    }
+  };
+  const [mastJs, appJs, renderJs, daylineJs, periodAppJs, timelineJs, serverSrc] = await Promise.all([
+    readViewer('mast.js'),
+    readViewer('app.js'),
+    readViewer('render.js'),
+    readViewer('dayline.js'),
+    readViewer('period/app.js'),
+    readViewer('timeline/timeline.js'),
+    readFile(new URL('../src/server.mjs', import.meta.url), 'utf8'),
+  ]);
+
+  for (const [name, src] of [['mast.js', mastJs], ['app.js', appJs], ['render.js', renderJs], ['period/app.js', periodAppJs], ['timeline.js', timelineJs]]) {
+    assert.ok(src.includes('dayline-viewer-only'), `${name} must check meta[name="dayline-viewer-only"]`);
+    assert.match(src, /(?:searchParams|URLSearchParams\([^)]*\))\.get\(\s*['"]viewer['"]\s*\)\s*===\s*['"]1['"]/, `${name} must check ?viewer=1`);
+  }
+  assert.ok(periodAppJs.includes('if(hasViewerQuery)u.searchParams.set("viewer","1");'), 'period save() must preserve viewer=1');
+  assert.ok(periodAppJs.includes('if(hasViewerQuery)tu.searchParams.set("viewer","1");'), 'period syncDaylineLink must preserve viewer=1');
+  assert.ok(timelineJs.includes('if (hasViewerQuery) tlQ.set("viewer", "1");'), 'timeline syncLinks must preserve viewer=1');
+  assert.ok(timelineJs.includes('if (hasViewerQuery) pUrl.searchParams.set("viewer", "1");'), 'timeline period link must preserve viewer=1');
+  assert.match(daylineJs, /url\.searchParams\.set\(\s*['"]viewer['"]\s*,\s*['"]1['"]\s*\)/, 'dayline explorer href must preserve viewer=1');
+  assert.ok(periodAppJs.includes('!isViewerOnlyMeta && data?.viewerOnly !== true'), 'period isLoopbackStudio must respect viewerOnly');
+  assert.ok(timelineJs.includes('!hasViewerQueryHdr && !isViewerOnlyMetaHdr && data?.viewerOnly !== true'), 'timeline Studio link must respect viewerOnly');
+
+  assert.ok(!serverSrc.includes('if (responseCache.size > 64) responseCache.clear()'), 'server.mjs sendCachedJson must not wipe all responseCache entries');
+  assert.ok(serverSrc.includes('responseCache.keys().next().value'), 'server.mjs must evict oldest FIFO entry');
+});

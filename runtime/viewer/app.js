@@ -122,18 +122,13 @@ if (isWidgetMode) {
 if (canSwitchViewerMode) {
   const tools = document.querySelector('.preview-header-tools') || document.querySelector('#header');
   const themeBtn = tools?.querySelector('#theme') || null;
-  if (tools && !document.querySelector('#preview-viewer-toggle')) {
+  if (!isViewerOnly && tools && !document.querySelector('#preview-viewer-toggle')) {
     const toggleUrl = new URL(location.href);
     const toggleLink = document.createElement('a');
     toggleLink.id = 'preview-viewer-toggle';
     toggleLink.className = 'small';
-    if (isViewerPreviewQuery) {
-      toggleUrl.searchParams.delete('viewer');
-      toggleLink.textContent = '편집 화면으로';
-    } else {
-      toggleUrl.searchParams.set('viewer', '1');
-      toggleLink.textContent = '시청자 화면';
-    }
+    toggleUrl.searchParams.set('viewer', '1');
+    toggleLink.textContent = '시청자 화면';
     toggleLink.href = toggleUrl.pathname + toggleUrl.search + toggleUrl.hash;
     if (themeBtn) tools.insertBefore(toggleLink, themeBtn);
     else tools.prepend(toggleLink);
@@ -147,8 +142,12 @@ if (canSwitchViewerMode) {
     if (themeBtn) tools.insertBefore(studioLink, themeBtn);
     else tools.prepend(studioLink);
   }
+  if (isViewerOnly) {
+    document.querySelector('#preview-studio-link')?.remove();
+    document.querySelector('#preview-viewer-toggle')?.remove();
+  }
   if (isViewerPreviewQuery) {
-    for (const sel of ['.preview-brand', '#preview-period-nav', '#preview-timeline-nav', '#calendar-period-link', '.archive-open-period']) {
+    for (const sel of ['.brand', '.preview-brand', '#preview-period-nav', '#preview-timeline-nav', '#calendar-period-link', '.archive-open-period']) {
       const navNode = document.querySelector(sel);
       const rawHref = navNode?.getAttribute?.('href');
       if (rawHref && !rawHref.startsWith('#')) {
@@ -187,8 +186,8 @@ const widgetTopbar = document.querySelector('#widget-topbar');
 const widgetStudioLink = document.querySelector('#widget-edit-studio');
 if (isWidgetMode && widgetTopbar && !widgetShell) {
   widgetTopbar.hidden = false;
-  if (widgetStudioLink && localEditing) {
-    widgetStudioLink.hidden = false;
+  if (widgetStudioLink) {
+    widgetStudioLink.hidden = !localEditing;
   }
 }
 

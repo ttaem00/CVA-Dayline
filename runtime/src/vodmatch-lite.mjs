@@ -1505,6 +1505,7 @@ export async function runVodMatchLite(store, options = {}) {
       categories: b.category ? [String(b.category)] : [],
       broadcastId: details.broadcastId || b.id,
       targetKey: details.broadcastId || (b.source === 'chzzk_vod' ? `chzzk:${details.originalVodId || b.id}` : ''),
+      tierBTargetKey: details.broadcastId || (b.source === 'chzzk_vod' ? `chzzk:${details.originalVodId || b.id}` : (b.source && b.id ? `record:${b.source}:${b.id}` : '')),
       originalVodId: details.originalVodId || b.id,
     };
   });
@@ -1632,8 +1633,10 @@ export async function runVodMatchLite(store, options = {}) {
     }
     const textCompact = textLower.replace(/[:：\-–—·,!?.\s]+/g, '');
     if (catCompact.length >= 3) return textCompact.includes(catCompact);
-    // 2-char Korean category requires token boundary to avoid substring accidents.
-    const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])${catCompact}(?:$|[^\\p{L}\\p{N}])`, 'u');
+    // 2-char Korean category allows attached Korean particles while blocking false substrings.
+    const escCat = catCompact.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const josa = '(?:은|는|이|가|을|를|의|에|에서|도|만|랑|과|와|로|으로|부터|까지)?';
+    const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escCat}${josa}(?:$|[^\\p{L}\\p{N}])`, 'u');
     return re.test(textLower);
   };
   const deriveCategoryStem = (catClean) => {
@@ -1645,7 +1648,7 @@ export async function runVodMatchLite(store, options = {}) {
     const stemNoSpace = stem.replace(/\s+/g, '');
     const hangulCount = (stemNoSpace.match(/[\uac00-\ud7a3]/g) || []).length;
     const latinCount = (stemNoSpace.match(/[a-z]/g) || []).length;
-    if (hangulCount >= 3 || latinCount >= 4) return stem;
+    if ((hangulCount >= 2 && !TIER_B_GENERIC_CAT_RE.test(stem) && !TIER_B_STOPWORDS.has(stemNoSpace)) || latinCount >= 4) return stem;
     return '';
   };
   const matchCategoryInText = (catName, textRaw) => {
@@ -1681,8 +1684,13 @@ export async function runVodMatchLite(store, options = {}) {
     const weekdayMatch = rawTitle.match(/(월|화|수|목|금|토|일)요일/);
     const mdMatch = rawTitle.match(/(?<![\d.])(1[0-2]|0?[1-9])\s*[/월.]\s*(3[01]|[12]\d|0?[1-9])(?:일)?(?![\d.])/);
     const windowDays = isShortItem ? 7 : 14;
+    const tierBKeyRe = isShortItem
+      ? /^(?:chzzk:[1-9]\d*|record:[a-z0-9_-]+:[A-Za-z0-9_.:-]+)$/i
+      : /^chzzk:[1-9]\d*$/;
+    const effTierBKey = (b) => (isShortItem ? (b.targetKey || b.tierBTargetKey) : b.targetKey);
     const inWin = broadcasts.filter((b) => {
-      if (!b.broadcastDate || !b.targetKey || !/^chzzk:[1-9]\d*$/.test(b.targetKey)) return false;
+      const bKey = effTierBKey(b);
+      if (!b.broadcastDate || !bKey || !tierBKeyRe.test(bKey)) return false;
       if (b.durationSeconds > 0 && b.durationSeconds < 1800) return false;
       const bMs = Date.parse(`${b.broadcastDate}T00:00:00Z`);
       const pMs = Date.parse(`${pubDate}T00:00:00Z`);
@@ -1703,8 +1711,9 @@ export async function runVodMatchLite(store, options = {}) {
         if (matchedCat) catHits.push({ b, matchedCat });
       }
       if (catHits.length === 1 && !touchesWithdrawal(catHits[0].b.broadcastDate)) {
+        const matchedKey = effTierBKey(catHits[0].b);
         return {
-          broadcast: catHits[0].b,
+          broadcast: { ...catHits[0].b, targetKey: matchedKey },
           proof: 'short_unique_window_inferred',
           basis: `unique_game:${catHits[0].matchedCat}`,
         };
@@ -1715,17 +1724,18 @@ export async function runVodMatchLite(store, options = {}) {
     if (videoTokens.size > 0) {
       const tokenMatchesByBroadcast = new Map();
       for (const b of inWin) {
+        const bKey = effTierBKey(b);
         const bText = `${b.title || ''} ${(Array.isArray(b.details?.changes) ? b.details.changes.map((c) => c?.title || '').join(' ') : '')} ${getBroadcastCategoriesAll(b).join(' ')}`;
         const bToks = extractDistinctiveTierBTokens(bText);
         const shared = [];
         for (const t of videoTokens) {
           if (bToks.has(t)) shared.push(t);
         }
-        if (shared.length > 0) tokenMatchesByBroadcast.set(b.targetKey, { b, shared });
+        if (shared.length > 0) tokenMatchesByBroadcast.set(bKey, { b, bKey, shared });
       }
       const hits = [...tokenMatchesByBroadcast.values()];
       if (hits.length === 1) {
-        const { b, shared } = hits[0];
+        const { b, bKey, shared } = hits[0];
         if (touchesWithdrawal(b.broadcastDate)) return null;
         const cats = getBroadcastCategoriesAll(b);
         const gameCorrob = cats.some((cat) => matchCategoryInText(cat, clueText));
@@ -1737,14 +1747,14 @@ export async function runVodMatchLite(store, options = {}) {
         const twoTokensCorrob = shared.length >= 2;
         if (isShortItem && (gameCorrob || weekdayCorrob || mdCorrob || twoTokensCorrob)) {
           return {
-            broadcast: b,
+            broadcast: { ...b, targetKey: bKey },
             proof: 'short_unique_window_inferred',
             basis: `unique_token:${shared.slice(0, 3).join(',')}`,
           };
         }
-        if (!isShortItem && isBroadcastAdultRestricted(b) && !hasPlayableLinkedYtReplay.has(b.targetKey) && (gameCorrob || weekdayCorrob || mdCorrob || twoTokensCorrob || lag <= 3)) {
+        if (!isShortItem && isBroadcastAdultRestricted(b) && !hasPlayableLinkedYtReplay.has(bKey) && (gameCorrob || weekdayCorrob || mdCorrob || twoTokensCorrob || lag <= 3)) {
           return {
-            broadcast: b,
+            broadcast: { ...b, targetKey: bKey },
             proof: 'adult_vod_clue_inferred',
             basis: `adult_vod_unique_clue:${shared.slice(0, 3).join(',')}`,
           };
@@ -1788,11 +1798,14 @@ export async function runVodMatchLite(store, options = {}) {
     const priorClock = v.videoKind === 'youtube_full_replay' && meta.matchProof === 'recording_overlap';
     const priorOrderedReplay = v.videoKind === 'youtube_full_replay' &&
       ['dated_replay_chapters','dated_replay_episodes','main_channel_split','dated_guest_chapter'].includes(meta.matchProof);
+    const priorTierBTargetRe = meta.matchProof === 'short_unique_window_inferred'
+      ? /^strict_vodmatch_lite:short_unique_window_inferred target:(?:chzzk:[1-9]\d*|record:[a-z0-9_-]+:[A-Za-z0-9_.:-]+)$/i
+      : /^strict_vodmatch_lite:adult_vod_clue_inferred target:chzzk:[1-9]\d*$/;
     const priorTierBInferred = !hasInterval && !meta.verifiedIntervals?.length && !meta.agentStandaloneLocked
       && ['short_unique_window_inferred', 'adult_vod_clue_inferred'].includes(String(meta.matchProof || ''))
       && videoRels.length === 1
       && videoRels[0].relation === 'broadcast_edit'
-      && videoRels[0].evidence?.startsWith(`strict_vodmatch_lite:${meta.matchProof} target:chzzk:`)
+      && priorTierBTargetRe.test(String(videoRels[0].evidence || ''))
       && v.matchStatus === 'inferred';
     const priorChapter = !hasInterval && !meta.verifiedIntervals?.length && !meta.agentStandaloneLocked &&
       (meta.matchProof === 'chapter_context' || priorOrderedReplay || priorClock || priorHeading || priorEpisode) && videoRels.length === 1 &&

@@ -1706,7 +1706,10 @@
     let gestureTimer, gestureOpen=false, drag=null, overviewDrag=null, suppressClickUntil=0;
     const pointers=new Map();
     const scroller=$("map-scroller"), panel=$("selection-panel"), dialog=$("info-dialog");
-    const isLoopbackStudio = typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
+    const hasViewerQuery = typeof location !== "undefined" && new URLSearchParams(location.search || "").get("viewer") === "1";
+    const isViewerOnlyMeta = (document?.querySelector?.('meta[name="dayline-viewer-only"]')?.getAttribute("content") || "").trim() === "true";
+    const isLoopbackStudio = !hasViewerQuery && !isViewerOnlyMeta && data?.viewerOnly !== true
+      && typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
       && (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content") || "").trim() === "local-api";
     const reduced=()=>window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const relationSelector="[data-relation-source]";
@@ -1752,6 +1755,7 @@
         const selected=focusedStandaloneEdit?"":state.selected;
         const scene=focusedStandaloneEdit?"":state.scene;
         u.search=V.queryFromState({...state,selected,scene,videoKind}).toString();
+        if(hasViewerQuery)u.searchParams.set("viewer","1");
         history[mode==="push"?"pushState":"replaceState"]({dayline:true},"",u);
       } catch { /* file: history support differs; controls still work */ }
     }
@@ -6046,11 +6050,7 @@
     panel.addEventListener("keydown",e=>{if(e.key==="Escape"){if(panel.classList.contains("is-sheet-open")){e.stopPropagation();closeDetailSheet(true);}else backToMap();}});
     $("selection-evidence").addEventListener("click",showEvidence);$("image-info").addEventListener("click",showImageEvidence);
     $("about-button")?.addEventListener("click",about);$("heatmap-info").addEventListener("click",graphAbout);$("date-button").addEventListener("click",dateSettings);
-    const isViewerPreviewQuery = new URLSearchParams(location.search).get("viewer") === "1";
-    const isLocalOperatorSurface = !isViewerPreviewQuery
-      && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
-      && (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute("content") || "").trim() === "local-api"
-      && data?.viewerOnly !== true;
+    const isLocalOperatorSurface = isLoopbackStudio;
     if (isLocalOperatorSurface) {
       const actions = document.querySelector(".header-actions");
       if (actions && !document.getElementById("period-studio-link")) {
@@ -6136,6 +6136,12 @@
     const timelineBaseUrl = isNestedPeriodPage
       ? new URL("../timeline/", location.href).href : (daylineUrl ? new URL("timeline/", daylineUrl).href : "");
     function syncDaylineLink() {
+      const calNav=$("calendar-nav-link");
+      if(calNav&&daylineUrl&&hasViewerQuery){
+        const cu=new URL(daylineUrl);
+        cu.searchParams.set("viewer","1");
+        calNav.href=cu.href;
+      }
       const a=$("dayline-link");
       if(a&&daylineUrl&&win){
         const u=new URL(daylineUrl);
@@ -6165,6 +6171,7 @@
           else if(state.sort==="oldest")u.searchParams.set("sort","oldest");
         }
         if(state.monthScope)u.searchParams.set("month",state.monthScope);
+        if(hasViewerQuery)u.searchParams.set("viewer","1");
         a.href=u.href;
       }
       if(timelineBaseUrl){
@@ -6179,6 +6186,7 @@
         }else{
           tu.search="";
         }
+        if(hasViewerQuery)tu.searchParams.set("viewer","1");
         for(const tid of ["timeline-link","map-timeline-link"]){
           const tl=$(tid);
           if(tl)tl.href=tu.href;
@@ -6190,8 +6198,21 @@
       const initSearchUrl=new URL(daylineUrl);
       initSearchUrl.search="";
       initSearchUrl.searchParams.set("view","search");
+      if(hasViewerQuery)initSearchUrl.searchParams.set("viewer","1");
       a.href=initSearchUrl.href;
       a.hidden=false;
+      const calNav=$("calendar-nav-link");
+      if(calNav&&hasViewerQuery){
+        const cu=new URL(daylineUrl);
+        cu.searchParams.set("viewer","1");
+        calNav.href=cu.href;
+      }
+      const pBrand=document.querySelector(".brand");
+      if(pBrand&&hasViewerQuery){
+        const bu=new URL(pBrand.getAttribute("href")||"./",location.href);
+        bu.searchParams.set("viewer","1");
+        pBrand.href=bu.href;
+      }
       for(const ev of ["focus","pointerdown","contextmenu","click"])a.addEventListener(ev,syncDaylineLink);
     }
     for(const tid of ["timeline-link","map-timeline-link"]){

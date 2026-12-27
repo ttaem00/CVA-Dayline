@@ -8,6 +8,18 @@ const isLoopbackHost = typeof location !== 'undefined' && ['127.0.0.1', 'localho
 const isLocalStudioMode = (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'local-api';
 const isViewerOnly = Boolean(document.querySelector('meta[name="dayline-viewer-only"][content="true"]'))
   || (typeof location !== 'undefined' && new URLSearchParams(location.search).get('viewer') === '1');
+const hasViewerQuery = typeof location !== 'undefined' && new URLSearchParams(location.search).get('viewer') === '1';
+const viewerSuffix = hasViewerQuery ? '?viewer=1' : '';
+const withViewerParam = href => {
+  if (!hasViewerQuery) return href;
+  try {
+    const u = new URL(href, location.href);
+    u.searchParams.set('viewer', '1');
+    return href.startsWith('./') || href.startsWith('../') ? `${u.pathname}${u.search}${u.hash}` : u.href;
+  } catch {
+    return href;
+  }
+};
 const isWidgetMode = document.documentElement?.dataset?.widget === '1';
 
 let today = kstDate();
@@ -100,8 +112,8 @@ const channels = channelItems.length
 
 const avatarSrc = safeImageSrc(pack.brandAvatar) || './assets/dayline-symbol.svg';
 const avatarCls = /\/channel-avatar\./i.test(avatarSrc) ? ' class="is-channel-avatar"' : '';
-const brand = `<a class="brand" href="./" ${cafe ? blank : ''}><img src="${text(avatarSrc)}"${avatarCls} alt=""><span>CVA <b>DAYLINE</b></span></a>`;
-const nav = `<nav class="nav" aria-label="DAYLINE 탐색"><button class="current" id="preview-calendar-nav" aria-pressed="true">방송 달력</button><button id="preview-archive-nav" aria-pressed="false">기록 찾기</button><a id="preview-period-nav" href="./period/" title="기간 탐색" aria-label="기간 탐색">기간 탐색</a><a id="preview-timeline-nav" href="./timeline/" title="타임라인" aria-label="타임라인">타임라인</a></nav>`;
+const brand = `<a class="brand" href="./${cafe ? '' : viewerSuffix}" ${cafe ? blank : ''}><img src="${text(avatarSrc)}"${avatarCls} alt=""><span>CVA <b>DAYLINE</b></span></a>`;
+const nav = `<nav class="nav" aria-label="DAYLINE 탐색"><button class="current" id="preview-calendar-nav" aria-pressed="true">방송 달력</button><button id="preview-archive-nav" aria-pressed="false">기록 찾기</button><a id="preview-period-nav" href="./period/${viewerSuffix}" title="기간 탐색" aria-label="기간 탐색">기간 탐색</a><a id="preview-timeline-nav" href="./timeline/${viewerSuffix}" title="타임라인" aria-label="타임라인">타임라인</a></nav>`;
 const studioBtn = (!cafe && isLoopbackHost && isLocalStudioMode && !isViewerOnly && !isWidgetMode)
   ? `<a id="preview-studio-link" class="small studio-jump" href="./studio/">✏️ 편집 화면</a>`
   : '';
@@ -123,12 +135,22 @@ if (headerEl) {
         }, { once: true });
       }
     }
+    if (hasViewerQuery) {
+      if (existingBrand) existingBrand.setAttribute('href', withViewerParam(existingBrand.getAttribute('href') || './'));
+      const pNav = headerEl.querySelector('#preview-period-nav');
+      const tNav = headerEl.querySelector('#preview-timeline-nav');
+      if (pNav) pNav.setAttribute('href', withViewerParam(pNav.getAttribute('href') || './period/'));
+      if (tNav) tNav.setAttribute('href', withViewerParam(tNav.getAttribute('href') || './timeline/'));
+    }
     const navEl = headerEl.querySelector('.nav');
     if (channels && !headerEl.querySelector('.channels')) {
       navEl?.insertAdjacentHTML('afterend', channels);
     }
     const themeBtn = headerEl.querySelector('#theme');
-    if (studioBtn && !headerEl.querySelector('#preview-studio-link')) {
+    const existingStudioBtn = headerEl.querySelector('#preview-studio-link');
+    if (isViewerOnly && existingStudioBtn) {
+      existingStudioBtn.remove();
+    } else if (studioBtn && !existingStudioBtn) {
       themeBtn?.insertAdjacentHTML('beforebegin', studioBtn);
     }
     if (themeBtn && !themeBtn.querySelector('svg')) {

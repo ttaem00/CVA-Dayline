@@ -203,7 +203,8 @@ function recordCard(record, privateImages = false, dayEvents = []) {
     for(const t of record.tags.slice(0,8)){tagRow.append(el('span','record-tag-pill','#'+t));}
     item.lastChild.append(tagRow);
   }
-  const isViewerPreviewCard = typeof location !== 'undefined' && new URLSearchParams(location.search || '').get('viewer') === '1';
+  const isViewerPreviewCard = (typeof location !== 'undefined' && new URLSearchParams(location.search || '').get('viewer') === '1')
+    || (document?.querySelector?.('meta[name="dayline-viewer-only"]')?.getAttribute('content') || '').trim() === 'true';
   const isLoopbackCard = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
   const cardDataMode = (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim();
   if (!isViewerPreviewCard && isLoopbackCard && cardDataMode === 'local-api') {
@@ -327,7 +328,8 @@ export function openDay(date, events, records, links=[], origin=document.activeE
     const list=el('ul','day-detail-list');announcements.forEach(event=>list.append(outlookLabel(event) ? broadcastNotice(event,true) : eventCard(event,false,true)));archive.append(list);content.append(archive);
   }
   if(!events.length && !records.length && !links.length && !outcome)content.append(el('p','empty-state',date>=kstDate()?'아직 등록된 방송 일정이 없어요.':'확인된 방송기록이 없어요. 휴방으로 확정된 날짜는 아닙니다.'));
-  const isViewerPreviewDay = typeof location !== 'undefined' && new URLSearchParams(location.search || '').get('viewer') === '1';
+  const isViewerPreviewDay = (typeof location !== 'undefined' && new URLSearchParams(location.search || '').get('viewer') === '1')
+    || (document?.querySelector?.('meta[name="dayline-viewer-only"]')?.getAttribute('content') || '').trim() === 'true';
   const isLoopback = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
   const dataMode = (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim();
   if (!isViewerPreviewDay && isLoopback && dataMode === 'local-api') {
