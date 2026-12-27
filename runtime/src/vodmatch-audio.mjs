@@ -367,7 +367,7 @@ export async function resolveChzzkPublicAudio(vodNo, { fetchFn = globalThis.fetc
   if (!metaResp.ok) return { ok: false, reason: `chzzk_meta_http_${metaResp.status}` };
   const metaJson = await metaResp.json();
   const c = metaJson?.content || {};
-  if (c.adult === true) return { ok: false, reason: 'adult_restricted' };
+  if (c.adult === true) return { ok: false, reason: 'adult_vod_anonymous_audio_unavailable' };
   const durationSec = Number(c.duration || 0);
   if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_AUDIO_DURATION_SEC) {
     return { ok: false, reason: 'invalid_duration' };
@@ -435,7 +435,7 @@ export async function resolveYoutubePublicAudio(videoId, { ytDlpBin = '', execFi
   if (payload?.availability !== 'public' || payload?.is_live || ['is_live', 'is_upcoming', 'post_live'].includes(payload?.live_status)) {
     return { ok: false, reason: 'not_public_vod' };
   }
-  if (Number(payload?.age_limit || 0) > 0) return { ok: false, reason: 'age_restricted' };
+  if (Number(payload?.age_limit || 0) > 0) return { ok: false, reason: 'adult_vod_anonymous_audio_unavailable' };
   const durationSec = Number(payload?.duration || 0);
   if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_AUDIO_DURATION_SEC) {
     return { ok: false, reason: 'invalid_duration' };
@@ -738,6 +738,7 @@ export async function ensureAudioDescriptors({
   const ext = platform === 'chzzk' ? 'mp4' : (resolved.ext || 'm4a');
   const tmpMediaPath = join(cacheDir, `.tmp-${randomUUID()}.${ext}`);
   try {
+    let decodedDesc = null;
     try {
       await downloadWithParallelRange(resolved.url, tmpMediaPath, {
         fetchFn,
@@ -747,8 +748,16 @@ export async function ensureAudioDescriptors({
         timeoutMs: downloadTimeoutMs,
       });
     } catch (dlErr) {
+      const errMsg = String(dlErr?.message || '');
+      // Direct ffmpeg streaming fallback for public Chzzk 144p MP4 when file exceeds maxBytes or range fails.
+      if (platform === 'chzzk' && (errMsg === 'AUDIO_SIZE_LIMIT_EXCEEDED' || /^AUDIO_(RANGE|HTTP)_/.test(errMsg))) {
+        await rm(tmpMediaPath, { force: true }).catch(() => {});
+        decodedDesc = await extractAudioDescriptorsWithFfmpeg(resolved.url, {
+          ffmpegBin,
+          timeoutMs: Math.max(decodeTimeoutMs, downloadTimeoutMs),
+        });
       // Fallback to native yt-dlp download for anonymous YouTube URLs that return 403/timeout on raw fetch.
-      if (platform === 'youtube' && ytDlpBin) {
+      } else if (platform === 'youtube' && ytDlpBin) {
         await rm(tmpMediaPath, { force: true }).catch(() => {});
         await execFileFn(
           ytDlpBin,
@@ -768,7 +777,7 @@ export async function ensureAudioDescriptors({
         throw dlErr;
       }
     }
-    const desc = await extractAudioDescriptorsWithFfmpeg(tmpMediaPath, {
+    const desc = decodedDesc || await extractAudioDescriptorsWithFfmpeg(tmpMediaPath, {
       ffmpegBin,
       timeoutMs: decodeTimeoutMs,
     });
@@ -991,20 +1000,25 @@ function computeWindowSelfRepeat(qData, qStartHop, qFrameCount, qCount) {
  * Align a query (edit or Short) audio descriptor against one source audio descriptor.
  * Returns verified matched intervals, window hits, and summary scores.
  */
+export const DEFAULT_SPEED_DRIFT_RATIOS = [0.95, 0.98, 1.02, 1.05, 1.08, 1.10];
+
 export function alignAudioDescriptors(queryDesc, sourceDesc, {
   sourceIndex = null,
   sourceOffsetBaseSec = 0,
   isShort = false,
+  microAnchor = false,
   hintOffsetsSec = [],
   topCandidates = 20,
   allowSpeedDrift = true,
-  minWindowScore = 0.75,
-  minMargin = 0.07,
-  maxSelfRepeat = 0.86,
+  speedRatios = DEFAULT_SPEED_DRIFT_RATIOS,
+  minWindowScore = microAnchor ? 0.88 : 0.75,
+  minMargin = microAnchor ? 0.14 : 0.07,
+  maxSelfRepeat = microAnchor ? 0.80 : 0.86,
   requireAllQuarters = false,
 } = {}) {
-  const qCount = isShort && queryDesc.durationSec <= 25 ? 16 : 24; // 4.0s or 6.0s
-  const qStepHops = isShort ? 8 : 16; // 1.0s or 2.0s stride
+  const effAllowSpeedDrift = microAnchor ? false : allowSpeedDrift;
+  const qCount = microAnchor ? 12 : (isShort && queryDesc.durationSec <= 25 ? 16 : 24); // 3.0s / 4.0s / 6.0s
+  const qStepHops = microAnchor ? 4 : (isShort ? 8 : 16); // 0.5s / 1.0s / 2.0s stride
   const qSpanHops = (qCount - 1) * AUDIO_STRIDE_HOPS;
   if (queryDesc.frameCount <= qSpanHops || sourceDesc.frameCount <= qSpanHops) {
     return { windows: [], intervals: [], maxScore: 0, meanScore: 0 };
@@ -1101,14 +1115,20 @@ export function alignAudioDescriptors(queryDesc, sourceDesc, {
       }
     }
 
-    // Optional speed-drift check [0.98, 1.02] when 1.0x is borderline.
-    if (allowSpeedDrift && best.score >= 0.68 && best.score < 0.78) {
-      for (const ratio of [0.98, 1.02]) {
-        const lo = Math.max(0, bestHop - 8);
-        const hi = Math.min(sFrames - Math.ceil(qSpanHops * ratio) - 1, bestHop + 8);
+    // Speed-drift check across [0.95..1.10] when 1.0x is borderline (0.64..0.80).
+    // Disabled on 3.0s micro-anchors and requires curve correlation >= 0.64 so
+    // spectral-only noise cannot overfit across 6 speed hypotheses.
+    if (effAllowSpeedDrift && best.score >= 0.64 && best.score < 0.80) {
+      const baseScore = best.score;
+      const baseHop = bestHop;
+      for (const ratio of speedRatios) {
+        if (!Number.isFinite(ratio) || ratio <= 0 || Math.abs(ratio - 1) < 0.005) continue;
+        const requiredGain = Math.abs(ratio - 1) >= 0.04 ? 0.022 : 0.015;
+        const lo = Math.max(0, baseHop - 10);
+        const hi = Math.min(sFrames - Math.ceil(qSpanHops * ratio) - 1, baseHop + 10);
         for (let sh = lo; sh <= hi; sh += 1) {
           const res = scoreWindowAtHop(qData, qh, sData, sh, sFrames, qCount, ratio);
-          if (res && res.score > best.score + 0.015) {
+          if (res && res.meanCurve >= 0.64 && res.score > baseScore + requiredGain && res.score > best.score) {
             best = res;
             bestHop = sh;
             bestSpeed = ratio;
@@ -1119,9 +1139,11 @@ export function alignAudioDescriptors(queryDesc, sourceDesc, {
 
     const margin = best.score - secondBestScore;
     const minQuarters = requireAllQuarters ? best.informativeQuarters : Math.max(3, Math.ceil(best.informativeQuarters * 0.75));
+    const microCurveOk = !microAnchor || best.meanCurve >= 0.78;
     if (
       best.score >= minWindowScore
       && margin >= minMargin
+      && microCurveOk
       && best.informativeQuarters >= 3
       && best.quarterOk >= minQuarters
     ) {
@@ -1145,18 +1167,23 @@ export function alignAudioDescriptors(queryDesc, sourceDesc, {
     }
   }
 
-  // Chain monotone consistent-offset windows into intervals.
+  // Chain monotone speed-aware consistent-offset windows into intervals.
   windows.sort((a, b) => a.editStartSec - b.editStartSec || b.score - a.score);
   const intervals = [];
   for (const w of windows) {
     const prev = intervals.at(-1);
     const editGap = prev ? w.editStartSec - prev.editEndSec : Infinity;
-    const offDelta = prev ? Math.abs(w.offsetSec - (prev.sourceStartSec - prev.editStartSec)) : Infinity;
-    if (prev && editGap <= 15 && offDelta <= 1.75) {
+    const avgSpeed = prev ? (prev.speedSum / prev.hits) : 1.0;
+    const dtEdit = prev ? (w.editStartSec - prev.editStartSec) : 0;
+    const driftErr = prev ? Math.abs(w.sourceStartSec - (prev.sourceStartSec + dtEdit * avgSpeed)) : Infinity;
+    const speedCompat = prev ? Math.abs((w.speedRatio || 1.0) - avgSpeed) <= 0.06 : true;
+    if (prev && editGap <= 15 && driftErr <= 1.85 && speedCompat) {
       prev.editEndSec = Math.max(prev.editEndSec, w.editEndSec);
       prev.sourceEndSec = Math.max(prev.sourceEndSec, w.sourceEndSec);
       prev.hits += 1;
       prev.scoreSum += w.score;
+      prev.speedSum += (w.speedRatio || 1.0);
+      prev.speedRatio = Number((prev.speedSum / prev.hits).toFixed(3));
       prev.maxScore = Math.max(prev.maxScore, w.score);
       prev.minMargin = Math.min(prev.minMargin, w.margin);
       prev.spanSec = Number((prev.editEndSec - prev.editStartSec).toFixed(2));
@@ -1170,6 +1197,8 @@ export function alignAudioDescriptors(queryDesc, sourceDesc, {
         offsetSec: w.offsetSec,
         hits: 1,
         scoreSum: w.score,
+        speedSum: w.speedRatio || 1.0,
+        speedRatio: Number((w.speedRatio || 1.0).toFixed(3)),
         maxScore: w.score,
         meanScore: w.score,
         minMargin: w.margin,
@@ -1210,6 +1239,74 @@ function unionSpanSec(intervals) {
 }
 
 /**
+ * Select the strongest non-overlapping chronologically monotone micro-anchor chain
+ * contained within `maxSourceSpanSec` (default 45m).
+ * Prevents a single 4s clip from counting as multiple hits at 0.5s stride.
+ */
+function selectMonotoneMicroChain(windows, {
+  minEditGapSec = 4.0,
+  minSourceGapSec = 15.0,
+  maxSourceSpanSec = 2700,
+  minSourceStartSec = 0,
+} = {}) {
+  const eligible = (windows || [])
+    .filter((w) => w.sourceStartSec >= minSourceStartSec && w.score >= 0.88 && w.meanCurve >= 0.78)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 220)
+    .sort((a, b) => a.editStartSec - b.editStartSec || a.sourceStartSec - b.sourceStartSec);
+  if (eligible.length < 3) return [];
+
+  let bestChain = [];
+  let bestScoreSum = 0;
+
+  // Evaluate each candidate start as the chain anchor so the 45-minute span bound is exact.
+  for (let s = 0; s < eligible.length; s += 1) {
+    const startW = eligible[s];
+    const spanHi = startW.sourceStartSec + maxSourceSpanSec;
+    const sub = [startW];
+    for (let i = s + 1; i < eligible.length; i += 1) {
+      const w = eligible[i];
+      if (w.sourceStartSec > startW.sourceStartSec && w.sourceStartSec <= spanHi && w.editStartSec >= startW.editStartSec + minEditGapSec) {
+        sub.push(w);
+      }
+    }
+    if (sub.length < 3) continue;
+    const m = sub.length;
+    const dpLen = new Int32Array(m);
+    const dpSum = new Float64Array(m);
+    const prevIdx = new Int32Array(m).fill(-1);
+    dpLen[0] = 1;
+    dpSum[0] = sub[0].score;
+    for (let i = 1; i < m; i += 1) {
+      dpLen[i] = 0;
+      dpSum[i] = 0;
+      for (let j = 0; j < i; j += 1) {
+        if (dpLen[j] === 0) continue;
+        if (sub[i].editStartSec - sub[j].editStartSec < minEditGapSec) continue;
+        if (sub[i].sourceStartSec - sub[j].sourceStartSec < minSourceGapSec) continue;
+        const candLen = dpLen[j] + 1;
+        const candSum = dpSum[j] + sub[i].score;
+        if (candLen > dpLen[i] || (candLen === dpLen[i] && candSum > dpSum[i] + 1e-6)) {
+          dpLen[i] = candLen;
+          dpSum[i] = candSum;
+          prevIdx[i] = j;
+        }
+      }
+    }
+    for (let i = 0; i < m; i += 1) {
+      if (dpLen[i] > bestChain.length || (dpLen[i] === bestChain.length && dpSum[i] > bestScoreSum + 1e-6)) {
+        const chain = [];
+        for (let k = i; k >= 0; k = prevIdx[k]) chain.push(sub[k]);
+        chain.reverse();
+        bestChain = chain;
+        bestScoreSum = dpSum[i];
+      }
+    }
+  }
+  return bestChain;
+}
+
+/**
  * Search one edit/Short against one or more candidate sources and apply strict
  * zero-false-positive verification gates matching the mode:
  * - `hybrid`: caption hint (>=6 distinct grams) confirmed by audio within ±12s
@@ -1222,6 +1319,8 @@ export function searchAudioSources(queryDesc, sources, {
   captionHints = [],
   isShort = false,
   maxMatches = 4,
+  allowMicroAnchor = true,
+  forceMicroAnchor = false,
 } = {}) {
   const hintMap = new Map();
   for (const h of captionHints || []) {
@@ -1230,22 +1329,32 @@ export function searchAudioSources(queryDesc, sources, {
     hintMap.get(h.sourceId).push(Number(h.offsetSeconds));
   }
 
+  const singleSourceBlind = (sources?.length || 0) === 1 && (mode === 'blind_edit' || mode === 'blind_short');
+  const queryDur = Number(queryDesc?.durationSec || 0);
+  const shortQuery = Boolean(isShort || mode === 'blind_short');
+
   const rawResults = [];
   const preGateOpeningSpans = [];
+  const microFallbackCandidates = [];
   for (const src of sources || []) {
     if (!src?.sourceId || !src?.desc) continue;
     const hints = hintMap.get(src.sourceId) || [];
     const aligned = alignAudioDescriptors(queryDesc, src.desc, {
       sourceIndex: src.index || null,
       sourceOffsetBaseSec: Number(src.offsetBaseSec || 0),
-      isShort: Boolean(isShort || mode === 'blind_short'),
+      isShort: shortQuery,
       hintOffsetsSec: hints,
       minWindowScore: mode === 'blind_short' ? 0.80 : 0.74,
       minMargin: mode === 'blind_short' ? 0.09 : 0.07,
       maxSelfRepeat: mode === 'blind_short' ? 0.84 : 0.86,
       requireAllQuarters: mode === 'hybrid',
     });
-    if (!aligned.windows.length) continue;
+    if (!aligned.windows.length) {
+      if (allowMicroAnchor && (forceMicroAnchor || shortQuery || queryDur <= 180)) {
+        microFallbackCandidates.push(src);
+      }
+      continue;
+    }
 
     // Track pre-gate opening-10m matches (score >= 0.74) so asymmetric repeated intro BGM
     // (e.g. 0.844 on broadcast A vs 0.815 on broadcast B) is still caught across broadcasts.
@@ -1320,6 +1429,7 @@ export function searchAudioSources(queryDesc, sources, {
         sourceVideoId: src.sourceVideoId || src.sourceId,
         sourceDurationSec: Number(src.desc.durationSec || 0),
         mode: hybridConfirmed ? 'hybrid' : mode,
+        microAnchor: false,
         indepWindows: multiHitAnchors.length || prunedIntervals.length,
         windowCount: prunedWindowCount,
         spanSec: prunedSpanSec,
@@ -1335,8 +1445,91 @@ export function searchAudioSources(queryDesc, sources, {
           hits: iv.hits,
           spanSec: iv.spanSec,
           meanScore: iv.meanScore,
+          speedRatio: iv.speedRatio ?? 1.0,
           supported: true,
         })),
+      });
+    } else if (allowMicroAnchor && (forceMicroAnchor || shortQuery || queryDur <= 180)) {
+      microFallbackCandidates.push(src);
+    }
+  }
+
+  // Micro-anchor 3.0s fallback for jump-cut Shorts/short clips (<=180s) when standard 4s/6s anchors found no match.
+  // Never runs on long-form edits (>180s) without forceMicroAnchor.
+  // Requires >= 3 non-overlapping monotone hits separated by >= 4s edit / >= 15s source within 45m
+  // (>= 4 if single-source blind), meanScore >= 0.90, maxScore >= 0.92, meanCurve >= 0.78, no speed drift,
+  // and keeps opening-10m BGM protection.
+  if (!rawResults.length && allowMicroAnchor && microFallbackCandidates.length > 0 && (mode === 'blind_short' || mode === 'blind_edit' || mode === 'targeted')) {
+    const minMicroHits = singleSourceBlind ? 4 : 3;
+    for (const src of microFallbackCandidates) {
+      const srcBroadcastKey = src.broadcastKey || src.sourceId;
+      const srcDur = Number(src.desc.durationSec || 0);
+      const hints = hintMap.get(src.sourceId) || [];
+      const microAligned = alignAudioDescriptors(queryDesc, src.desc, {
+        sourceIndex: src.index || null,
+        sourceOffsetBaseSec: Number(src.offsetBaseSec || 0),
+        isShort: shortQuery,
+        microAnchor: true,
+        allowSpeedDrift: false,
+        hintOffsetsSec: hints,
+        minWindowScore: 0.88,
+        minMargin: 0.14,
+        maxSelfRepeat: 0.80,
+        requireAllQuarters: false,
+      });
+      if (!microAligned.windows.length) continue;
+
+      for (const w of microAligned.windows) {
+        if (w.sourceStartSec < 600 && w.score >= 0.74) {
+          preGateOpeningSpans.push({
+            broadcastKey: srcBroadcastKey,
+            editStartSec: w.editStartSec,
+            editEndSec: w.editEndSec,
+          });
+        }
+      }
+
+      const chain = selectMonotoneMicroChain(microAligned.windows, {
+        minEditGapSec: 4.0,
+        minSourceGapSec: 15.0,
+        maxSourceSpanSec: 2700,
+        minSourceStartSec: srcDur >= 3600 ? 300 : 0,
+      });
+      if (chain.length < minMicroHits) continue;
+      const chainScoreSum = Number(chain.reduce((s, w) => s + w.score, 0).toFixed(3));
+      const chainMeanScore = Number((chainScoreSum / chain.length).toFixed(3));
+      const chainMaxScore = Number(Math.max(...chain.map((w) => w.score)).toFixed(3));
+      if (chainMeanScore < 0.90 || chainMaxScore < 0.92) continue;
+
+      const intervals = chain.map((w) => ({
+        editStartSec: w.editStartSec,
+        editEndSec: w.editEndSec,
+        sourceStartSec: w.sourceStartSec,
+        sourceEndSec: w.sourceEndSec,
+        hits: 1,
+        spanSec: Number((w.editEndSec - w.editStartSec).toFixed(2)),
+        meanScore: w.score,
+        speedRatio: w.speedRatio ?? 1.0,
+        supported: true,
+        microAnchor: true,
+      }));
+      rawResults.push({
+        sourceId: src.sourceId,
+        broadcastKey: srcBroadcastKey,
+        broadcastDate: src.broadcastDate || '',
+        sourcePlatform: src.sourcePlatform || 'youtube',
+        sourceVideoId: src.sourceVideoId || src.sourceId,
+        sourceDurationSec: srcDur,
+        mode: `${mode}_micro`,
+        microAnchor: true,
+        indepWindows: chain.length,
+        windowCount: chain.length,
+        spanSec: unionSpanSec(intervals),
+        meanScore: chainMeanScore,
+        maxScore: chainMaxScore,
+        scoreSum: chainScoreSum,
+        offsetSec: chain[0]?.offsetSec ?? 0,
+        intervals,
       });
     }
   }
@@ -1345,7 +1538,6 @@ export function searchAudioSources(queryDesc, sources, {
   // 1) Reject <=5m clips matching exclusively inside the opening 5m of a >=1h stream.
   // 2) Reject matches confined to the opening 10m that overlap a pre-gate opening-10m hit on another broadcast.
   const openingBgmFiltered = rawResults.filter((res) => {
-    const queryDur = Number(queryDesc?.durationSec || 0);
     if (queryDur > 0 && queryDur <= 300 && res.sourceDurationSec >= 3600 && res.intervals.every((iv) => iv.sourceStartSec < 300)) {
       return false;
     }
@@ -1372,7 +1564,14 @@ export function searchAudioSources(queryDesc, sources, {
     const rival = openingBgmFiltered.find((r) => r.broadcastKey !== top1.broadcastKey);
     if (rival) {
       const dominatesBySum = top1.scoreSum >= rival.scoreSum * 1.35;
-      const dominatesByMean = top1.meanScore - rival.meanScore >= 0.08 && top1.indepWindows >= rival.indepWindows;
+      const dominatesByMicro = top1.microAnchor
+        ? (dominatesBySum && (top1.meanScore >= rival.meanScore + 0.03 || top1.windowCount > rival.windowCount))
+        : false;
+      const dominatesByMean = !top1.microAnchor && top1.meanScore - rival.meanScore >= 0.08 && top1.indepWindows >= rival.indepWindows;
+      if (top1.microAnchor) {
+        if (!dominatesByMicro) return [];
+        return mode === 'blind_short' ? [top1] : [top1];
+      }
       if (mode === 'blind_short') {
         if (!dominatesBySum) return [];
         return [top1];

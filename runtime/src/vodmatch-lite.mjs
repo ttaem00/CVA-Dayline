@@ -1545,6 +1545,214 @@ export async function runVodMatchLite(store, options = {}) {
   const vodChannels = new Map(videos.filter(v => v.platform === 'chzzk' && v.videoKind === 'chzzk_vod'
     && ['verified', 'verified_broadcast'].includes(v.matchStatus) && ['playable', 'restricted'].includes(v.playbackStatus))
     .map(v => [v.videoId, v.channelId]));
+  const restrictedChzzkVodSet = new Set();
+  for (const cv of videos) {
+    if (cv.platform !== 'chzzk') continue;
+    let cMeta = {};
+    try { cMeta = JSON.parse(cv.metadataJson || '{}') || {}; } catch { cMeta = {}; }
+    if (cv.playbackStatus === 'restricted' || cMeta.adult === true || Number(cMeta.ageLimit || 0) > 0) {
+      restrictedChzzkVodSet.add(String(cv.videoId));
+    }
+  }
+  const TIER_B_HARD_REJECT_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작)|별도\s*(?:촬영|녹화)|티저|예고편|뮤직비디오|\bMV\b|\boriginal\s*song\b|\bofficial\s*mv\b|커버\s*곡|노래\s*커버|불렀|불러보|불러봤|노래방|karaoke|챌린지|\bchallenge\b|댄스|\bdance\b|안무|공지\s*영상|\bQ\s*&\s*A\b|모음집?|총정리|연말\s*결산|결산\s*영상|하이라이트\s*모음|핫클립\s*모음|\bcompilation\b/i;
+  const TIER_B_GENERIC_CAT_RE = /^(?:talk|just\s*chatting|irl|소통|잡담|토크|저챗|종합\s*게임|게임|미분류|unknown|기타|노가리|라디오|음악|music)$/i;
+  const TIER_B_STOPWORDS = new Set([
+    '진짜', '정말', '너무', '완전', '오늘', '내일', '어제', '방송', '게임', '유튜브', '쇼츠', 'shorts',
+    '다시보기', '편집', '편집본', '클립', '하이라이트', '핫클립', '라이브', '생방송', '치지직', '스트리머',
+    '시청자', '레전드', '미쳤다', '실화', '결국', '갑자기', '아니', '근데', '이거', '저거', '그거', '이건',
+    '여기', '거기', '누구', '무슨', '어떻게', '왜이래', '같이', '혼자', '함께', '처음', '마지막', '다시',
+    '그냥', '일단', '바로', '계속', '제발', '잠깐', '잠시', '엄청', '대박', '역대급', '레전드급', '버튜버',
+    'vtuber', 'full', 'live', 'clip', 'edit', 'vod', 'chzzk', 'youtube', 'new', 'the', 'and', 'for', 'with',
+  ]);
+  const streamerNameNorm = String(streamer?.name || '').normalize('NFKC').toLowerCase().replace(/\s+/gu, '');
+  const replayBracketTagsByTarget = new Map();
+  for (const r of videos) {
+    if (r.platform !== 'youtube' || r.videoKind !== 'youtube_full_replay') continue;
+    const bracketMatches = [...String(r.title || '').matchAll(/[\[【]([^\]】]{2,60})[\]】]/g)];
+    if (!bracketMatches.length) continue;
+    const extracted = [];
+    for (const m of bracketMatches) {
+      for (const piece of m[1].split(/[+/|·]/)) {
+        const clean = piece.normalize('NFKC').trim();
+        if (!clean || clean.length < 2) continue;
+        if (/^(?:20\d{2}|[1-9]\d)[.\-/]\d{1,2}[.\-/]\d{1,2}/.test(clean)) continue;
+        if (/^\d+\s*(?:부|편|화|회|일차)$/.test(clean)) continue;
+        if (TIER_B_GENERIC_CAT_RE.test(clean)) continue;
+        extracted.push(clean);
+      }
+    }
+    if (!extracted.length) continue;
+    const rels = (existingRelRows || []).filter((rel) => rel.video_id === r.videoId && rel.relation === 'broadcast_replay');
+    for (const rel of rels) {
+      for (const tm of String(rel.evidence || '').matchAll(/target:(chzzk:[1-9]\d*)/g)) {
+        if (!replayBracketTagsByTarget.has(tm[1])) replayBracketTagsByTarget.set(tm[1], new Set());
+        for (const tag of extracted) replayBracketTagsByTarget.get(tm[1]).add(tag);
+      }
+    }
+  }
+  const getBroadcastCategoriesAll = (b) => {
+    const out = new Set();
+    const raw = [
+      b?.category,
+      ...(Array.isArray(b?.details?.changes) ? b.details.changes.map((c) => c?.category) : []),
+      ...(b?.targetKey && replayBracketTagsByTarget.has(b.targetKey) ? [...replayBracketTagsByTarget.get(b.targetKey)] : []),
+    ];
+    for (const c of raw) {
+      const s = String(c || '').normalize('NFKC').trim();
+      if (!s || TIER_B_GENERIC_CAT_RE.test(s)) continue;
+      out.add(s);
+    }
+    return [...out];
+  };
+  const extractDistinctiveTierBTokens = (text) => {
+    const norm = String(text || '').normalize('NFKC').toLowerCase().replace(/#[^\s#]+/g, (m) => ` ${m.slice(1)} `);
+    const toks = new Set();
+    for (const m of norm.matchAll(/[a-z0-9\uac00-\ud7a3]{2,}/g)) {
+      const t = m[0];
+      if (t.length < 3 && !/[a-z]/.test(t)) continue;
+      if (t.length < 2) continue;
+      if (/^\d+$/.test(t)) continue;
+      if (TIER_B_STOPWORDS.has(t)) continue;
+      if (streamerNameNorm && t === streamerNameNorm) continue;
+      toks.add(t);
+    }
+    return toks;
+  };
+  const matchOneCategoryPhrase = (catClean, textRaw) => {
+    if (!catClean || TIER_B_GENERIC_CAT_RE.test(catClean)) return false;
+    const textLower = String(textRaw || '').normalize('NFKC').toLowerCase();
+    const catCompact = catClean.replace(/[:：\-–—·,!?.\s]+/g, '');
+    if (catCompact.length < 2) return false;
+    if (/^[a-z0-9]+$/.test(catCompact) && catCompact.length <= 4) {
+      const exactRe = new RegExp(`(?<![a-z0-9])${catClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`, 'i');
+      if (exactRe.test(textLower)) return true;
+      const compactText = textLower.replace(/[\s\-_]+/g, '');
+      const compactRe = new RegExp(`(?<![a-z0-9])${catCompact}(?![a-z0-9])`, 'i');
+      return compactRe.test(compactText);
+    }
+    const textCompact = textLower.replace(/[:：\-–—·,!?.\s]+/g, '');
+    if (catCompact.length >= 3) return textCompact.includes(catCompact);
+    // 2-char Korean category requires token boundary to avoid substring accidents.
+    const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])${catCompact}(?:$|[^\\p{L}\\p{N}])`, 'u');
+    return re.test(textLower);
+  };
+  const deriveCategoryStem = (catClean) => {
+    let stem = catClean
+      .replace(/\s*[:：\-–—]\s*.*$/, '')
+      .replace(/\s*(?:리마스터|remastered|리아토마이즈드|황금\s*나무의\s*그림자|문제편|해답편|자유의\s*날개)\s*$/i, '')
+      .replace(/\s*(?:[ivx]{1,4}|\d{1,2})$/i, '')
+      .trim();
+    const stemNoSpace = stem.replace(/\s+/g, '');
+    const hangulCount = (stemNoSpace.match(/[\uac00-\ud7a3]/g) || []).length;
+    const latinCount = (stemNoSpace.match(/[a-z]/g) || []).length;
+    if (hangulCount >= 3 || latinCount >= 4) return stem;
+    return '';
+  };
+  const matchCategoryInText = (catName, textRaw) => {
+    const catClean = String(catName || '').normalize('NFKC').toLowerCase().trim();
+    if (matchOneCategoryPhrase(catClean, textRaw)) return true;
+    const stem = deriveCategoryStem(catClean);
+    if (stem && stem !== catClean && matchOneCategoryPhrase(stem, textRaw)) return true;
+    return false;
+  };
+  const isBroadcastAdultRestricted = (b) => {
+    if (!b) return false;
+    const vid = String(b.originalVodId || '').replace(/^chzzk:/, '');
+    return Boolean(b.details?.adult === true || Number(b.details?.ageLimit || 0) > 0 || (vid && restrictedChzzkVodSet.has(vid)));
+  };
+  const hasPlayableLinkedYtReplay = new Set();
+  for (const r of videos) {
+    if (r.platform !== 'youtube' || r.videoKind !== 'youtube_full_replay' || r.playbackStatus !== 'playable') continue;
+    const rels = (existingRelRows || []).filter((rel) => rel.video_id === r.videoId && rel.relation === 'broadcast_replay');
+    for (const rel of rels) {
+      for (const m of String(rel.evidence || '').matchAll(/target:(chzzk:[1-9]\d*)/g)) hasPlayableLinkedYtReplay.add(m[1]);
+    }
+  }
+  const inferUniqueShortOrRestrictedOrigin = (v, meta, isShortItem) => {
+    if (v.playbackStatus !== 'playable') return null;
+    const rawTitle = String(v.title || '').trim();
+    if (!rawTitle || TIER_B_HARD_REJECT_RE.test(rawTitle)) return null;
+    const pubDate = String(v.publishedOn || meta.publishedOn || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pubDate)) return null;
+    const pubMs = Date.parse(String(meta.publishedAt || `${pubDate}T23:59:59+09:00`));
+    const descFirst = String(meta.description || '').split(/\r?\n/, 2).join(' ').slice(0, 160);
+    const clueText = `${rawTitle} ${descFirst}`;
+    const videoTokens = extractDistinctiveTierBTokens(rawTitle);
+    const weekdayMatch = rawTitle.match(/(월|화|수|목|금|토|일)요일/);
+    const mdMatch = rawTitle.match(/(?<![\d.])(1[0-2]|0?[1-9])\s*[/월.]\s*(3[01]|[12]\d|0?[1-9])(?:일)?(?![\d.])/);
+    const windowDays = isShortItem ? 7 : 14;
+    const inWin = broadcasts.filter((b) => {
+      if (!b.broadcastDate || !b.targetKey || !/^chzzk:[1-9]\d*$/.test(b.targetKey)) return false;
+      if (b.durationSeconds > 0 && b.durationSeconds < 1800) return false;
+      const bMs = Date.parse(`${b.broadcastDate}T00:00:00Z`);
+      const pMs = Date.parse(`${pubDate}T00:00:00Z`);
+      if (!Number.isFinite(bMs) || !Number.isFinite(pMs)) return false;
+      const lag = Math.round((pMs - bMs) / DAY_MS);
+      if (lag < 0 || lag > windowDays) return false;
+      if (b.clockKnown && Number.isFinite(pubMs) && Date.parse(b.startAt) > pubMs) return false;
+      return true;
+    });
+    if (!inWin.length) return null;
+
+    // Rule A (Shorts only): unique specific non-talk game/category in [pubDate - 7d, pubDate].
+    if (isShortItem) {
+      const catHits = [];
+      for (const b of inWin) {
+        const cats = getBroadcastCategoriesAll(b);
+        const matchedCat = cats.find((cat) => matchCategoryInText(cat, clueText));
+        if (matchedCat) catHits.push({ b, matchedCat });
+      }
+      if (catHits.length === 1 && !touchesWithdrawal(catHits[0].b.broadcastDate)) {
+        return {
+          broadcast: catHits[0].b,
+          proof: 'short_unique_window_inferred',
+          basis: `unique_game:${catHits[0].matchedCat}`,
+        };
+      }
+    }
+
+    // Rule B: unique distinctive topic token + 2nd independent clue.
+    if (videoTokens.size > 0) {
+      const tokenMatchesByBroadcast = new Map();
+      for (const b of inWin) {
+        const bText = `${b.title || ''} ${(Array.isArray(b.details?.changes) ? b.details.changes.map((c) => c?.title || '').join(' ') : '')} ${getBroadcastCategoriesAll(b).join(' ')}`;
+        const bToks = extractDistinctiveTierBTokens(bText);
+        const shared = [];
+        for (const t of videoTokens) {
+          if (bToks.has(t)) shared.push(t);
+        }
+        if (shared.length > 0) tokenMatchesByBroadcast.set(b.targetKey, { b, shared });
+      }
+      const hits = [...tokenMatchesByBroadcast.values()];
+      if (hits.length === 1) {
+        const { b, shared } = hits[0];
+        if (touchesWithdrawal(b.broadcastDate)) return null;
+        const cats = getBroadcastCategoriesAll(b);
+        const gameCorrob = cats.some((cat) => matchCategoryInText(cat, clueText));
+        const bDayIdx = new Date(Date.parse(`${b.broadcastDate}T00:00:00Z`)).getUTCDay();
+        const kstWeekdays = ['일', '월', '화', '수', '목', '금', '토'];
+        const weekdayCorrob = Boolean(weekdayMatch && kstWeekdays[bDayIdx] === weekdayMatch[1]);
+        const mdCorrob = Boolean(mdMatch && Number(mdMatch[1]) === Number(b.broadcastDate.slice(5, 7)) && Number(mdMatch[2]) === Number(b.broadcastDate.slice(8, 10)));
+        const lag = Math.round((Date.parse(`${pubDate}T00:00:00Z`) - Date.parse(`${b.broadcastDate}T00:00:00Z`)) / DAY_MS);
+        const twoTokensCorrob = shared.length >= 2;
+        if (isShortItem && (gameCorrob || weekdayCorrob || mdCorrob || twoTokensCorrob)) {
+          return {
+            broadcast: b,
+            proof: 'short_unique_window_inferred',
+            basis: `unique_token:${shared.slice(0, 3).join(',')}`,
+          };
+        }
+        if (!isShortItem && isBroadcastAdultRestricted(b) && !hasPlayableLinkedYtReplay.has(b.targetKey) && (gameCorrob || weekdayCorrob || mdCorrob || twoTokensCorrob || lag <= 3)) {
+          return {
+            broadcast: b,
+            proof: 'adult_vod_clue_inferred',
+            basis: `adult_vod_unique_clue:${shared.slice(0, 3).join(',')}`,
+          };
+        }
+      }
+    }
+    return null;
+  };
   const conflicts = conflictingEpisodes(videos, streamer?.youtubeVodChannelId, allBroadcasts, nowMs);
   let replayIndex, sessions, episodes;
   const inferred = [];
@@ -1580,6 +1788,12 @@ export async function runVodMatchLite(store, options = {}) {
     const priorClock = v.videoKind === 'youtube_full_replay' && meta.matchProof === 'recording_overlap';
     const priorOrderedReplay = v.videoKind === 'youtube_full_replay' &&
       ['dated_replay_chapters','dated_replay_episodes','main_channel_split','dated_guest_chapter'].includes(meta.matchProof);
+    const priorTierBInferred = !hasInterval && !meta.verifiedIntervals?.length && !meta.agentStandaloneLocked
+      && ['short_unique_window_inferred', 'adult_vod_clue_inferred'].includes(String(meta.matchProof || ''))
+      && videoRels.length === 1
+      && videoRels[0].relation === 'broadcast_edit'
+      && videoRels[0].evidence?.startsWith(`strict_vodmatch_lite:${meta.matchProof} target:chzzk:`)
+      && v.matchStatus === 'inferred';
     const priorChapter = !hasInterval && !meta.verifiedIntervals?.length && !meta.agentStandaloneLocked &&
       (meta.matchProof === 'chapter_context' || priorOrderedReplay || priorClock || priorHeading || priorEpisode) && videoRels.length === 1 &&
       videoRels[0].relation === (v.videoKind === 'youtube_edit' ? 'broadcast_edit' : 'broadcast_replay') &&
@@ -1592,7 +1806,7 @@ export async function runVodMatchLite(store, options = {}) {
       ['unmatched','date_only','inferred'].includes(v.matchStatus);
 
     // Heal videos that already carry verified/llm broadcast_edit relations while match_status stayed unmatched/date_only.
-    if (!priorChapter && !priorListed && v.matchStatus !== 'held' && ['unmatched', 'date_only', ''].includes(v.matchStatus) && editRels.length > 0 && !options.reverify && !evidenceByVideoKey[videoKey]) {
+    if (!priorChapter && !priorTierBInferred && !priorListed && v.matchStatus !== 'held' && ['unmatched', 'date_only', ''].includes(v.matchStatus) && editRels.length > 0 && !options.reverify && !evidenceByVideoKey[videoKey]) {
       const healedDates = [...new Set(editRels.map((r) => r.local_date).filter(Boolean))].sort();
       const isLlmOnly = editRels.every((r) => /llm_assist:/i.test(String(r.evidence || ''))) && !hasInterval;
       const hasListing = editRels.some(r => r.evidence?.startsWith('strict_vodmatch_lite:listed_replay_link'));
@@ -2112,7 +2326,31 @@ export async function runVodMatchLite(store, options = {}) {
         || (ev.explicitDates?.length === 1
           && broadcasts.filter((b) => b.broadcastDate === ev.explicitDates[0]).length === 1)),
     );
-    const shortBlocked = isShort && !allowShortExplicit;
+    let tierBInferredMatch = null;
+    if (
+      !isFullReplay
+      && (!resolvedDates.length || (isShort && !allowShortExplicit))
+      && (!videoRels.length || priorTierBInferred)
+      && !hasInterval
+      && !meta.verifiedIntervals?.length
+      && !meta.agentStandaloneLocked
+      && (!isShort || streamer?.includeShorts !== false)
+    ) {
+      tierBInferredMatch = inferUniqueShortOrRestrictedOrigin(v, meta, isShort);
+    }
+    const useTierBInferred = Boolean(tierBInferredMatch?.broadcast?.broadcastDate && tierBInferredMatch?.broadcast?.targetKey);
+    const shortBlocked = isShort && !allowShortExplicit && !useTierBInferred;
+    if (useTierBInferred) {
+      resolvedStatus = 'inferred';
+      resolvedRelation = 'broadcast_edit';
+      resolvedBroadcast = tierBInferredMatch.broadcast;
+      resolvedDates.length = 0;
+      resolvedDates.push(tierBInferredMatch.broadcast.broadcastDate);
+      targetsByDate.clear();
+      targetsByDate.set(tierBInferredMatch.broadcast.broadcastDate, [tierBInferredMatch.broadcast.targetKey]);
+      resolvedProof = tierBInferredMatch.proof;
+      resolvedReason = tierBInferredMatch.basis;
+    }
     const verifiedDate = (!shortBlocked && resolvedDates[0]) ? resolvedDates[0] : '';
     const dbMatchStatus = (!shortBlocked && ['verified','inferred'].includes(resolvedStatus)) ? resolvedStatus : 'unmatched';
     if (previousPart && chapter && (dbMatchStatus !== 'inferred' || verifiedDate !== chapter.date ||
@@ -2130,13 +2368,13 @@ export async function runVodMatchLite(store, options = {}) {
     };
 
     await runTx(async () => {
-      if (priorChapter && !resolvedDates.includes(videoRels[0].local_date)) {
+      if ((priorChapter || priorTierBInferred) && !resolvedDates.includes(videoRels[0].local_date)) {
         const old = videoRels[0];
         await store.DB.prepare(`DELETE FROM dayline_archive_relations
           WHERE platform='youtube' AND video_id=? AND relation=? AND local_date=? AND evidence=?`)
           .bind(v.videoId, old.relation, old.local_date, old.evidence).run();
       }
-      if (priorListed || priorChapter) {
+      if (priorListed || priorChapter || priorTierBInferred) {
         delete nextMeta.matchProof;
         delete nextMeta.listedReplayId;
         delete nextMeta.broadcastKeys;

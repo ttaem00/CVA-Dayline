@@ -668,6 +668,7 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
   publishedOn = null,
   minDate = null,
   title = '',
+  isShort = false,
   maxMatches = 8,
   maxScenes = 32,
   rejectTies = false,
@@ -687,13 +688,13 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     : null);
   const minFinalDistinctGrams = hasExplicitOverride
     ? Number(minDistinctGramsOverride)
-    : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_DISTINCT_GRAMS : MIN_VERIFIED_DISTINCT_GRAMS);
+    : (isShort ? 20 : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_DISTINCT_GRAMS : MIN_VERIFIED_DISTINCT_GRAMS));
   const minFinalAlignedCues = (minAlignedCuesOverride != null && Number.isFinite(Number(minAlignedCuesOverride)))
     ? Number(minAlignedCuesOverride)
-    : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_ALIGNED_CUES : MIN_VERIFIED_ALIGNED_CUES);
+    : (isShort ? 2 : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_ALIGNED_CUES : MIN_VERIFIED_ALIGNED_CUES));
   const minFinalAlignedSpanSec = (minAlignedSpanSecOverride != null && Number.isFinite(Number(minAlignedSpanSecOverride)))
     ? Number(minAlignedSpanSecOverride)
-    : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_ALIGNED_SPAN_SEC : MIN_VERIFIED_ALIGNED_SPAN_SEC);
+    : (isShort ? 4.2 : ((useCompilationGate || useWindowlessCompilation) ? MIN_COMPILATION_ALIGNED_SPAN_SEC : MIN_VERIFIED_ALIGNED_SPAN_SEC));
   const commonOpts = {
     sourceDates,
     publishedOn,
@@ -701,9 +702,16 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     isCompilation: calWin.isCompilation,
     windowStart: calWin.startDate,
     windowEnd: calWin.endDate,
-    minDistinctGrams: 8,
-    minAlignedCues: 2,
-    minAlignedSpanSec: 3,
+    ...(isShort ? {
+      minCueGapSeconds: 1.5,
+      minDistinctGrams: 8,
+      minAlignedCues: 1,
+      minAlignedSpanSec: 1.5,
+    } : {
+      minDistinctGrams: 8,
+      minAlignedCues: 2,
+      minAlignedSpanSec: 3,
+    }),
   };
 
   const excludedRanges = [];
@@ -747,8 +755,9 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     agg.clusterDistinctGrams += best.clusterDistinctGrams;
     agg.alignedSpanSec = Number((agg.alignedSpanSec + best.alignedSpanSec).toFixed(2));
     agg.intervals.push(...best.intervals);
+    const exclPad = isShort ? 0.1 : 4;
     for (const iv of best.intervals) {
-      excludedRanges.push([Math.max(0, iv.editStartSec - 4), iv.editEndSec + 4]);
+      excludedRanges.push([Math.max(0, iv.editStartSec - exclPad), iv.editEndSec + exclPad]);
     }
   }
 
@@ -772,7 +781,8 @@ export function extractDisjointAlignedMatches(editCues, invertedGrams, {
     .map((agg) => {
       const { _strongestSceneGrams, ...rest } = agg;
       // A strong video-level match can still contain an unrelated one-line seek target.
-      let pickedIntervals = agg.intervals.filter(iv => iv.hits >= 2 && iv.supported);
+      // For jump-cut Shorts, accept supported 1-cue intervals (already >= MIN_SEEK_DISTINCT_GRAMS).
+      let pickedIntervals = agg.intervals.filter((iv) => (isShort ? iv.supported : (iv.hits >= 2 && iv.supported)));
       if (maxIntervalsPerSource > 0 && pickedIntervals.length > maxIntervalsPerSource) {
         pickedIntervals.sort((a, b) =>
           (Number(b.hits || 0) - Number(a.hits || 0)) ||
@@ -1735,20 +1745,133 @@ function captionCandidates(edit, replays, replayBroadcastMap, localOriginals, so
   };
 }
 
+export function shiftIsoDate(isoDate, deltaDays) {
+  const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(isoDate || '');
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + Number(deltaDays || 0) * DAY_MS;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Compute an honest VODMatch coverage & tool-availability summary for CLI/API/period UI.
+ * Separates interval-verified edits, date-only confirmed edits, Tier-B inferred edits,
+ * background pending items, adult-restricted unlinked items, and standalone exclusions.
+ */
+export function buildVodmatchHonestSummary(store, {
+  from = null,
+  end = null,
+  runnerBlocked = false,
+  ffmpegAvailable = null,
+  ytDlpAvailable = null,
+  includeShorts = true,
+} = {}) {
+  const db = store?.sqlite;
+  if (!db) return null;
+  const params = [];
+  let whereDate = '';
+  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+    whereDate += ' AND (published_on IS NULL OR published_on >= ?)';
+    params.push(from);
+  }
+  if (end && /^\d{4}-\d{2}-\d{2}$/.test(end)) {
+    whereDate += ' AND (published_on IS NULL OR published_on <= ?)';
+    params.push(end);
+  }
+  const rows = db.prepare(`
+    SELECT video_id, title, video_kind, match_status, playback_status, metadata_json
+    FROM dayline_archive_videos
+    WHERE platform = 'youtube'
+      AND video_kind IN ('youtube_edit', 'youtube_short')
+      AND COALESCE(playback_status, '') <> 'withdrawn'
+      AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
+      ${whereDate}
+  `).all(...params);
+  const ivRows = db.prepare(`
+    SELECT DISTINCT edit_video_id
+    FROM dayline_vodmatch_intervals
+    WHERE edit_platform = 'youtube' AND status = 'verified'
+  `).all();
+  const hasInterval = new Set(ivRows.map((r) => r.edit_video_id).filter(Boolean));
+
+  let confirmedPreciseCount = 0;
+  let confirmedBroadcastOnlyCount = 0;
+  let inferredBroadcastCount = 0;
+  let pendingBackgroundCount = 0;
+  let adultRestrictedUnlinkedCount = 0;
+  let standaloneExcludedCount = 0;
+  let totalEvaluated = 0;
+
+  for (const r of rows) {
+    let meta = {};
+    try { meta = JSON.parse(r.metadata_json || '{}'); } catch { meta = {}; }
+    const isShort = r.video_kind === 'youtube_short' || Boolean(meta.isShort);
+    if (isShort && !includeShorts) continue;
+    totalEvaluated += 1;
+    const status = String(r.match_status || 'unmatched');
+    const isStandalone = Boolean(meta.agentStandaloneLocked || EXPLICIT_STANDALONE_TITLE_RE.test(String(r.title || '')));
+    if (isStandalone && !['verified', 'verified_broadcast', 'multi_broadcast', 'inferred'].includes(status)) {
+      standaloneExcludedCount += 1;
+      continue;
+    }
+    if (hasInterval.has(r.video_id) && ['verified', 'verified_broadcast', 'multi_broadcast'].includes(status)) {
+      confirmedPreciseCount += 1;
+    } else if (['verified', 'verified_broadcast', 'multi_broadcast'].includes(status)) {
+      confirmedBroadcastOnlyCount += 1;
+    } else if (status === 'inferred') {
+      inferredBroadcastCount += 1;
+    } else if (meta.audioUnavailableReason === 'adult_vod_anonymous_audio_unavailable') {
+      adultRestrictedUnlinkedCount += 1;
+    } else if (r.playback_status === 'playable' && !meta.managerLocked) {
+      pendingBackgroundCount += 1;
+    }
+  }
+
+  const tools = {
+    ffmpeg: ffmpegAvailable === null ? null : Boolean(ffmpegAvailable),
+    ytDlp: ytDlpAvailable === null ? null : Boolean(ytDlpAvailable),
+    vttCooldown: Boolean(runnerBlocked),
+  };
+  const parts = [
+    `정밀 구간 확정 ${confirmedPreciseCount}편`,
+    ...(confirmedBroadcastOnlyCount > 0 ? [`원방송 확정 ${confirmedBroadcastOnlyCount}편`] : []),
+    `추정 원방송 ${inferredBroadcastCount}편`,
+    ...(pendingBackgroundCount > 0 ? [`${runnerBlocked ? '자막 제한·예산으로 백그라운드 대기' : '백그라운드 대기'} ${pendingBackgroundCount}편`] : []),
+    ...(adultRestrictedUnlinkedCount > 0 ? [`19+ 익명 오디오 불가 ${adultRestrictedUnlinkedCount}편`] : []),
+  ];
+  if (tools.ffmpeg !== null || tools.ytDlp !== null) {
+    const ff = tools.ffmpeg === null ? '?' : (tools.ffmpeg ? 'O' : 'X');
+    const yd = tools.ytDlp === null ? '?' : (tools.ytDlp ? 'O' : 'X');
+    parts.push(`도구(ffmpeg ${ff}·yt-dlp ${yd})`);
+  }
+  return {
+    totalEvaluated,
+    confirmedPreciseCount,
+    confirmedBroadcastOnlyCount,
+    inferredBroadcastCount,
+    pendingBackgroundCount,
+    adultRestrictedUnlinkedCount,
+    standaloneExcludedCount,
+    tools,
+    summaryKo: parts.join(' · '),
+  };
+}
+
 export async function runRecapCaptions(workspaceDir, {
   from, end, nowMs, rootDir, fetchFn, runner, toolsDir, resume = false, automatic = false, sweepStartedAt,
   includeReviewEdits = false, reviewedEditIds, hostHeldHintsByEditId = null, restrictedVideoIds = [], youtubeCacheDir,
+  enableAudio = true, maxAudioSources = 8, audioCacheDir = '', noToolDownloads = false,
 } = {}) {
   const result = await runVodMatchVtt(workspaceDir, {
-    rootDir, nowMs, fetch: fetchFn,
-    recapWindow: { from, end, resume, automatic, sweepStartedAt, runner, toolsDir, includeReviewEdits, reviewedEditIds, hostHeldHintsByEditId, restrictedVideoIds, youtubeCacheDir },
+    rootDir, nowMs, fetch: fetchFn, enableAudio, maxAudioSources, audioCacheDir,
+    recapWindow: { from, end, resume, automatic, sweepStartedAt, runner, toolsDir, includeReviewEdits, reviewedEditIds, hostHeldHintsByEditId, restrictedVideoIds, youtubeCacheDir, noToolDownloads },
     skipDownload: true, incremental: true,
   });
   const warnings = [];
   if (result.sourceChanged) warnings.push('자막을 대조하는 중에 기록이 변경되어 남은 연결을 보류했습니다.');
-  if (result.runnerBlocked && fetchFn !== null) warnings.push('공개 자막 요청이 제한되어 추가 조회를 멈췄습니다. 확보한 자막은 대조에 사용했습니다.');
+  if (result.runnerBlocked && fetchFn !== null) warnings.push('공개 자막 요청이 제한되어 추가 조회를 멈추고 오디오 대조 경로를 우선 사용합니다.');
   if (result.editsWithoutOriginal) warnings.push(`원방송과 대조할 수 있는 다시보기나 저장된 원본 자막이 없는 편집본이 ${result.editsWithoutOriginal}편입니다.`);
   if (result.editsAwaitingCaptions) warnings.push(`편집본 ${result.editsAwaitingCaptions}편의 자막 조회가 남았습니다. 다음 수집에서 저장된 자막을 재사용합니다.`);
+  if (result.vodmatchSummary?.summaryKo) warnings.push(result.vodmatchSummary.summaryKo);
   if (result.editsEvaluated > result.alignedEdits) {
     warnings.push(`대조 대상 편집본 ${result.editsEvaluated}편 중 자막 확보 ${result.editsWithCaptions}편, 원본 자막 대조 ${result.editsWithSources}편, 자막으로 확정 ${result.alignedEdits}편입니다.`);
   }
@@ -1782,6 +1905,7 @@ export async function runVodMatchVtt(workspaceDir, {
   const lookbackMonths = Math.max(1, Number(months) || 12);
   const lookbackDays = lookbackMonths === 12 ? EXTENDED_STAGE_LOOKBACK_DAYS : Math.round(lookbackMonths * 30.5);
   const minDate = recapWindow?.from || new Date(nowMs + 9 * 3_600_000 - lookbackDays * DAY_MS).toISOString().slice(0, 10);
+  const sourceMinDate = shiftIsoDate(minDate, -45);
   const attemptLedger = (incremental || !vttByVideoId) ? await readVttAttemptLedger(vttCacheDir) : {};
   let ledgerDirty = false;
   let runnerBlocked = Boolean(
@@ -1859,18 +1983,21 @@ export async function runVodMatchVtt(workspaceDir, {
   try {
     const startVersion = recapWindow && store.sqlite.prepare('PRAGMA data_version').get().data_version;
     let includeShorts = true;
+    let youtubeVodChannelId = '';
     try {
       const cfgRaw = await readFile(paths.configPath, 'utf8');
       const cfg = JSON.parse(cfgRaw || '{}');
       if (cfg?.streamer?.includeShorts === false) includeShorts = false;
+      youtubeVodChannelId = String(cfg?.streamer?.youtubeVodChannelId || '').trim();
     } catch {
       includeShorts = true;
+      youtubeVodChannelId = '';
     }
-    const [{ results: recordRows }, { results: videoRows }, { results: existingRelRows }, { results: existingIvVideoRows }] = await Promise.all([
+    const [{ results: recordRows }, { results: videoRows }, { results: existingRelRows }, { results: existingIvVideoRows }, { results: chzzkVideoRows }, { results: obsRows }] = await Promise.all([
       store.DB.prepare(
         `SELECT source, record_id, local_date, start_at, end_at, title, category, details_json
          FROM broadcast_records WHERE local_date >= ? AND ended_ms <= ? ORDER BY local_date DESC`
-      ).bind(minDate, nowMs).all(),
+      ).bind(sourceMinDate, nowMs).all(),
       store.DB.prepare(
         `SELECT platform, video_id, channel_id, title, published_on, metadata_json, video_kind, match_status, playback_status
          FROM dayline_archive_videos
@@ -1880,15 +2007,33 @@ export async function runVodMatchVtt(workspaceDir, {
            AND (published_on IS NULL OR published_on >= ?)
            AND (? IS NULL OR published_on <= ?)
          ORDER BY published_on DESC`
-      ).bind(minDate, recapWindow?.end ?? null, recapWindow?.end ?? null).all(),
+      ).bind(sourceMinDate, recapWindow?.end ?? null, recapWindow?.end ?? null).all(),
       store.DB.prepare(
         `SELECT video_id, local_date, relation, evidence FROM dayline_archive_relations WHERE platform = 'youtube'`
       ).all(),
       store.DB.prepare(
         `SELECT DISTINCT edit_video_id FROM dayline_vodmatch_intervals WHERE edit_platform = 'youtube' AND status = 'verified'`
       ).all(),
+      store.DB.prepare(
+        `SELECT video_id, playback_status, metadata_json FROM dayline_archive_videos WHERE platform = 'chzzk'`
+      ).all(),
+      store.DB.prepare(
+        `SELECT video_id, MAX(COALESCE(view_count, 0)) AS view_count FROM dayline_video_observations WHERE platform = 'youtube' GROUP BY video_id`
+      ).all(),
     ]);
     const hasVerifiedIntervalSet = new Set((existingIvVideoRows || []).map((r) => r.edit_video_id).filter(Boolean));
+    const restrictedChzzkVodSet = new Set();
+    for (const cv of chzzkVideoRows || []) {
+      let cMeta = {};
+      try { cMeta = JSON.parse(cv.metadata_json || '{}'); } catch { cMeta = {}; }
+      if (cv.playback_status === 'restricted' || cMeta.adult === true || Number(cMeta.ageLimit || 0) > 0) {
+        restrictedChzzkVodSet.add(String(cv.video_id));
+      }
+    }
+    const videoViewCountMap = new Map();
+    for (const o of obsRows || []) {
+      if (o?.video_id) videoViewCountMap.set(String(o.video_id), Number(o.view_count || 0) || 0);
+    }
 
     const broadcasts = (recordRows || []).map((r) => {
       let details = {};
@@ -1906,6 +2051,7 @@ export async function runVodMatchVtt(workspaceDir, {
           !details.managerLocked && !details.withdrawn,
         broadcastKey: details.broadcastId || (vodId ? `chzzk:${vodId}` : `record:${r.source}:${r.record_id}`),
         vodId,
+        adult: Boolean(details.adult === true || Number(details.ageLimit || 0) > 0 || (vodId && restrictedChzzkVodSet.has(vodId))),
         date: r.local_date,
         startAt: r.start_at,
         clockKnown: details.clockKnown !== false && details.startAtApproximate !== true,
@@ -1943,10 +2089,14 @@ export async function runVodMatchVtt(workspaceDir, {
         videoKind: v.video_kind || (meta.isShort ? 'youtube_short' : 'youtube_edit'),
         matchStatus: v.match_status || 'unmatched',
         playbackStatus: v.playback_status,
+        viewCount: videoViewCountMap.get(v.video_id) || Number(meta.viewCount || 0) || 0,
         meta,
       };
       if (item.videoKind === 'youtube_full_replay' || item.videoKind === 'full_replay') {
         replays.push(item);
+      } else if (item.publishedOn && item.publishedOn < minDate) {
+        // Only source replays are padded back to sourceMinDate (minDate - 45d); out-of-window edits stay untouched.
+        continue;
       } else if (item.videoKind === 'youtube_edit' && !meta.isShort) {
         item.isShort = false;
         edits.push(item);
@@ -2247,6 +2397,10 @@ export async function runVodMatchVtt(workspaceDir, {
           if (matchStatus === 'held' && recapWindow?.reviewedEditIds?.has(videoId)) return true;
           return !['verified', 'verified_broadcast', 'multi_broadcast', 'held'].includes(matchStatus) &&
             !links.some(r => r.relation === 'broadcast_edit');
+        }
+        // Keep Tier-B inferred Shorts and adult-VOD edits eligible for upgrade to verified VTT/audio matches.
+        if (['short_unique_window_inferred', 'adult_vod_clue_inferred'].includes(String(meta.matchProof || ''))) {
+          return playbackStatus === 'playable' && !meta.agentStandaloneLocked;
         }
         if (!recapWindow || playbackStatus !== 'playable' || meta.agentStandaloneLocked || meta.matchProof !== 'chapter_context' ||
             meta.videoId !== videoId || meta.matchStatus !== matchStatus || meta.verifiedIntervals?.length ||
@@ -2556,6 +2710,7 @@ export async function runVodMatchVtt(workspaceDir, {
       categoryConflict: 0,
       noLinkedReplayForBroadcast: 0,
       unplayableEdit: 0,
+      adultVodAnonymousAudioUnavailable: 0,
     };
     const editJobsMap = new Map();
     const editsWithoutOriginalReasonsMap = new Map();
@@ -3051,6 +3206,12 @@ export async function runVodMatchVtt(workspaceDir, {
     let pendingNominatedEditsCount = 0;
     const captionHintsByEdit = new Map();
     const vttAlignedEditIdSet = new Set();
+    const vttIntervalOnlyEditIdSet = new Set();
+    for (const e of edits) {
+      if (e.meta?.vodmatchIntervalOnly || e.meta?.matchProof === 'vtt_interval_only_needs_episode_review' || hasVerifiedIntervalSet.has(e.videoId)) {
+        vttIntervalOnlyEditIdSet.add(e.videoId);
+      }
+    }
 
     for (const item of indexedEdits(activeEditItems, sourceCuesByKey, sourceMetaByKey, recapWindow)) {
       const { edit, editCues, calWin, compilationEdit, knownDatesOnly, grams, index, primary, older } = item;
@@ -3077,13 +3238,14 @@ export async function runVodMatchVtt(workspaceDir, {
           sourceDates,
           publishedOn: edit.publishedOn,
           title: edit.title,
+          isShort: isShortEdit,
           maxMatches: isShortEdit ? 2 : (compilationEdit ? 8 : 6),
           rejectTies: Boolean(recapWindow || isShortEdit),
           broadcastKeys,
           ...(isShortEdit ? {
-            minDistinctGramsOverride: MIN_SHORT_DISTINCT_GRAMS,
+            minDistinctGramsOverride: 20,
             minAlignedCuesOverride: 2,
-            minAlignedSpanSecOverride: 5,
+            minAlignedSpanSecOverride: 4.2,
           } : isTargetedLocal ? {
             minDistinctGramsOverride: MIN_TARGETED_LOCAL_DISTINCT_GRAMS,
             minAlignedCuesOverride: MIN_TARGETED_LOCAL_ALIGNED_CUES,
@@ -3098,22 +3260,29 @@ export async function runVodMatchVtt(workspaceDir, {
       let accepted = runStage(primary);
       if (!accepted.length && older.size) accepted = runStage(older);
       if (isShortEdit) {
+        let shortRival = null;
         if (accepted.length > 1) {
           const top1 = accepted[0];
           const top2 = accepted[1];
           const k1 = top1.meta?.broadcast?.broadcastKey || top1.broadcastDate;
           const k2 = top2.meta?.broadcast?.broadcastKey || top2.broadcastDate;
-          if (k1 !== k2 && top1.clusterDistinctGrams < top2.clusterDistinctGrams * 1.35) {
-            accepted = [];
+          if (k1 !== k2) {
+            if (top1.clusterDistinctGrams < top2.clusterDistinctGrams * 1.4) {
+              accepted = [];
+            } else {
+              shortRival = top2;
+              accepted = [top1];
+            }
           } else {
             accepted = [top1];
           }
         }
-        // Standard Short gate: 3+ cues / 24g / 7s. Allow 2-cue burst only with >=26g / 5s & 2x runner-up dominance (already tie-filtered).
+        // Jump-cut Short gate: 3+ cues / 20g / 6.0s span (1.4x rival dominance), OR
+        // 2-cue burst with >=26g / 4.2s span and 1.8x rival dominance.
         accepted = accepted.filter((m) => {
           const cuesCnt = Number(m.nonOverlappingCues || 0);
-          if (cuesCnt >= MIN_SHORT_ALIGNED_CUES && m.alignedSpanSec >= MIN_SHORT_ALIGNED_SPAN_SEC) return true;
-          if (cuesCnt === 2 && m.clusterDistinctGrams >= 26 && m.alignedSpanSec >= 5.0) return true;
+          if (cuesCnt >= 3 && m.clusterDistinctGrams >= 20 && m.alignedSpanSec >= 6.0) return true;
+          if (cuesCnt >= 2 && m.clusterDistinctGrams >= 26 && m.alignedSpanSec >= 4.2 && (!shortRival || m.clusterDistinctGrams >= shortRival.clusterDistinctGrams * 1.8)) return true;
           return false;
         });
       } else {
@@ -3291,6 +3460,13 @@ export async function runVodMatchVtt(workspaceDir, {
             WHERE platform='youtube' AND video_id=? AND relation='broadcast_edit' AND local_date=? AND evidence=?`)
             .run(edit.videoId, prior.local_date, prior.evidence);
         }
+        if (episodeMatches.length > 0 && touchedDates.size > 0 && ['short_unique_window_inferred', 'adult_vod_clue_inferred'].includes(String(edit.meta?.matchProof || ''))) {
+          for (const staleRel of (relByVideo.get(edit.videoId) || []).filter((r) => r.relation === 'broadcast_edit' && !touchedDates.has(r.local_date) && /strict_vodmatch_lite:(short_unique_window_inferred|adult_vod_clue_inferred)/.test(String(r.evidence || '')))) {
+            store.sqlite.prepare(`DELETE FROM dayline_archive_relations
+              WHERE platform='youtube' AND video_id=? AND relation='broadcast_edit' AND local_date=? AND evidence=?`)
+              .run(edit.videoId, staleRel.local_date, staleRel.evidence);
+          }
+        }
         for (const m of uniqueAccepted) {
           const meta = m.meta;
           const linkedDate = meta?.broadcast?.date || m.broadcastDate || '';
@@ -3378,9 +3554,10 @@ export async function runVodMatchVtt(workspaceDir, {
 
           // Preserve Tier 3 distinction: mixed verified_session + inferred_session compilations MUST keep
           // whole-edit match_status = 'inferred' while each relation/interval row retains its exact provenance.
-          const previousDates = !prior && Array.isArray(edit.meta.broadcastDates) ? edit.meta.broadcastDates : [];
+          const isTierBInferredPrev = ['short_unique_window_inferred', 'adult_vod_clue_inferred'].includes(String(edit.meta?.matchProof || ''));
+          const previousDates = !prior && !isTierBInferredPrev && Array.isArray(edit.meta.broadcastDates) ? edit.meta.broadcastDates : [];
           const mergedDates = [...new Set([...previousDates, ...touchedDates.keys()])].sort();
-          const previousKeys = !prior && isTargetedLocal && Array.isArray(edit.meta.broadcastKeys) ? edit.meta.broadcastKeys : [];
+          const previousKeys = !prior && !isTierBInferredPrev && isTargetedLocal && Array.isArray(edit.meta.broadcastKeys) ? edit.meta.broadcastKeys : [];
           const mergedKeys = [...new Set([...(partial?.keys || []), ...previousKeys, ...episodeBroadcastKeys])];
           const statusVal = effSessionVerified
             ? ((mergedKeys.length > 1 || mergedDates.length > 1 || compilationEdit) ? 'multi_broadcast' : 'verified_broadcast')
@@ -3407,6 +3584,7 @@ export async function runVodMatchVtt(workspaceDir, {
         } else if (!priorHasEpisodeRel) {
           // Fact A + Fact B verified, Fact C representative episode attribution NOT auto-adopted:
           // preserve intervals (`interval_only_clip`) without writing representative episode dates.
+          vttIntervalOnlyEditIdSet.add(edit.videoId);
           const nextMeta = { ...edit.meta };
           delete nextMeta.broadcastDates;
           delete nextMeta.broadcastKeys;
@@ -3472,26 +3650,88 @@ export async function runVodMatchVtt(workspaceDir, {
       await writeVttAttemptLedger(vttCacheDir, attemptLedger).catch(() => {});
     }
 
-    // Stage 2: Pure-JS 8 kHz spectral+PCM audio matcher for remaining unmatched edits & Shorts.
+    // Stage 2: Pure-JS 8 kHz spectral+PCM audio matcher for remaining unmatched & caption-blocked edits/Shorts.
+    // Unlocks in recapWindow whenever tool downloads are permitted (even though runRecapCaptions sets skipDownload:true for its caption loop).
     let audioAlignedEdits = 0;
     let audioIntervalsAdded = 0;
-    if (!vttByVideoId && !recapWindow && enableAudio !== false && maxAudioSources > 0 && await probeFfmpegAvailable()) {
+    const adultAudioUnavailableByEdit = new Map();
+    const allowStage2Audio = !vttByVideoId
+      && enableAudio !== false
+      && maxAudioSources > 0
+      && (recapWindow ? (typeof fetch === 'function' && !recapWindow.noToolDownloads) : !skipDownload);
+    const effMaxAudioSources = recapWindow
+      ? (recapWindow.automatic ? Math.min(4, maxAudioSources) : Math.min(8, maxAudioSources))
+      : maxAudioSources;
+    const ffmpegAvailable = allowStage2Audio ? await probeFfmpegAvailable() : await probeFfmpegAvailable().catch(() => false);
+    const audioYtDlp = (allowStage2Audio || !recapWindow)
+      ? (ytDlpBin || (recapWindow?.runner ? recapWindow.runner : await installedYtDlp().catch(() => '')))
+      : '';
+    if (allowStage2Audio && ffmpegAvailable) {
       const effAudioCacheDir = audioCacheDir || join(paths.stateDir, 'audio-desc-cache');
-      const audioYtDlp = ytDlpBin || await installedYtDlp().catch(() => '');
+      const cachedSourceKeySet = new Set();
+      try {
+        const cacheFiles = await readdir(effAudioCacheDir);
+        for (const f of cacheFiles) {
+          const m = f.match(/^(youtube|chzzk)-([A-Za-z0-9_-]+)\.v1\.bin$/);
+          if (m) cachedSourceKeySet.add(`${m[1]}:${m[2]}`);
+        }
+      } catch {
+        // Optional cache dir may not exist yet.
+      }
+      // Build fast map of broadcastKey -> playable linked YouTube replay IDs so Chzzk-only broadcasts route to Chzzk 144p MP4 directly.
+      const linkedPlayableYtReplayBks = new Set();
+      for (const rep of replays) {
+        if (rep.playbackStatus !== 'playable') continue;
+        const bList = replayBroadcastsMap.get(rep.videoId) || (replayBroadcastMap.get(rep.videoId) ? [replayBroadcastMap.get(rep.videoId)] : []);
+        for (const b of bList) {
+          if (b?.broadcastKey) linkedPlayableYtReplayBks.add(b.broadcastKey);
+        }
+      }
+      const chzzkOnlyMode = !youtubeVodChannelId || linkedPlayableYtReplayBks.size === 0;
+      const tokenizeForAudioRank = (text) => new Set(
+        String(text || '')
+          .normalize('NFKC')
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+          .split(/\s+/)
+          .filter((t) => t.length >= 2),
+      );
+
       let audioSourceDownloads = 0;
-      let audioQueryDownloads = 0;
-      const maxAudioQueries = maxAudioSources * 2;
+      let audioLongQueryDownloads = 0;
+      let audioShortQueryDownloads = 0;
+      const maxAudioLongQueries = effMaxAudioSources * 2;
+      const maxAudioShortQueries = effMaxAudioSources * 4;
       const srcDescCache = new Map();
-      const getAudioSource = async (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session') => {
+      const setBoundedSrcCache = (key, val) => {
+        if (srcDescCache.has(key)) srcDescCache.delete(key);
+        else if (srcDescCache.size >= 20) srcDescCache.delete(srcDescCache.keys().next().value);
+        srcDescCache.set(key, val);
+      };
+      const getAudioSource = async (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session', { cacheOnly = false } = {}) => {
         const sk = `${srcPlatform}:${srcVideoId}`;
-        if (srcDescCache.has(sk)) return srcDescCache.get(sk);
+        if (srcDescCache.has(sk)) {
+          const existing = srcDescCache.get(sk);
+          setBoundedSrcCache(sk, existing);
+          return existing;
+        }
         let desc = await readCachedAudioDescriptors(effAudioCacheDir, srcPlatform, srcVideoId);
         if (!desc) {
-          if (audioSourceDownloads >= maxAudioSources) return null;
+          if (cacheOnly) return null;
+          if (audioSourceDownloads >= effMaxAudioSources) return null;
           if (srcPlatform === 'youtube' && !audioYtDlp) return null;
           audioSourceDownloads += 1;
           const res = await ensureAudioDescriptors({ platform: srcPlatform, videoId: srcVideoId, cacheDir: effAudioCacheDir, ytDlpBin: audioYtDlp });
-          if (!res?.ok || !res.desc) { srcDescCache.set(sk, null); return null; }
+          if (!res?.ok || !res.desc) {
+            if (res?.reason === 'adult_vod_anonymous_audio_unavailable') {
+              const failObj = { _unavailableReason: 'adult_vod_anonymous_audio_unavailable' };
+              setBoundedSrcCache(sk, failObj);
+              return failObj;
+            }
+            setBoundedSrcCache(sk, null);
+            return null;
+          }
+          cachedSourceKeySet.add(sk);
           desc = res.desc;
         }
         const entry = {
@@ -3505,77 +3745,187 @@ export async function runVodMatchVtt(workspaceDir, {
           desc,
           index: buildAudioShingleIndex(desc),
         };
-        srcDescCache.set(sk, entry);
+        setBoundedSrcCache(sk, entry);
         return entry;
       };
 
       const remainingCandidates = unmatchedEdits.filter((e) =>
         !vttAlignedEditIdSet.has(e.videoId)
+        && !(vttIntervalOnlyEditIdSet.has(e.videoId) && !captionHintsByEdit.has(e.videoId))
         && !partials.has(e.videoId)
         && e.playbackStatus === 'playable'
         && !EXPLICIT_STANDALONE_TITLE_RE.test(String(e.title || '')),
       );
-      const hintLongEdits = remainingCandidates.filter((e) => !e.isShort && captionHintsByEdit.has(e.videoId));
-      const hintShortEdits = remainingCandidates.filter((e) => e.isShort && captionHintsByEdit.has(e.videoId)).slice(0, 6);
-      const noVttLongEdits = remainingCandidates.filter((e) => !e.isShort && !captionHintsByEdit.has(e.videoId)).slice(0, 12);
-      const recentShortEdits = remainingCandidates.filter((e) => e.isShort && !captionHintsByEdit.has(e.videoId)).slice(0, 4);
-      const audioQueue = [...hintLongEdits, ...hintShortEdits, ...noVttLongEdits, ...recentShortEdits];
+      const sortAudioQueue = (a, b) =>
+        (Number(b.viewCount || 0) - Number(a.viewCount || 0))
+        || String(b.publishedOn || '').localeCompare(String(a.publishedOn || ''));
+      const hintLongEdits = remainingCandidates.filter((e) => !e.isShort && captionHintsByEdit.has(e.videoId)).sort(sortAudioQueue);
+      const targetedLongEdits = remainingCandidates.filter((e) => !e.isShort && !captionHintsByEdit.has(e.videoId) && targetedEditDatesMap.has(e.videoId)).sort(sortAudioQueue);
+      const hintShortEdits = remainingCandidates.filter((e) => e.isShort && captionHintsByEdit.has(e.videoId)).sort(sortAudioQueue);
+      const noVttLongEdits = remainingCandidates.filter((e) => !e.isShort && !captionHintsByEdit.has(e.videoId) && !targetedEditDatesMap.has(e.videoId)).sort(sortAudioQueue);
+      const remainingShortEdits = remainingCandidates.filter((e) => e.isShort && !captionHintsByEdit.has(e.videoId)).sort(sortAudioQueue);
+      const audioQueue = [...hintLongEdits, ...targetedLongEdits, ...hintShortEdits, ...noVttLongEdits, ...remainingShortEdits];
 
       for (const edit of audioQueue) {
         const hints = captionHintsByEdit.get(edit.videoId) || [];
+        const calWin = parseCompilationCalendarWindow(edit.title, edit.publishedOn);
+        const isComp = Boolean(calWin.isCompilation || /모음|총정리|결산|하이라이트|핫클립|compilation/i.test(String(edit.title || '')));
+        const maxLag = edit.isShort ? 21 : (isComp ? 60 : 45);
+        const editTokens = tokenizeForAudioRank(edit.title);
+        const editJob = editJobsMap.get(edit.videoId);
+        const nomBkSet = new Set([
+          ...(editJob?.nominatedBroadcastKeys || []),
+          ...(editJob?.secondaryBroadcastKeys || []),
+        ]);
+        const targetedDates = targetedEditDatesMap.get(edit.videoId) || null;
+        const inEditWindow = (b) => {
+          if (!b?.date || startsAfterUpload(edit, b)) return false;
+          if (targetedDates && targetedDates.size > 0 && targetedDates.has(b.date)) return true;
+          if (calWin.isCompilation && calWin.startDate && calWin.endDate) {
+            return b.date >= calWin.startDate && b.date <= calWin.endDate;
+          }
+          const diff = dateDiffDays(edit.publishedOn, b.date);
+          return diff != null && diff >= 0 && diff <= maxLag;
+        };
+
         const candRefs = [];
         const seenRef = new Set();
-        const pushRef = (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session') => {
+        let sawAdultBlockedBroadcast = false;
+        const pushRef = (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session', baseScore = 0) => {
           if (!srcVideoId || !broadcast?.date) return;
           const k = `${srcPlatform}:${srcVideoId}`;
           if (seenRef.has(k)) return;
           seenRef.add(k);
-          candRefs.push({ srcPlatform, srcVideoId, broadcast, replayTier });
+          const lag = dateDiffDays(edit.publishedOn, broadcast.date);
+          const bTokens = tokenizeForAudioRank(`${broadcast.title || ''} ${(broadcast.categories || []).join(' ')}`);
+          let overlap = 0;
+          for (const tok of editTokens) if (bTokens.has(tok)) overlap += 1;
+          const gameCatHit = (broadcast.categories || []).some((cat) => {
+            const c = String(cat || '').trim().toLowerCase();
+            return c && c.length >= 2 && String(edit.title || '').toLowerCase().includes(c);
+          });
+          const nomBoost = nomBkSet.has(broadcast.broadcastKey) ? 60 : 0;
+          const tgtBoost = targetedDates?.has(broadcast.date) ? 50 : 0;
+          const lagBoost = (lag != null && lag >= 0 && lag <= 7) ? (14 - lag) : 0;
+          const tightLagBoost = (lag != null && lag >= 0 && lag <= 3) ? (24 - lag * 6) : 0;
+          const isCached = cachedSourceKeySet.has(k);
+          let vttPriorityAdj = 0;
+          if (!isCached && hasCachedVtt(edit.videoId) && !hints.length && srcPlatform === 'youtube') {
+            vttPriorityAdj = hasCachedVtt(srcVideoId) ? -45 : 55;
+          }
+          const rankScore = baseScore + nomBoost + tgtBoost + (gameCatHit ? 35 : 0) + Math.min(30, overlap * 10) + lagBoost + tightLagBoost + vttPriorityAdj;
+          candRefs.push({ srcPlatform, srcVideoId, broadcast, replayTier, key: k, rankScore, cached: isCached });
         };
         for (const h of hints) {
           if (h.meta?.sourcePlatform && h.meta?.sourceVideoId && h.meta?.broadcast) {
-            pushRef(h.meta.sourcePlatform, h.meta.sourceVideoId, h.meta.broadcast, h.meta.replayAttributionTier || 'verified_session');
+            pushRef(h.meta.sourcePlatform, h.meta.sourceVideoId, h.meta.broadcast, h.meta.replayAttributionTier || 'verified_session', 200);
           }
         }
-        if (!hints.length && edit.publishedOn) {
-          const maxLag = edit.isShort ? 14 : 45;
-          const job = editJobsMap.get(edit.videoId);
-          for (const s of (job?.sources || []).slice(0, 3)) {
-            const b = replayBroadcastMap.get(s.replay.videoId);
-            if (b) pushRef('youtube', s.replay.videoId, b, replayAttributionTierMap.get(s.replay.videoId) || 'verified_session');
-          }
-          if (!candRefs.length) {
-            for (const b of eligibleBroadcasts) {
-              if (!b.vodId || !b.date || startsAfterUpload(edit, b)) continue;
-              const diff = dateDiffDays(edit.publishedOn, b.date);
-              if (diff != null && diff >= 0 && diff <= maxLag) pushRef('chzzk', b.vodId, b, 'verified_session');
-              if (candRefs.length >= 3) break;
-            }
+        // Include all YouTube replay candidates in causal range (hinted/nominated first).
+        for (const s of (editJob?.sources || [])) {
+          const b = replayBroadcastMap.get(s.replay.videoId);
+          if (b && inEditWindow(b)) {
+            pushRef('youtube', s.replay.videoId, b, replayAttributionTierMap.get(s.replay.videoId) || 'verified_session', Number(s.priority || 0));
           }
         }
-        if (!candRefs.length) continue;
+        // Sweep ALL causal broadcasts with cached YouTube replays (even beyond editJob.sources cap).
+        for (const rep of replays) {
+          const rk = `youtube:${rep.videoId}`;
+          if (!cachedSourceKeySet.has(rk)) continue;
+          const b = replayBroadcastMap.get(rep.videoId);
+          if (b && inEditWindow(b)) {
+            pushRef('youtube', rep.videoId, b, replayAttributionTierMap.get(rep.videoId) || 'verified_session', 10);
+          }
+        }
+        // Always include Chzzk 144p MP4 candidates whenever youtubeVodChannelId is absent,
+        // the broadcast lacks a linked playable YouTube replay, or a Chzzk descriptor is already cached.
+        for (const b of eligibleBroadcasts) {
+          if (!b.vodId || !inEditWindow(b)) continue;
+          const hasPlayableYt = linkedPlayableYtReplayBks.has(b.broadcastKey);
+          const ck = `chzzk:${b.vodId}`;
+          if (b.adult) {
+            if (!hasPlayableYt) sawAdultBlockedBroadcast = true;
+            continue;
+          }
+          if (chzzkOnlyMode || !hasPlayableYt || cachedSourceKeySet.has(ck) || targetedDates?.has(b.date)) {
+            pushRef('chzzk', b.vodId, b, 'verified_session', chzzkOnlyMode || !hasPlayableYt ? 25 : 5);
+          }
+        }
+        if (!candRefs.length) {
+          if (sawAdultBlockedBroadcast) adultAudioUnavailableByEdit.set(edit.videoId, 'adult_vod_anonymous_audio_unavailable');
+          continue;
+        }
+
+        // Partition into ALL cached descriptors (zero download cost) + ranked uncached downloads (budgeted).
+        const cachedRefs = candRefs.filter((r) => r.cached).sort((a, b) => b.rankScore - a.rankScore);
+        const uncachedRefs = candRefs.filter((r) => !r.cached).sort((a, b) => b.rankScore - a.rankScore);
+        const canDownloadMoreSrc = audioSourceDownloads < effMaxAudioSources;
+        const canDownloadMoreQuery = edit.isShort
+          ? (audioShortQueryDownloads < maxAudioShortQueries)
+          : (audioLongQueryDownloads < maxAudioLongQueries);
+        const canProbeQuery = cachedSourceKeySet.has(`youtube:${edit.videoId}`) || (canDownloadMoreQuery && Boolean(audioYtDlp));
+        if (!cachedRefs.length && (!canDownloadMoreSrc || !uncachedRefs.length)) continue;
+        if (!canProbeQuery) continue;
 
         let qDesc = await readCachedAudioDescriptors(effAudioCacheDir, 'youtube', edit.videoId);
         if (!qDesc) {
-          if (audioQueryDownloads >= maxAudioQueries || !audioYtDlp) continue;
-          audioQueryDownloads += 1;
+          if (!canDownloadMoreQuery || !audioYtDlp) continue;
+          if (edit.isShort) audioShortQueryDownloads += 1;
+          else audioLongQueryDownloads += 1;
           const qRes = await ensureAudioDescriptors({ platform: 'youtube', videoId: edit.videoId, cacheDir: effAudioCacheDir, ytDlpBin: audioYtDlp });
-          if (!qRes?.ok || !qRes.desc) continue;
+          if (!qRes?.ok || !qRes.desc) {
+            if (qRes?.reason === 'adult_vod_anonymous_audio_unavailable') {
+              adultAudioUnavailableByEdit.set(edit.videoId, 'adult_vod_anonymous_audio_unavailable');
+            }
+            continue;
+          }
+          cachedSourceKeySet.add(`youtube:${edit.videoId}`);
           qDesc = qRes.desc;
         }
-        const srcEntries = [];
-        for (const ref of candRefs.slice(0, 3)) {
-          const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier);
-          if (entry) srcEntries.push(entry);
-        }
-        if (!srcEntries.length) continue;
 
-        const audioMode = hints.length > 0 ? 'hybrid' : (edit.isShort ? 'blind_short' : 'blind_edit');
+        const srcEntries = [];
+        // Load 100% of cached causal source descriptors first (no slice truncation).
+        for (const ref of cachedRefs) {
+          const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier, { cacheOnly: true });
+          if (entry && !entry._unavailableReason) srcEntries.push(entry);
+        }
+
+        const audioMode = hints.length > 0 ? 'hybrid' : (targetedDates?.size ? 'targeted' : (edit.isShort ? 'blind_short' : 'blind_edit'));
         const normHints = hints
           .filter((h) => h.meta?.sourcePlatform && h.meta?.sourceVideoId)
           .map((h) => ({ sourceId: `${h.meta.sourcePlatform}:${h.meta.sourceVideoId}`, offsetSeconds: h.offsetSeconds }));
-        const matched = searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort) });
-        if (!matched.length) continue;
+
+        let matched = srcEntries.length
+          ? searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort) })
+          : [];
+
+        // Only spend uncached download budget if the full cached sweep didn't already confirm a match.
+        if (!matched.length && audioSourceDownloads < effMaxAudioSources && uncachedRefs.length > 0) {
+          const prevLen = srcEntries.length;
+          let addedForEdit = 0;
+          const perEditDownloadCap = edit.isShort ? 2 : 4;
+          for (const ref of uncachedRefs) {
+            if (audioSourceDownloads >= effMaxAudioSources || addedForEdit >= perEditDownloadCap) break;
+            const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier, { cacheOnly: false });
+            if (entry?._unavailableReason === 'adult_vod_anonymous_audio_unavailable') {
+              sawAdultBlockedBroadcast = true;
+              continue;
+            }
+            if (entry) {
+              srcEntries.push(entry);
+              addedForEdit += 1;
+            }
+          }
+          if (srcEntries.length > prevLen) {
+            matched = searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort) });
+          }
+        }
+        if (!matched.length) {
+          if (sawAdultBlockedBroadcast && !srcEntries.length) {
+            adultAudioUnavailableByEdit.set(edit.videoId, 'adult_vod_anonymous_audio_unavailable');
+          }
+          continue;
+        }
 
         const touchedDates = new Map();
         const bKeys = new Set();
@@ -3592,7 +3942,7 @@ export async function runVodMatchVtt(workspaceDir, {
             bKeys.add(bId);
             touchedDates.set(
               s.broadcast.date,
-              `target:${bId} audio_spec_aligned (${m.windowCount} windows, mean ${m.meanScore})`,
+              `target:${bId} audio_spec_aligned (${m.windowCount} windows, mean ${m.meanScore}${m.microAnchor ? ', micro3' : ''})`,
             );
             let pickedIvs = m.intervals.slice();
             if (pickedIvs.length > 16) {
@@ -3608,12 +3958,13 @@ export async function runVodMatchVtt(workspaceDir, {
                   (interval_id, edit_platform, edit_video_id, source_platform, source_video_id, broadcast_id,
                    source_id, reference_asset_id, edit_start_sec, edit_end_sec, source_start_sec, source_end_sec,
                    attribution_tier, assembly_job_id, assembly_revision, media_signature, status, updated_at)
-                VALUES (?, 'youtube', ?, ?, ?, ?, 'audio-align', ?, ?, ?, ?, ?, ?, 'cva-dayline-audio', 'audio-spec-v2', ?, 'verified', ?)
+                VALUES (?, 'youtube', ?, ?, ?, ?, 'audio-align', ?, ?, ?, ?, ?, ?, 'cva-dayline-audio', 'audio-spec-v2.5', ?, 'verified', ?)
                 ON CONFLICT(interval_id) DO UPDATE SET
                   broadcast_id = excluded.broadcast_id,
                   edit_end_sec = excluded.edit_end_sec,
                   source_end_sec = excluded.source_end_sec,
                   attribution_tier = excluded.attribution_tier,
+                  assembly_revision = excluded.assembly_revision,
                   status = 'verified',
                   updated_at = excluded.updated_at
               `).bind(
@@ -3628,11 +3979,19 @@ export async function runVodMatchVtt(workspaceDir, {
                 iv.sourceStartSec,
                 iv.sourceEndSec,
                 tier,
-                `audio:wins:${m.windowCount}:score:${m.meanScore}`,
+                `audio:wins:${m.windowCount}:score:${m.meanScore}${m.microAnchor ? ':micro3' : ''}`,
                 nowIso,
               ).run();
               audioIntervalsAdded += 1;
               totalIntervals += 1;
+            }
+          }
+          // Replace any superseded Tier-B inferred relation when audio proves a different broadcast date.
+          if (['short_unique_window_inferred', 'adult_vod_clue_inferred'].includes(String(edit.meta?.matchProof || ''))) {
+            for (const staleRel of (relByVideo.get(edit.videoId) || []).filter((r) => r.relation === 'broadcast_edit' && !touchedDates.has(r.local_date) && /strict_vodmatch_lite:(short_unique_window_inferred|adult_vod_clue_inferred)/.test(String(r.evidence || '')))) {
+              await store.DB.prepare(`DELETE FROM dayline_archive_relations
+                WHERE platform='youtube' AND video_id=? AND relation='broadcast_edit' AND local_date=? AND evidence=?`)
+                .bind(edit.videoId, staleRel.local_date, staleRel.evidence).run();
             }
           }
           for (const [dt, evText] of touchedDates.entries()) {
@@ -3642,7 +4001,9 @@ export async function runVodMatchVtt(workspaceDir, {
               ON CONFLICT(platform, video_id, local_date, relation) DO UPDATE SET evidence = excluded.evidence
             `).bind(edit.videoId, dt, `https://www.youtube.com/watch?v=${edit.videoId}`, evText).run();
           }
-          const mergedDates = [...new Set([...(Array.isArray(edit.meta?.broadcastDates) ? edit.meta.broadcastDates : []), ...touchedDates.keys()])].sort();
+          const isTierBPrev = ['short_unique_window_inferred', 'adult_vod_clue_inferred'].includes(String(edit.meta?.matchProof || ''));
+          const prevDates = isTierBPrev ? [] : (Array.isArray(edit.meta?.broadcastDates) ? edit.meta.broadcastDates : []);
+          const mergedDates = [...new Set([...prevDates, ...touchedDates.keys()])].sort();
           const statusVal = allVerifiedSession
             ? ((bKeys.size > 1 || mergedDates.length > 1) ? 'multi_broadcast' : 'verified_broadcast')
             : 'inferred';
@@ -3655,6 +4016,7 @@ export async function runVodMatchVtt(workspaceDir, {
           };
           delete nextMeta.vodmatchIntervalOnly;
           delete nextMeta.agentStandaloneLocked;
+          delete nextMeta.audioUnavailableReason;
           await store.DB.prepare(
             `UPDATE dayline_archive_videos SET match_status = ?, metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`,
           ).bind(statusVal, JSON.stringify(nextMeta), edit.videoId).run();
@@ -3664,6 +4026,39 @@ export async function runVodMatchVtt(workspaceDir, {
         captionNewlyLinkedSet.add(edit.videoId);
       }
     }
+
+    // Record explicit adult_vod_anonymous_audio_unavailable reason on still-unlinked edits whose causal VOD was adult-restricted.
+    if (adultAudioUnavailableByEdit.size > 0) {
+      let ledgerUpdatedForAdult = false;
+      for (const [vid, reason] of adultAudioUnavailableByEdit.entries()) {
+        if (captionNewlyLinkedSet.has(vid)) continue;
+        withoutOriginalReasons.adultVodAnonymousAudioUnavailable += 1;
+        if (comparisonsMap[vid]) {
+          comparisonsMap[vid].audioUnavailableReason = reason;
+          ledgerUpdatedForAdult = true;
+        }
+        const editObj = edits.find((e) => e.videoId === vid);
+        if (editObj && !['verified', 'verified_broadcast', 'multi_broadcast'].includes(editObj.matchStatus)) {
+          const nextMeta = { ...editObj.meta, audioUnavailableReason: reason };
+          await store.DB.prepare(
+            `UPDATE dayline_archive_videos SET metadata_json = ? WHERE platform = 'youtube' AND video_id = ?`,
+          ).bind(JSON.stringify(nextMeta), vid).run();
+        }
+      }
+      if (ledgerUpdatedForAdult) {
+        attemptLedger._comparisons = comparisonsMap;
+        await writeVttAttemptLedger(vttCacheDir, attemptLedger).catch(() => {});
+      }
+    }
+
+    const vodmatchSummary = buildVodmatchHonestSummary(store, {
+      from: minDate,
+      end: recapWindow?.end || null,
+      runnerBlocked,
+      ffmpegAvailable,
+      ytDlpAvailable: Boolean(audioYtDlp || ytDlpBin),
+      includeShorts,
+    });
 
     const captionSecuredIds = captionTargetIds.filter((id) => hasCachedVtt(id));
     const sourceReplayTargetIds = [...sourceReplayTargetSet];
@@ -3716,6 +4111,7 @@ export async function runVodMatchVtt(workspaceDir, {
       alignedEdits,
       audioAlignedEdits,
       audioIntervalsAdded,
+      vodmatchSummary,
       alignedSessionVerifiedEdits,
       alignedSessionInferredEdits,
       unalignedComparableEdits,
