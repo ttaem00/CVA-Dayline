@@ -89,9 +89,11 @@ function buildOsSchedulerFiles({ cliBin, wsRoot, slug, llm, hhmm, hour, minute, 
   const plistArgs = [
     'node',
     cliBin,
-    'auto-curate',
+    'reconcile',
     '--workspace',
     wsRoot,
+    '--months',
+    '12',
     '--llm',
     llm,
     ...(exportOut ? ['--export-out', exportOut] : []),
@@ -125,7 +127,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=${escapeSystemdValue(wsRoot)}
-ExecStart=/usr/bin/env node "${escapeSystemdValue(cliBin)}" auto-curate --workspace "${escapeSystemdValue(wsRoot)}" --llm ${llm}${systemdExport}
+ExecStart=/usr/bin/env node "${escapeSystemdValue(cliBin)}" reconcile --workspace "${escapeSystemdValue(wsRoot)}" --months 12 --llm ${llm}${systemdExport}
 `;
 
   const timer = `[Unit]
@@ -141,7 +143,7 @@ WantedBy=timers.target
 `;
 
   const extraExportSh = exportOut ? ` --export-out "${exportOut.replace(/"/g, '\\"')}"` : '';
-  const crontab = `${minute} ${hour} * * * cd "${wsRoot.replace(/"/g, '\\"')}" && node "${cliBin.replace(/"/g, '\\"')}" auto-curate --workspace "${wsRoot.replace(/"/g, '\\"')}" --llm ${llm}${extraExportSh} >> "${wsRoot.replace(/"/g, '\\"')}/logs/auto-curate-${llm}.log" 2>&1\n`;
+  const crontab = `${minute} ${hour} * * * cd "${wsRoot.replace(/"/g, '\\"')}" && node "${cliBin.replace(/"/g, '\\"')}" reconcile --workspace "${wsRoot.replace(/"/g, '\\"')}" --months 12 --llm ${llm}${extraExportSh} >> "${wsRoot.replace(/"/g, '\\"')}/logs/auto-curate-${llm}.log" 2>&1\n`;
 
   return { ps1, plist, plistLabel, service, timer, crontab };
 }
@@ -248,7 +250,7 @@ function ownedTaskOptions(xml, wsRoot, llm, pathExists) {
   const decode = value => value.trim().replace(/&(amp|lt|gt|quot|apos);/g, (_, entity) => entities[entity]);
   const exe = decode(/<Command>([\s\S]*?)<\/Command>/i.exec(actions[0][1])?.[1] || '').replace(/^"|"$/g, '');
   const args = decode(encoded);
-  const match = /^(?:"([^"]+)"|(\S+))\s+auto-curate\s+--workspace\s+"([^"]+)"\s+--llm\s+(codex|claude|gemini)(?:\s+--export-out\s+"([^"]+)")?$/i.exec(args);
+  const match = /^(?:"([^"]+)"|(\S+))\s+(?:auto-curate|reconcile)\s+--workspace\s+"([^"]+)"(?:\s+--months\s+\d+)?\s+--llm\s+(codex|claude|gemini)(?:\s+--export-out\s+"([^"]+)")?$/i.exec(args);
   if (!match || match[4].toLowerCase() !== llm || !win32.isAbsolute(match[3])) return false;
   const cli = match[1] || match[2];
   if (!/^node(?:\.exe)?$/i.test(win32.basename(exe)) || !win32.isAbsolute(cli) ||
@@ -341,7 +343,7 @@ async function getStudioWindowsTaskNames(wsRoot, slug) {
 
 export function windowsDailyTaskScript({ taskName, cliBin, wsRoot, llm, hhmm, exportOut = '', replace = false }) {
   const exportArg = exportOut ? ` --export-out "${exportOut}"` : '';
-  const args = `"${cliBin}" auto-curate --workspace "${wsRoot}" --llm ${llm}${exportArg}`;
+  const args = `"${cliBin}" reconcile --workspace "${wsRoot}" --months 12 --llm ${llm}${exportArg}`;
   return `$ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute '${escapePsSingleQuoted(process.execPath)}' -Argument '${escapePsSingleQuoted(args)}' -WorkingDirectory '${escapePsSingleQuoted(wsRoot)}'
 $trigger = New-ScheduledTaskTrigger -Daily -At '${escapePsSingleQuoted(hhmm)}'
@@ -366,7 +368,7 @@ export function buildWindowsDailyTaskXml({
   const cleanWs = resolve(String(wsRoot));
   const cleanExport = exportOut ? resolve(String(exportOut)) : '';
   const exportArg = cleanExport ? ` --export-out "${cleanExport}"` : '';
-  const args = `"${cleanCli}" auto-curate --workspace "${cleanWs}" --llm ${cleanLlm}${exportArg}`;
+  const args = `"${cleanCli}" reconcile --workspace "${cleanWs}" --months 12 --llm ${cleanLlm}${exportArg}`;
   return [
     '<?xml version="1.0" encoding="UTF-16"?>',
     '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',

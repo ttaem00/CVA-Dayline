@@ -19,7 +19,7 @@
     }
   };
   const displayCopy = window.DAYLINE_DISPLAY_COPY || {};
-  const mediaContext = { protocol: location.protocol, origin: location.origin, pathname: location.pathname, failedImageUrls: new Set() };
+  const mediaContext = { protocol: location.protocol, origin: location.origin, pathname: location.pathname, failedImageUrls: new Set(), preferYoutubeReplay: true };
   const displayThumbnail = (b, scene) => V.thumbnailFor(b, scene, mediaContext);
   const $ = id => document.getElementById(id), nf = new Intl.NumberFormat("ko-KR");
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
@@ -634,7 +634,8 @@
     if (entry?.videoId) return `https://i.ytimg.com/vi/${entry.videoId}/mqdefault.jpg`;
     if (entry?.broadcastId && model.broadcastMap.has(entry.broadcastId)) {
       const b = model.broadcastMap.get(entry.broadcastId);
-      return b?.vodThumbnail?.url || b?.thumbnail?.url || "";
+      return V.preferredBroadcastMedia?.(b, { ...mediaContext, allowEditThumb: false })?.thumbUrl
+        || b?.thumbnail?.sourceUrl || b?.thumbnail?.url || b?.vodThumbnail?.sourceUrl || b?.vodThumbnail?.url || "";
     }
     return "";
   };
@@ -1494,6 +1495,13 @@
             img.src = thumbUrl;
             return;
           }
+          if (fallbackThumb) {
+            const fbFr = imageFrame(fallbackThumb, "", null, null);
+            if (fbFr) {
+              img.replaceWith(fbFr);
+              return;
+            }
+          }
           img.remove();
         });
         thumbWrap.append(img);
@@ -1657,7 +1665,8 @@
           || null;
         const hasChzzkThumb = Boolean(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(sb, mediaContext));
         const sbChzzkSc = hasChzzkThumb ? V.representativeScene(sb, "") : null;
-        const sbChzzkThumb = hasChzzkThumb ? (displayThumbnail(sb, sbChzzkSc) || sb.vodThumbnail || sb.thumbnail) : null;
+        const sbChzzkCtx = { ...mediaContext, preferYoutubeReplay: false };
+        const sbChzzkThumb = hasChzzkThumb ? (sb.vodThumbnail || V.thumbnailFor(sb, sbChzzkSc, sbChzzkCtx) || sb.thumbnail) : null;
         const sbChzzkFallback = hasChzzkThumb ? (sb.vodThumbnail || sb.thumbnail || null) : null;
         if (targetInfo.kind === "youtube_full_replay" && targetInfo.primary?.playbackStatus !== "restricted" && targetInfo.primary?.url) {
           pushUniqueVod({
@@ -1666,7 +1675,7 @@
             sourceText: ["YouTube 풀 다시보기", formatViews(targetInfo.primary.metrics?.views?.value)].filter(Boolean).join(" · "),
             iconName: "youtube",
             cls: "is-yt-replay",
-            thumbObj: sbChzzkThumb,
+            thumbObj: null,
             fallbackThumb: sbChzzkFallback,
             thumbUrl: V.youtubeThumbUrl(targetInfo.primary),
             durationSec: targetInfo.primary.durationSeconds || sb.durationSeconds
@@ -1674,7 +1683,6 @@
         }
         const additionalPlayableVods = (sb.links?.additionalVods || []).filter(av => av && av.url && (av.playbackStatus === "playable" || av.playbackStatus === "restricted"));
         if (verifiedVod?.url && (verifiedVod.playbackStatus === "playable" || verifiedVod.playbackStatus === "restricted")) {
-          const sbSc = V.representativeScene(sb, "");
           const isRestrictedVod = verifiedVod.playbackStatus === "restricted";
           pushUniqueVod({
             target: verifiedVod,
@@ -1682,14 +1690,14 @@
             sourceText: [additionalPlayableVods.length ? "치지직 다시보기 1부" : "치지직 다시보기", isRestrictedVod ? "로그인·연령 확인" : "", formatViews(sb.metrics?.vodViews?.value || sb.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
             iconName: "chzzk",
             cls: "is-chzzk",
-            thumbObj: displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail,
+            thumbObj: sbChzzkThumb || sb.vodThumbnail || sb.thumbnail,
             fallbackThumb: sb.vodThumbnail || sb.thumbnail || null,
+            thumbUrl: activeReplay ? V.youtubeThumbUrl(activeReplay) : null,
             durationSec: sb.durationSeconds
           });
         }
         additionalPlayableVods.forEach((av, idx) => {
           const partLabel = av.partLabel || `${idx + 2}부`;
-          const sbSc = V.representativeScene(sb, "");
           const isRestrictedPart = av.playbackStatus === "restricted";
           pushUniqueVod({
             target: av,
@@ -1697,24 +1705,23 @@
             sourceText: [`치지직 다시보기 ${partLabel}`, isRestrictedPart ? "로그인·연령 확인" : "", formatViews(av.metrics?.vodViews?.value || av.metrics?.chzzkVodViews?.value)].filter(Boolean).join(" · "),
             iconName: "chzzk",
             cls: "is-chzzk",
-            thumbObj: displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail,
+            thumbObj: sbChzzkThumb || sb.vodThumbnail || sb.thumbnail,
             fallbackThumb: sb.vodThumbnail || sb.thumbnail || null,
+            thumbUrl: activeReplay ? V.youtubeThumbUrl(activeReplay) : null,
             durationSec: av.durationSeconds || sb.durationSeconds
           });
         });
         const visibleReplays = templateMode ? targetInfo.activeReplays : [activeReplay];
         for (const activeReplay of visibleReplays) {
           if (!activeReplay || activeReplay.playbackStatus === "restricted" || activeReplay.playbackStatus === "withdrawn") continue;
-          const hasChzzkThumb = Boolean(V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(sb, mediaContext));
-          const sbSc = hasChzzkThumb ? V.representativeScene(sb, "") : null;
           pushUniqueVod({
             target: activeReplay,
             label: `${datePrefix}${stripChannelPrefix(activeReplay.title || `${sbTitle} (YouTube 풀 다시보기)`)}`,
             sourceText: [activeReplay.relationScope === "same_day_shared" ? "YouTube 풀 다시보기 (같은 날)" : "YouTube 풀 다시보기", formatViews(activeReplay.metrics?.views?.value)].filter(Boolean).join(" · "),
             iconName: "youtube",
             cls: "is-yt-replay",
-            thumbObj: hasChzzkThumb ? (displayThumbnail(sb, sbSc) || sb.vodThumbnail || sb.thumbnail) : null,
-            fallbackThumb: hasChzzkThumb ? (sb.vodThumbnail || sb.thumbnail || null) : null,
+            thumbObj: null,
+            fallbackThumb: sbChzzkFallback,
             thumbUrl: V.youtubeThumbUrl(activeReplay),
             durationSec: activeReplay.durationSeconds || sb.durationSeconds
           });
@@ -1732,14 +1739,13 @@
         const srBroadcast = (sr.broadcastId && model.broadcastMap.get(sr.broadcastId))
           || (srDateMatches.length === 1 ? srDateMatches[0] : null);
         const srHasChzzkThumb = Boolean(srBroadcast && V.hasNonYoutubeBroadcastThumbnail && V.hasNonYoutubeBroadcastThumbnail(srBroadcast, mediaContext));
-        const srSc = srHasChzzkThumb ? V.representativeScene(srBroadcast, "") : null;
         pushUniqueVod({
           target: sr.url,
           label: `${srPrefix}${stripChannelPrefix(sr.title || "YouTube 풀 다시보기")}`,
           sourceText: ["YouTube 풀 다시보기", sr.broadcastDate ? `방송 ${sr.broadcastDate.replaceAll("-", ".")}` : "", formatViews(sr.viewCount)].filter(Boolean).join(" · "),
           iconName: "youtube",
           cls: "is-yt-replay",
-          thumbObj: srHasChzzkThumb ? (displayThumbnail(srBroadcast, srSc) || srBroadcast.vodThumbnail || srBroadcast.thumbnail) : null,
+          thumbObj: null,
           fallbackThumb: srHasChzzkThumb ? (srBroadcast.vodThumbnail || srBroadcast.thumbnail || null) : null,
           thumbUrl: srThumb,
           durationSec: sr.durationSeconds
@@ -3389,7 +3395,14 @@
               return;
             }
             mediaContext.failedImageUrls.add(activeYtUrl);
-            img.remove();
+            if (fallbackThumb) {
+            const fbFr = imageFrame(fallbackThumb, "", null, null);
+            if (fbFr) {
+              img.replaceWith(fbFr);
+              return;
+            }
+          }
+          img.remove();
             const imgFr = st.thumbObj ? imageFrame(st.thumbObj, "", st.fallbackThumb, {
               defer: false,
               sizes: `${st.cardW || 154}px`,
