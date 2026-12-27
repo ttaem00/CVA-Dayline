@@ -80,8 +80,8 @@ export function createSyncDaemon({
       const reviewPath = join(paths.stateDir, 'annual-review.json');
       if (existsSync(reviewPath)) {
         const reviewDoc = JSON.parse(await readFile(reviewPath, 'utf8'));
-        if (reviewDoc?.mode === 'context-first' && reviewDoc?.reviewStatus === 'awaiting_host_review') {
-          return { eligible: false, reason: 'awaiting_host_review', hasReplayChannel, streamer };
+        if (reviewDoc?.mode === 'context-first' && (reviewDoc?.reviewStatus === 'awaiting_host_review' || reviewDoc?.reviewStatus === 'awaiting_youtube_enrichment')) {
+          return { eligible: false, reason: reviewDoc.reviewStatus, hasReplayChannel, streamer };
         }
       }
     } catch {}
