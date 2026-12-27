@@ -87,7 +87,7 @@ const MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
-const HEAD_BOOT_CSP_HASH = "'sha256-qMo+iSYIm/fMiEJw0zYJIZWYcS7+YM6mjkUtjzhMxmM='";
+const HEAD_BOOT_CSP_HASH = "'sha256-LigMDjtd2uamhIJwYzkXHEWOS4OnhKxiypU00wTcL50='";
 
 export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',

@@ -15,7 +15,14 @@ const withViewerParam = href => {
   try {
     const u = new URL(href, location.href);
     u.searchParams.set('viewer', '1');
-    return href.startsWith('./') || href.startsWith('../') ? `${u.pathname}${u.search}${u.hash}` : u.href;
+    if (href.startsWith('./') || href.startsWith('../')) {
+      const baseDir = location.pathname.replace(/[^/]*$/, '');
+      if (href.startsWith('./') && u.pathname.startsWith(baseDir)) {
+        return `./${u.pathname.slice(baseDir.length)}${u.search}${u.hash}`;
+      }
+      return `${u.pathname}${u.search}${u.hash}`;
+    }
+    return u.href;
   } catch {
     return href;
   }
@@ -112,7 +119,7 @@ const channels = channelItems.length
 
 const avatarSrc = safeImageSrc(pack.brandAvatar) || './assets/dayline-symbol.svg';
 const avatarCls = /\/channel-avatar\./i.test(avatarSrc) ? ' class="is-channel-avatar"' : '';
-const brand = `<a class="brand" href="./${cafe ? '' : viewerSuffix}" ${cafe ? blank : ''}><img src="${text(avatarSrc)}"${avatarCls} alt=""><span>CVA <b>DAYLINE</b></span></a>`;
+const brand = `<a class="brand" href="./${viewerSuffix}" ${cafe ? blank : ''}><img src="${text(avatarSrc)}"${avatarCls} alt=""><span>CVA <b>DAYLINE</b></span></a>`;
 const nav = `<nav class="nav" aria-label="DAYLINE 탐색"><button class="current" id="preview-calendar-nav" aria-pressed="true">방송 달력</button><button id="preview-archive-nav" aria-pressed="false">기록 찾기</button><a id="preview-period-nav" href="./period/${viewerSuffix}" title="기간 탐색" aria-label="기간 탐색">기간 탐색</a><a id="preview-timeline-nav" href="./timeline/${viewerSuffix}" title="타임라인" aria-label="타임라인">타임라인</a></nav>`;
 const studioBtn = (!cafe && isLoopbackHost && isLocalStudioMode && !isViewerOnly && !isWidgetMode)
   ? `<a id="preview-studio-link" class="small studio-jump" href="./studio/">✏️ 편집 화면</a>`
@@ -121,7 +128,7 @@ const studioBtn = (!cafe && isLoopbackHost && isLocalStudioMode && !isViewerOnly
 const headerEl = $('#header');
 if (headerEl) {
   if (cafe) {
-    headerEl.innerHTML = brand + `${channels}<a class="open-home" href="./index.html" ${blank}>전체 달력 열기 ${icon('go')}</a>`;
+    headerEl.innerHTML = brand + `${channels}<a class="open-home" href="./index.html${viewerSuffix}" ${blank}>전체 달력 열기 ${icon('go')}</a>`;
   } else if (headerEl.querySelector('#preview-calendar-nav')) {
     const existingBrand = headerEl.querySelector('.brand');
     const brandImg = existingBrand?.querySelector('img');
@@ -192,7 +199,12 @@ if (cafe && cafeFooter) {
   const poweredLabel = attr.poweredByLabel || 'Powered by TTaem CVA';
   const daylineRepoUrl = safeUrl(attr.daylineRepoUrl || pack.daylineRepoUrl) || 'https://github.com/ttaem00/CVA-Dayline';
   const lokiRepoUrl = safeUrl(attr.lokiRepoUrl || pack.lokiRepoUrl) || 'https://github.com/ttaem00/CVA-Loki';
-  cafeFooter.innerHTML = `<a class="gate-brand cva-attribution-home" href="${text(homeUrl)}" ${blank}><img src="./assets/cva-logo.svg" width="20" height="20" alt="" aria-hidden="true"><span>${text(poweredLabel)}</span></a><nav class="cva-attribution-links sr-only" aria-label="CVA 프로젝트 링크"><a href="${text(daylineRepoUrl)}" rel="noopener noreferrer">CVA-Dayline</a><a href="${text(lokiRepoUrl)}" rel="noopener noreferrer">CVA-Loki</a></nav><a class="cafe-archive" href="./index.html#calendar-section" ${blank}>월간 달력과 방송 기록 ${icon('go')}</a>`;
+  cafeFooter.innerHTML = `<a class="gate-brand cva-attribution-home" href="${text(homeUrl)}" ${blank}><img src="./assets/cva-logo.svg" width="20" height="20" alt="" aria-hidden="true"><span>${text(poweredLabel)}</span></a><nav class="cva-attribution-links sr-only" aria-label="CVA 프로젝트 링크"><a href="${text(daylineRepoUrl)}" rel="noopener noreferrer">CVA-Dayline</a><a href="${text(lokiRepoUrl)}" rel="noopener noreferrer">CVA-Loki</a></nav><a class="cafe-archive" href="./index.html${viewerSuffix}#calendar-section" ${blank}>월간 달력과 방송 기록 ${icon('go')}</a>`;
+}
+if (cafe && hasViewerQuery) {
+  document.querySelectorAll('a[href^="./index.html"]').forEach(a => {
+    a.setAttribute('href', withViewerParam(a.getAttribute('href') || './index.html'));
+  });
 }
 
 document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });

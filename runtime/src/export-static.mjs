@@ -11,7 +11,7 @@ import { loadSharedEngine } from './deps.mjs';
 import { setOrInsertMetaTag, syncWorkspaceViewerAssets, writeChannelPackFiles } from './init.mjs';
 import { hashWithdrawnKey, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
-const HEAD_BOOT_CSP_HASH = "'sha256-qMo+iSYIm/fMiEJw0zYJIZWYcS7+YM6mjkUtjzhMxmM='";
+const HEAD_BOOT_CSP_HASH = "'sha256-LigMDjtd2uamhIJwYzkXHEWOS4OnhKxiypU00wTcL50='";
 const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none';`;
 
 function normalizeBasePath(value = '') {

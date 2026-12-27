@@ -642,3 +642,89 @@ test('Residual Audit 3 & 4: viewer-only studio guards and server responseCache F
   assert.ok(!serverSrc.includes('if (responseCache.size > 64) responseCache.clear()'), 'server.mjs sendCachedJson must not wipe all responseCache entries');
   assert.ok(serverSrc.includes('responseCache.keys().next().value'), 'server.mjs must evict oldest FIFO entry');
 });
+
+test('Audit 1 & 4: restart fragment guard preserves main broadcast duration/metrics and cafe.html?viewer=1 keeps viewer=1', async () => {
+  const { coalesceRestartSplitProjectedRecords } = await import('../engine/period-api.mjs');
+  const merged = coalesceRestartSplitProjectedRecords([
+    {
+      id: '90010001',
+      source: 'chzzk_vod',
+      broadcastId: 'chzzk:90010001',
+      date: '2026-12-27',
+      startAt: '2026-12-27T03:56:16.000Z',
+      endAt: '2026-12-27T03:58:14.000Z',
+      title: '대회 결승',
+      category: 'LoL',
+      metrics: { peakViewers: { value: 515 }, averageViewers: { value: 274 } },
+      links: [{ url: 'https://chzzk.naver.com/video/90010001', relation: 'replay' }],
+      changes: [],
+    },
+    {
+      id: 'col-main',
+      source: 'collector',
+      broadcastId: null,
+      date: '2026-12-27',
+      startAt: '2026-12-27T03:59:00.000Z',
+      endAt: '2026-12-27T16:07:51.000Z',
+      title: '대회 결승+뒷풀이',
+      category: 'LoL',
+      metrics: { peakViewers: { value: 8400 }, averageViewers: { value: 5200 } },
+      links: [],
+      changes: [],
+    },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'col-main', '118s restart fragment must not overwrite 12h main segment as primary');
+  assert.equal(merged[0].metrics.peakViewers.value, 8400, 'peakViewers must keep max across merged segments');
+  assert.ok(merged[0].metrics.averageViewers.value >= 5100, `averageViewers must be duration-weighted, got ${merged[0].metrics.averageViewers.value}`);
+  assert.ok(merged[0].mergedActiveDurationSeconds >= 43000, `mergedActiveDurationSeconds must preserve full session length, got ${merged[0].mergedActiveDurationSeconds}`);
+
+  const chzzkSyncSrc = await readFile(new URL('../src/chzzk-sync.mjs', import.meta.url), 'utf8');
+  assert.ok(chzzkSyncSrc.includes('vodDurMs < 900_000 && colDurMs >= 3_600_000 && colDurMs >= vodDurMs * 3'), 'chzzk-sync must block <15m fragment VOD from absorbing >=1h collector row');
+
+  const viewerDir = new URL('../viewer/', import.meta.url);
+  let mastJs;
+  try { mastJs = await readFile(new URL('mast.js', viewerDir), 'utf8'); } catch { mastJs = await readFile(new URL('../viewer/mast.js', import.meta.url), 'utf8'); }
+  assert.ok(mastJs.includes('class="open-home" href="./index.html${viewerSuffix}"'), 'cafe .open-home must include viewerSuffix');
+  assert.ok(mastJs.includes('class="cafe-archive" href="./index.html${viewerSuffix}#calendar-section"'), 'cafe .cafe-archive must include viewerSuffix');
+  assert.ok(mastJs.includes('class="brand" href="./${viewerSuffix}"'), 'cafe .brand must include viewerSuffix');
+  assert.ok(mastJs.includes(`document.querySelectorAll('a[href^="./index.html"]')`), 'cafe mast.js must preserve viewer=1 on all ./index.html links');
+});
+
+test('Audit 2: 0-view / 0-like edits and shorts never invert above positive-view videos', async () => {
+  const { scoreEditOpenTailCohort, scoreShortOpenTailCohort } = await import('../engine/adaptive-scoring.mjs');
+  const mk = (id, views, likes) => ({
+    videoId: id,
+    title: `Clip ${id}`,
+    publishedOn: '2026-10-01',
+    playbackStatus: 'playable',
+    matchStatus: 'verified',
+    metrics: {
+      views: { value: views, matureValue: views },
+      likes: { value: likes, matureValue: likes },
+    },
+  });
+  for (const [label, fn] of [['edit', scoreEditOpenTailCohort], ['short', scoreShortOpenTailCohort]]) {
+    const singleZero = fn([mk('z1', 0, 0)]);
+    assert.equal(singleZero.results.get('z1').score, 10, `${label} N=1 0-view must stay 10`);
+    assert.equal(singleZero.results.get('z1').hasSignal, false, `${label} N=1 0-view must have hasSignal=false`);
+
+    const cohort = [
+      mk('z0', 0, 0),
+      mk('v1', 1, 0),
+      mk('v30', 30, 1),
+      mk('v80', 80, 0),
+      mk('v120', 120, 4),
+      mk('v240', 240, 10),
+    ];
+    const ot = fn(cohort);
+    const s0 = ot.results.get('z0').score;
+    const s1 = ot.results.get('v1').score;
+    const s30 = ot.results.get('v30').score;
+    const s80 = ot.results.get('v80').score;
+    assert.ok(s0 < s1, `${label} 0v/0L (${s0}) must be < 1v/0L (${s1})`);
+    assert.ok(s1 < s30, `${label} 1v/0L (${s1}) must be < 30v/1L (${s30})`);
+    assert.ok(s30 < s80, `${label} 30v/1L (${s30}) must be < 80v/0L (${s80})`);
+    assert.ok(s0 < 30, `${label} 0v/0L (${s0}) must stay in bottom tier`);
+  }
+});
