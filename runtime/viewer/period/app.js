@@ -999,9 +999,12 @@
       actions.append(filterBtn, copyBtn, clearBtn, note);
       tray.append(head, list, actions);
     }
+    function isEligibleReplay(r, b) {
+      return Boolean(r && (!V.isDedicatedReplayThumbEligible || V.isDedicatedReplayThumbEligible(r, b)));
+    }
     function broadcastReplayAssets(b) {
       const chzzkVods = [b?.links?.vod, ...(b?.links?.additionalVods || [])].filter(v => v && isAccessibleChzzkVod(v));
-      const ytReplays = (b?.links?.youtubeReplays || []).filter(r => r && r.playbackStatus !== "restricted" && D.externalUrl(r.url));
+      const ytReplays = (b?.links?.youtubeReplays || []).filter(r => r && r.playbackStatus !== "restricted" && isEligibleReplay(r, b) && D.externalUrl(r.url));
       return { chzzkVods, ytReplays, hasReplay: chzzkVods.length > 0 || ytReplays.length > 0 };
     }
     function recapEventKindInfo(ev) {
@@ -1846,7 +1849,7 @@
       else if(b.discoveryScore){const d=b.discoveryScore;facts.append(el("p","small-note",`동접·다시보기 비교 ${nf.format(d.value)}점 · ${d.cohortSize}편 안에서 비교한 값입니다. 전체 지표를 합친 점수는 아닙니다.`),el("p","small-note",`공개 후 ${d.ageDays[0]}일 이상 ${d.ageDays[1]}일 미만에 확인한 누적 조회를 사용했습니다. 모든 방송을 공개 후 정확히 같은 날 측정한 것은 아닙니다.`));}
       body.append(facts);
       const videos=[];
-      for(const [key,label] of [["youtubeReplays","YouTube 전체 다시보기"],["edits","YouTube 편집 영상"]])for(const video of b.links?.[key]||[])if(video.matchStatus!=="held")videos.push(videoEvidence(video,editLabel(video,label)+" · "+video.title));
+      for(const [key,label] of [["youtubeReplays","YouTube 전체 다시보기"],["edits","YouTube 편집 영상"]])for(const video of b.links?.[key]||[])if(video.matchStatus!=="held"&&(key!=="youtubeReplays"||isEligibleReplay(video,b)))videos.push(videoEvidence(video,editLabel(video,label)+" · "+video.title));
       if(videos.length){body.append(el("h3","","함께 볼 영상"),...videos);}
       openDialog(b.isKey?"이 방송을 고른 이유":"방송 내용과 출처",body,$("selection-evidence"));
     }
@@ -2727,7 +2730,7 @@
         const parts=[state.category?V.categoryLabel(state.category):"",q?`‘${q}’`:""].filter(Boolean).join(" · ");
         box.setAttribute("aria-label",parts+" 필터 요약");
         box.append(el("strong","activity-banner-title",parts));
-        const playableRowCount=rows.filter(b=>(b.links?.vod?.matchStatus==="verified")||(b.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held")).length;
+        const playableRowCount=rows.filter(b=>(b.links?.vod?.matchStatus==="verified")||(b.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&isEligibleReplay(r,b))).length;
         const counts=[playableRowCount?`다시보기 ${playableRowCount}편`:"",scopedAll.length?`유튜브 ${scopedAll.length}편`:""].filter(Boolean).join(" · ");
         if(counts)box.append(el("span","activity-scope-summary",counts));
         if(state.category&&V.isCategoryPlayInBroadcast){
@@ -2844,7 +2847,7 @@
         if(model.broadcastMap.has(b.id))row.append(button("text-button","이 방송 자세히",()=>{closeGroup(false);selectBroadcast(b.id,trigger);}));
         row.append(directPlay(b,"secondary-link")||el("p","small-note","다시보기 자료 없음"));
         for(const replay of b.links?.youtubeReplays||[]){
-          if(replay.matchStatus==="held")continue;
+          if(replay.matchStatus==="held"||!isEligibleReplay(replay,b))continue;
           const label=(replay.exactClockVerified||replay.relationScope!=="same_day_shared")?"YouTube 전체 다시보기":"YouTube 다시보기 (같은 날)";
           const a=link(replay,label,"secondary-link");if(a)row.append(a);
           row.append(videoEvidence(replay,label+" 조회·좋아요"));
@@ -2970,7 +2973,7 @@
       relationData(row,[b.id],[],true,scene?[scene.id]:[]);
       choice.setAttribute("aria-controls","selection-panel");choice.setAttribute("aria-pressed",String(b.id===state.selected&&(!scene||scene.id===state.scene)));
       if(scene)choice.setAttribute("aria-label",(scene.title||scene.shortTitle)+" · 장면 살펴보기");
-      const activeReplays=(b.links?.youtubeReplays||[]).filter(r=>r.matchStatus!=="held"&&r.playbackStatus!=="restricted");
+      const activeReplays=(b.links?.youtubeReplays||[]).filter(r=>r.matchStatus!=="held"&&r.playbackStatus!=="restricted"&&isEligibleReplay(r,b));
       const activeEdits=(b.links?.edits||[]).filter(e=>e.matchStatus!=="held"&&e.playbackStatus!=="restricted");
       const chzzkPlayable=b.links?.vod?.matchStatus==="verified"&&b.links?.vod?.playbackStatus!=="restricted";
       const cleanReplays=activeReplays.filter(r=>r.relationScope!=="same_day_shared");
@@ -3075,7 +3078,7 @@
       if (!actWrap || !primaryBroadcast) return;
       const firstIv = (editObj?.verifiedIntervals || []).find(iv => !iv.broadcastId || iv.broadcastId === primaryBroadcast.id) || null;
       const vodObj = primaryBroadcast.links?.vod?.matchStatus === "verified" && isAccessibleChzzkVod(primaryBroadcast.links.vod) ? primaryBroadcast.links.vod : null;
-      const ytRepObj = (primaryBroadcast.links?.youtubeReplays || []).find(r => r?.url && r.playbackStatus !== "restricted" && r.matchStatus !== "held") || null;
+      const ytRepObj = (primaryBroadcast.links?.youtubeReplays || []).find(r => r?.url && r.playbackStatus !== "restricted" && r.matchStatus !== "held" && isEligibleReplay(r, primaryBroadcast)) || null;
       const ivSeek = firstIv ? resolveIntervalSourceUrl(firstIv, primaryBroadcast) : null;
       const srcUrl = ivSeek || vodObj?.url || ytRepObj?.url || "";
       if (!srcUrl) return;
@@ -3356,7 +3359,7 @@
             const fb=bubble.featured?.broadcast;if(!fb)return null;
             const copy=viewerCopy(fb),rawClean=stripChannelPrefix(copy.title);
             const cleanTitle=decorateStoryTitle(copy,rawClean,fb);
-            const useYt=(!fb.links?.vod||fb.links.vod.matchStatus!=="verified"||fb.links.vod.playbackStatus==="restricted")&&(fb.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&r.relationScope!=="same_day_shared");
+            const useYt=(!fb.links?.vod||fb.links.vod.matchStatus!=="verified"||fb.links.vod.playbackStatus==="restricted")&&(fb.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&r.relationScope!=="same_day_shared"&&isEligibleReplay(r,fb));
             return {
               broadcastIds:bubble.members.map(m=>m.broadcast.id),
               broadcastId:fb.id,
@@ -3517,7 +3520,7 @@
             const fb=ft.broadcast;if(!fb)return null;
             const copy=viewerCopy(fb),rawClean=stripChannelPrefix(copy.title);
             const cleanTitle=decorateStoryTitle(copy,rawClean,fb);
-            const useYt=(!fb.links?.vod||fb.links.vod.matchStatus!=="verified"||fb.links.vod.playbackStatus==="restricted")&&(fb.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&r.relationScope!=="same_day_shared");
+            const useYt=(!fb.links?.vod||fb.links.vod.matchStatus!=="verified"||fb.links.vod.playbackStatus==="restricted")&&(fb.links?.youtubeReplays||[]).some(r=>r.matchStatus!=="held"&&r.relationScope!=="same_day_shared"&&isEligibleReplay(r,fb));
             const relIds=[...new Set(bubble.members.map(m=>m.entryKind==="youtube"?m.primaryBroadcast?.id:m.broadcast?.id).filter(Boolean))];
             return {
               isYoutubeEdit:false,
@@ -3972,9 +3975,9 @@
         for(const b of rows){
           const copy=viewerCopy(b);
           const verifiedVod=b.links?.vod?.matchStatus==="verified"?b.links.vod:null;
-          const activeReplay=(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&r.playbackStatus==="playable"&&r.relationScope!=="same_day_shared"&&(!V.videoMatchesActiveScope||V.videoMatchesActiveScope(r,b,getActiveMediaContext())))
-            ||(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&r.playbackStatus==="playable"&&(!V.videoMatchesActiveScope||V.videoMatchesActiveScope(r,b,getActiveMediaContext())))
-            ||(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&(!V.videoMatchesActiveScope||V.videoMatchesActiveScope(r,b,getActiveMediaContext())))||null;
+          const activeReplay=(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&r.playbackStatus==="playable"&&r.relationScope!=="same_day_shared"&&isEligibleReplay(r,b)&&(!V.videoMatchesActiveScope||V.videoMatchesActiveScope(r,b,getActiveMediaContext())))
+            ||(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&r.playbackStatus==="playable"&&isEligibleReplay(r,b)&&(!V.videoMatchesActiveScope||V.videoMatchesActiveScope(r,b,getActiveMediaContext())))
+            ||(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&isEligibleReplay(r,b)&&(!V.videoMatchesActiveScope||V.videoMatchesActiveScope(r,b,getActiveMediaContext())))||null;
           const useYoutubeReplay=Boolean(state.videoKind==="youtube_full_replay"&&activeReplay)||Boolean(activeReplay&&(!verifiedVod||!isAccessibleChzzkVod(verifiedVod)));
           const target=useYoutubeReplay?activeReplay:verifiedVod;
           const isAgeGatedChzzk=!useYoutubeReplay&&target?.playbackStatus==="restricted"&&Boolean(D.externalUrl(target?.url));
@@ -4173,9 +4176,9 @@
               seenReplay.add(b.id);
               const copy = viewerCopy(b);
               const verifiedVod = b.links?.vod?.matchStatus === "verified" ? b.links.vod : null;
-              const activeReplay = (b.links?.youtubeReplays || []).find(r => r.matchStatus !== "held" && r.playbackStatus === "playable" && r.relationScope !== "same_day_shared")
-                || (b.links?.youtubeReplays || []).find(r => r.matchStatus !== "held" && r.playbackStatus === "playable")
-                || (b.links?.youtubeReplays || []).find(r => r.matchStatus !== "held") || null;
+              const activeReplay = (b.links?.youtubeReplays || []).find(r => r.matchStatus !== "held" && r.playbackStatus === "playable" && r.relationScope !== "same_day_shared" && isEligibleReplay(r, b))
+                || (b.links?.youtubeReplays || []).find(r => r.matchStatus !== "held" && r.playbackStatus === "playable" && isEligibleReplay(r, b))
+                || (b.links?.youtubeReplays || []).find(r => r.matchStatus !== "held" && isEligibleReplay(r, b)) || null;
               const useYoutubeReplay = Boolean(activeReplay && !isAccessibleChzzkVod(verifiedVod));
               const target = useYoutubeReplay ? activeReplay : verifiedVod;
               const isAgeGatedChzzk = !useYoutubeReplay && target?.playbackStatus === "restricted" && Boolean(D.externalUrl(target?.url));
@@ -5367,7 +5370,7 @@
         }
         $("scene-list").prepend(chWrap);
       }
-      if($("scene-picker").hidden && !verifiedVod && !(b.links?.youtubeReplays||[]).some(r=>r?.url&&r.playbackStatus!=="restricted") && !(b.links?.edits||[]).some(ed=>ed&&ed.matchStatus!=="held")){
+      if($("scene-picker").hidden && !verifiedVod && !(b.links?.youtubeReplays||[]).some(r=>r?.url&&r.playbackStatus!=="restricted"&&isEligibleReplay(r,b)) && !(b.links?.edits||[]).some(ed=>ed&&ed.matchStatus!=="held")){
         $("scene-picker").hidden=false;
         $("scenes-title").textContent="기억 복원 기록";
         $("scene-count").textContent="다시보기 미보존";
@@ -5555,7 +5558,7 @@
         ? segVod
         : (b.links?.vod?.matchStatus === "verified" && isAccessibleChzzkVod(b.links.vod) ? b.links.vod : null);
       const scopedReplays = (b.links?.youtubeReplays || []).filter(r =>
-        r?.url && r.playbackStatus !== "restricted" && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(r, b, ctxMedia))
+        r?.url && r.playbackStatus !== "restricted" && isEligibleReplay(r, b) && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(r, b, ctxMedia))
       );
       const scopedEdits = (b.links?.edits || []).filter(e =>
         e && e.matchStatus !== "held" && (!V.videoMatchesActiveScope || V.videoMatchesActiveScope(e, b, ctxMedia))

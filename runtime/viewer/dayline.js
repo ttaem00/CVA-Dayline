@@ -1485,12 +1485,18 @@ if(hasSearchInit){
   showSearch(false);
   void runSearch(false,true);
 }
-if(typeof window!=='undefined'&&'caches'in window&&navigator.connection?.saveData!==true&&!periodSnapshot?.length&&(document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content')||'').trim()!=='static-json'){
+if(typeof window!=='undefined'&&'caches'in window&&navigator.connection?.saveData!==true&&!periodSnapshot?.length&&!document.body?.classList?.contains('cafe')&&document.documentElement?.dataset?.widget!=='1'&&(document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content')||'').trim()!=='static-json'){
   const warmPeriodCache=async()=>{
     try{
       const cache=await caches.open('dayline-client-v4');
       const warmUrl=new URL('./api/period?months=12',import.meta.url).href;
-      if(await cache.match(warmUrl))return;
+      const existing=await cache.match(warmUrl);
+      if(existing){
+        try{
+          const exJson=await existing.json();
+          if(exJson&&exJson._pv===12)return;
+        }catch{}
+      }
       const res=await fetch(warmUrl,{credentials:'same-origin'});
       if(!res.ok)return;
       const text=await res.text();

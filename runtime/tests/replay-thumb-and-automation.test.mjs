@@ -245,3 +245,72 @@ test('sync daemon runs Track B lite matching, activity extraction, and curation 
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('PERIOD_VERSION stays synced across client caches and backend/archive exclude non-dedicated main-channel membership replays', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { PERIOD_VERSION, publicPeriod } = await import('../engine/period-api.mjs');
+  const { publicArchive, publicArchiveMonth } = await import('../engine/archive.mjs');
+  const dsSrc = readFileSync(new URL('../viewer/dayline-data-source.js', import.meta.url), 'utf8');
+  const bootSrc = readFileSync(new URL('../viewer/period/boot-fetch.js', import.meta.url), 'utf8');
+  const daylineSrc = readFileSync(new URL('../viewer/dayline.js', import.meta.url), 'utf8');
+  const cafeSrc = readFileSync(new URL('../viewer/cafe.js', import.meta.url), 'utf8');
+  assert.ok(dsSrc.includes(`const EXPECTED_PERIOD_PV = ${PERIOD_VERSION};`));
+  assert.ok(bootSrc.includes(`const EXPECTED_PERIOD_PV = ${PERIOD_VERSION};`));
+  assert.ok(daylineSrc.includes(`_pv===${PERIOD_VERSION}`));
+  assert.ok(daylineSrc.includes("!document.body?.classList?.contains('cafe')"));
+  assert.equal(cafeSrc.includes('setInterval(air'), false);
+
+  const ws = mkdtempSync(join(tmpdir(), 'cva-replay-surface-'));
+  try {
+    const store = await openDaylineStore(ws);
+    try {
+      const mainCh = 'UC_MAIN_STREAMER_TEST_01';
+      const vodCh = 'UC_DED_REPLAY_TEST_0002';
+      const channelPack = {
+        streamer: {
+          slug: 'synth',
+          name: 'SynthStreamer',
+          channelId: '0123456789abcdef0123456789abcdef',
+          youtubeChannelId: mainCh,
+          youtubeVodChannelId: vodCh,
+          includeShorts: true,
+        },
+      };
+      const now = Date.parse('2026-12-27T00:00:00Z');
+      store.sqlite.prepare(`INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
+        VALUES ('chzzk_vod', '991121', '2026-11-21', '2026-11-21T16:00:00+09:00', '2026-11-21T22:00:00+09:00', ?, 'Collab', 'Variety', '{}', ?, '2026-11-21T15:00:00Z')`)
+        .run(Date.parse('2026-11-21T22:00:00+09:00'), JSON.stringify({ links: [{ url: 'https://chzzk.naver.com/video/991121', relation: 'broadcast_replay' }] }));
+      store.sqlite.prepare(`INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
+        VALUES ('chzzk_vod', '991128', '2026-11-28', '2026-11-28T13:00:00+09:00', '2026-11-28T17:00:00+09:00', ?, 'Solo', 'Game', '{}', ?, '2026-11-28T10:00:00Z')`)
+        .run(Date.parse('2026-11-28T17:00:00+09:00'), JSON.stringify({ links: [{ url: 'https://chzzk.naver.com/video/991128', relation: 'broadcast_replay' }] }));
+      const insVid = store.sqlite.prepare(`INSERT INTO dayline_archive_videos (platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status)
+        VALUES ('youtube', ?, ?, ?, ?, ?, ?, '["videoId","title"]', 'youtube_full_replay', 'playable', ?)`);
+      const insRel = store.sqlite.prepare(`INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence) VALUES ('youtube', ?, ?, 'broadcast_replay', ?, 'test')`);
+      insVid.run('MainMem0001', mainCh, 'Main Membership Replay 11.21', '2026-11-21', JSON.stringify({ platform: 'youtube', videoId: 'MainMem0001', channelId: mainCh, url: 'https://www.youtube.com/watch?v=MainMem0001', title: 'Main Membership Replay 11.21', thumbnailUrl: 'https://i.ytimg.com/vi/MainMem0001/hqdefault.jpg', durationSeconds: 21000, publishedOn: '2026-11-21', videoKind: 'youtube_full_replay', playbackStatus: 'playable', matchStatus: 'date_only' }), 'Main Membership Replay 11.21', 'date_only');
+      insRel.run('MainMem0001', '2026-11-21', 'https://www.youtube.com/watch?v=MainMem0001');
+      insVid.run('DedRep00001', vodCh, 'Dedicated Replay 11.21', '2026-12-20', JSON.stringify({ platform: 'youtube', videoId: 'DedRep00001', channelId: vodCh, url: 'https://www.youtube.com/watch?v=DedRep00001', title: 'Dedicated Replay 11.21', thumbnailUrl: 'https://i.ytimg.com/vi/DedRep00001/hqdefault.jpg', durationSeconds: 21000, publishedOn: '2026-12-20', videoKind: 'youtube_full_replay', playbackStatus: 'playable', matchStatus: 'verified_broadcast' }), 'Dedicated Replay 11.21', 'verified_broadcast');
+      insRel.run('DedRep00001', '2026-11-21', 'https://www.youtube.com/watch?v=DedRep00001');
+      insVid.run('MainMem0002', mainCh, 'Main Membership Replay 11.28', '2026-12-01', JSON.stringify({ platform: 'youtube', videoId: 'MainMem0002', channelId: mainCh, url: 'https://www.youtube.com/watch?v=MainMem0002', title: 'Main Membership Replay 11.28', thumbnailUrl: 'https://i.ytimg.com/vi/MainMem0002/hqdefault.jpg', durationSeconds: 14400, publishedOn: '2026-12-01', videoKind: 'youtube_full_replay', playbackStatus: 'playable', matchStatus: 'date_only' }), 'Main Membership Replay 11.28', 'date_only');
+      insRel.run('MainMem0002', '2026-11-28', 'https://www.youtube.com/watch?v=MainMem0002');
+
+      const period = await publicPeriod(store.DB, new URLSearchParams({ months: '12' }), now, null, { channelPack });
+      assert.equal(period._pv, PERIOD_VERSION);
+      assert.deepEqual((period.broadcasts.find(x => x.id === 'chzzk:991121')?.links?.youtubeReplays || []).map(r => r.videoId), ['DedRep00001']);
+      assert.deepEqual((period.broadcasts.find(x => x.id === 'chzzk:991128')?.links?.youtubeReplays || []).map(r => r.videoId), []);
+      assert.deepEqual((period.replayCandidates || []).map(r => r.videoId), ['DedRep00001']);
+      assert.equal(period.broadcasts.some(x => x.id === 'record:youtube_replay:MainMem0001'), false);
+      assert.equal(period.broadcasts.some(x => x.id === 'record:youtube_replay:MainMem0002'), false);
+
+      const arcFlat = await publicArchive(store.DB, new URLSearchParams({ kind: 'video', view: 'flat' }), now, { channelPack });
+      assert.deepEqual(arcFlat.items.map(i => i.video.videoId), ['DedRep00001']);
+      const arcMonth = await publicArchiveMonth(store.DB, new URLSearchParams({ month: '2026-11' }), { channelPack });
+      assert.deepEqual(arcMonth.items.filter(i => i.kind === 'video').map(i => i.video.videoId), ['DedRep00001']);
+      const arcRec = await publicArchive(store.DB, new URLSearchParams({ kind: 'record', view: 'broadcast' }), now, { channelPack });
+      assert.deepEqual((arcRec.items.find(i => i.key?.includes('991121'))?.broadcastReplays || []).map(v => v.videoId), ['DedRep00001']);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});

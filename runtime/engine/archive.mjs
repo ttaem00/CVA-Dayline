@@ -1340,7 +1340,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
     };
     videosByKey.set(key, enriched);
     videosByUrl.set(enriched.url, enriched);
-    if (v.platform === 'youtube' && enriched.matchStatus !== 'held') {
+    if (v.platform === 'youtube' && enriched.matchStatus !== 'held' && !isDisqualifiedYoutubeFullReplay(enriched, packCtx)) {
       for (const rel of enriched.relations || []) {
         if (rel.relation !== 'broadcast_replay' && rel.relation !== 'broadcast_edit') continue;
         if (!youtubeByRelationDate.has(rel.local_date || rel.date)) youtubeByRelationDate.set(rel.local_date || rel.date, []);
@@ -1498,11 +1498,23 @@ export function isShortYoutubeVideo(video) {
   );
 }
 
+const MEMBERS_ONLY_REPLAY_TITLE_RE = /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i;
+
 function isFullReplayVideo(video) {
   if (!video) return false;
   if (video.videoKind === 'youtube_full_replay') return true;
   const rels = Array.isArray(video.relations) ? video.relations : [];
   return rels.some(r => r.relation === 'broadcast_replay') && !rels.some(r => r.relation === 'broadcast_edit');
+}
+
+function isDisqualifiedYoutubeFullReplay(video, packCtx) {
+  if (!video || video.platform !== 'youtube' || !isFullReplayVideo(video)) return false;
+  if (video.playbackStatus === 'members_only' || video.membershipOnly === true) return true;
+  if (MEMBERS_ONLY_REPLAY_TITLE_RE.test(video.title || '')) return true;
+  const vodChId = String(packCtx?.pack?.streamer?.youtubeVodChannelId || '').trim();
+  const mainChId = String(packCtx?.pack?.streamer?.youtubeChannelId || '').trim();
+  if (vodChId && vodChId !== mainChId && video.channelId && String(video.channelId).trim() !== vodChId) return true;
+  return false;
 }
 
 function isCombinedMultiDayReplay(video) {
@@ -1760,7 +1772,7 @@ function enrichRecordContext(record, ctx, { category, activity, videoKind, keyOn
   }
 
   const broadcastReplays = [...dateYoutubeCandidates.values()]
-    .filter(video => isFullReplayVideo(video))
+    .filter(video => isFullReplayVideo(video) && !isDisqualifiedYoutubeFullReplay(video, ctx.packCtx))
     .map(video => {
       const hasInterval = replayIntervalsByVideo.has(video.videoId);
       const exactClockVerified = hasInterval || (video.matchStatus !== 'inferred' &&
@@ -2702,6 +2714,11 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
         throw new Error('FALLBACK_FULL_ARCHIVE');
       }
       if (includeVids) {
+        const vodChId = String(packCtx?.pack?.streamer?.youtubeVodChannelId || '').trim();
+        const mainChId = String(packCtx?.pack?.streamer?.youtubeChannelId || '').trim();
+        const hasSeparateVodCh = Boolean(vodChId && vodChId !== mainChId);
+        const isYtReplaySql = `(v.platform='youtube' AND COALESCE(json_extract(v.metadata_json,'$.videoKind'),v.video_kind)='youtube_full_replay')`;
+        const notDisqualifiedReplaySql = `NOT (${isYtReplaySql} AND (COALESCE(json_extract(v.metadata_json,'$.playbackStatus'),v.playback_status)='members_only' OR COALESCE(json_extract(v.metadata_json,'$.membershipOnly'),0)=1${hasSeparateVodCh ? ` OR (COALESCE(v.channel_id,'')<>'' AND v.channel_id<>?)` : ''}))`;
         branches.push(`SELECT 'video' AS kind,'video:'||v.platform||':'||v.video_id AS key,
           COALESCE(mr.min_date, CASE WHEN v.published_on>=? AND v.published_on<=? THEN v.published_on END,'') AS date,
           v.title AS title,'' AS category,NULL AS source,v.platform AS platform,v.video_id AS videoId,
@@ -2711,6 +2728,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
           FROM dayline_archive_videos v
           LEFT JOIN min_rel mr ON mr.platform=v.platform AND mr.video_id=v.video_id
           WHERE COALESCE(v.playback_status,'')<>'withdrawn' AND COALESCE(json_extract(v.metadata_json,'$.withdrawn'),0)<>1
+            AND ${notDisqualifiedReplaySql}
             AND ((v.published_on>=? AND v.published_on<=?) OR mr.min_date IS NOT NULL OR (?='' AND ?='2099-12-31'))
             AND (?='' OR COALESCE(json_extract(v.metadata_json,'$.videoKind'),v.video_kind)=?)
             AND (?=1 OR COALESCE(json_extract(v.metadata_json,'$.videoKind'),v.video_kind)<>'youtube_short' AND COALESCE(json_extract(v.metadata_json,'$.isShort'),0)<>1)
@@ -2718,7 +2736,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
               OR (v.platform='youtube' AND COALESCE(json_extract(v.metadata_json,'$.playbackStatus'),v.playback_status)='unverified'
                 AND COALESCE(json_extract(v.metadata_json,'$.thumbnailUrl'),'')<>''
                 AND EXISTS(SELECT 1 FROM dayline_video_observations o WHERE o.platform=v.platform AND o.video_id=v.video_id AND o.view_count IS NOT NULL)))`);
-        binds.push(from, to, from, to, from, to, videoKind, videoKind, includeShorts ? 1 : 0, playableOnly ? 1 : 0);
+        binds.push(from, ...(hasSeparateVodCh ? [to, vodChId] : [to]), from, to, from, to, videoKind, videoKind, includeShorts ? 1 : 0, playableOnly ? 1 : 0);
       }
       if (includeSums) {
         branches.push(`SELECT 'summary' AS kind,'summary:'||video_no AS key,COALESCE(broadcast_date,'') AS date,
@@ -2901,7 +2919,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
           const obj = { key: vk, ...publicVideo(base), videoKind: base.videoKind || v.video_kind || 'unknown', playbackStatus: base.playbackStatus || v.playback_status || 'unverified', matchStatus: base.matchStatus || v.match_status || 'unmatched' };
           videosByKey.set(vk, obj);
           videosByUrl.set(obj.url, obj);
-          if (v.platform === 'youtube' && obj.matchStatus !== 'held') {
+          if (v.platform === 'youtube' && obj.matchStatus !== 'held' && !isDisqualifiedYoutubeFullReplay(obj, packCtx)) {
             for (const rel of obj.relations || []) {
               if (rel.relation !== 'broadcast_replay' && rel.relation !== 'broadcast_edit') continue;
               const d = rel.local_date || rel.date;
@@ -3019,6 +3037,17 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
       ${sort === 'views' ? `COALESCE((SELECT o.view_count FROM dayline_video_observations o WHERE o.platform=v.platform AND o.video_id=v.video_id AND o.view_count IS NOT NULL ORDER BY (CASE WHEN o.view_count > 0 THEN 1 ELSE 0 END) DESC, o.observed_at DESC LIMIT 1), -1)` : '0'} AS viewCount
       FROM dayline_archive_videos v
       WHERE COALESCE(${vPlaybackCol},'')<>'withdrawn' AND COALESCE(json_extract(v.metadata_json,'$.withdrawn'),0)<>1
+        AND NOT (
+          v.platform='youtube'
+          AND COALESCE(json_extract(v.metadata_json,'$.videoKind'),${vKindCol})='youtube_full_replay'
+          AND (
+            COALESCE(json_extract(v.metadata_json,'$.playbackStatus'),${vPlaybackCol})='members_only'
+            OR COALESCE(json_extract(v.metadata_json,'$.membershipOnly'),0)=1
+            ${ctx.hasDiscovery0017 && packCtx?.pack?.streamer?.youtubeVodChannelId && packCtx.pack.streamer.youtubeVodChannelId !== packCtx.pack.streamer.youtubeChannelId
+              ? `OR (COALESCE(v.channel_id,'')<>'' AND v.channel_id<>'${String(packCtx.pack.streamer.youtubeVodChannelId).replace(/'/g, "''")}')`
+              : ''}
+          )
+        )
         AND (?=0 OR (v.platform||':'||v.video_id) IN (SELECT value FROM json_each(?)))
         AND (?='' OR COALESCE(json_extract(v.metadata_json,'$.videoKind'),${vKindCol})=?)
         AND (?=1 OR COALESCE(json_extract(v.metadata_json,'$.videoKind'),${vKindCol})<>'youtube_short' AND COALESCE(json_extract(v.metadata_json,'$.isShort'),0)<>1)
@@ -3267,6 +3296,7 @@ export async function publicArchiveMonth(db, params, opts = {}) {
     if (!includeShorts && isShortYoutubeVideo(pub)) continue;
     const isVerifiedChzzkReplay = pub.platform === 'chzzk' && pub.matchStatus === 'verified_broadcast'
       && (pub.relations || []).some(r => r.relation === 'broadcast_replay');
+    if (isDisqualifiedYoutubeFullReplay(pub, packCtx)) continue;
     const inMonthBroadcastDate = (pub.relations || []).find(r => r.relation !== 'upload' && r.date >= from && r.date <= to)?.date || '';
     if (isVerifiedChzzkReplay && !inMonthBroadcastDate) continue;
     const relDate = isVerifiedChzzkReplay ? inMonthBroadcastDate : (inMonthBroadcastDate || pub.publishedOn || '');

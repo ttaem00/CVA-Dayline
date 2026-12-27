@@ -203,7 +203,7 @@
     if (!b) return { kind: "none", primary: null, secondary: [] };
     const focusedId = String(state.focusedVideo || "").trim();
     const verifiedVod = b.links?.vod?.matchStatus === "verified" ? b.links.vod : null;
-    const activeReplays = (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held");
+    const activeReplays = (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held" && isDedicatedReplayThumbEligible(r, b));
     const activeEdits = (b.links?.edits || []).filter(e => e.matchStatus !== "held");
     const playableReplays = activeReplays.filter(r => r.playbackStatus !== "restricted");
     const matchedReplay = focusedId ? activeReplays.find(r => r.videoId === focusedId) : null;
@@ -3573,7 +3573,7 @@
     }
     const chzzkPlayable = b.links?.vod?.matchStatus === "verified" && b.links?.vod?.playbackStatus !== "restricted";
     const activeReplays = !chzzkPlayable
-      ? (b.links?.youtubeReplays || []).filter(r => r.matchStatus !== "held" && r.playbackStatus !== "restricted" && r.relationScope !== "same_day_shared" && r.relationScope !== "date_only" && videoMatchesActiveScope(r, b, imageContext))
+      ? (b.links?.youtubeReplays || []).filter(r => isDedicatedReplayThumbEligible(r, b) && r.relationScope !== "same_day_shared" && r.relationScope !== "date_only" && videoMatchesActiveScope(r, b, imageContext))
       : [];
     const urls = [
       b.vodThumbnail?.sourceUrl,
@@ -5289,6 +5289,6 @@
     DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, isEffectiveAllRecords, useAllReplaysInScope, useAllEditsInScope,
     resolveWatchpartyFlag, isPlayableGameCategory, isAliasOnlyInDeferredWaitContext, isCategoryPlayInBroadcast, storyRuleMatchesBroadcast, videoMatchesActiveScope, resolveContextualVod, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, hasEditPopularitySignal, hasShortPopularitySignal, hasBroadcastPopularitySignal, isContentCuratedBroadcast, isContentCuratedEdit, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, resolveEditDisplayMap,
     isCanonicalCollabEvent, classifyTopicGroup, broadcastSegments, contextualBroadcastCopy,
-    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, exitMonthScope, selectMonth, clearFilters, includeAllMatching, isLinklessRecordOnly, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, supplementMapEraCoverage, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents, cleanActivityDisplayTitle, resolveMonthlySignatureKeywords };
+    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, exitMonthScope, selectMonth, clearFilters, includeAllMatching, isLinklessRecordOnly, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, isDedicatedReplayThumbEligible, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, supplementMapEraCoverage, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents, cleanActivityDisplayTitle, resolveMonthlySignatureKeywords };
   return apiRef;
 });

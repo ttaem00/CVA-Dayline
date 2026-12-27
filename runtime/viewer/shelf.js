@@ -186,9 +186,18 @@ async function loadFilms(today, refresh = false) {
   ]);
   if (request !== generation) return;
   const failed = [now, prior].some(data => data.failures.includes('archive'));
+  const vodChId = String(pack.youtubeVodChannelId || '').trim();
+  const mainChId = String(pack.youtubeChannelId || '').trim();
   const videos = [...now.videos, ...prior.videos]
-    .filter(v => v.publishedOn && v.publishedOn <= today && v.playbackStatus === 'playable' &&
-      /^https:\/\/(?:www\.youtube\.com\/watch\?v=|chzzk\.naver\.com\/video\/)/.test(v.url))
+    .filter(v => {
+      if (!v.publishedOn || v.publishedOn > today || v.playbackStatus !== 'playable') return false;
+      if (!/^https:\/\/(?:www\.youtube\.com\/watch\?v=|chzzk\.naver\.com\/video\/)/.test(v.url)) return false;
+      if (v.videoKind === 'youtube_full_replay') {
+        if (v.membershipOnly === true || v.playbackStatus === 'members_only') return false;
+        if (vodChId && vodChId !== mainChId && v.channelId && String(v.channelId).trim() !== vodChId) return false;
+      }
+      return true;
+    })
     .sort((a, b) => b.publishedOn.localeCompare(a.publishedOn) || Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
   const channels = {};
   for (const [key, kind] of Object.entries(kinds)) {

@@ -1,18 +1,10 @@
 import { openDay } from './render.js';
-import { boardMonth } from './board-data.js';
+import { boardMonth, fetchLiveObservations } from './board-data.js';
 import { calendarArchiveLinks, loadCalendarArchive } from './dayline.js';
 import { kstDate, observedDateRange, projectDayOutcome, calendarLiveState } from './plan-view.js';
 
 const pack = globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
 const isStaticMode = (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'static-json';
-const rawBase = (document.querySelector('meta[name="dayline-base-path"]')?.content ?? pack.basePath ?? '').trim();
-const apiRoot = (rawBase === '/' ? '' : rawBase.replace(/\/+$/, '')) + '/api/';
-
-async function from(name) {
-  const response = await fetch(apiRoot + name, { cache: 'no-store' });
-  if (!response.ok) throw Error(name);
-  return response.json();
-}
 
 export async function cafeMonth(m, today) {
   const data = await boardMonth(m, { today });
@@ -61,11 +53,13 @@ function resolveLiveUrl() {
     : '';
 }
 
-async function air() {
+async function air(obsOverride = null) {
   if (isStaticMode || document.hidden || kstDate(new Date()) !== kstDate()) return;
   const b = document.querySelector('#live-now-banner');
   if (!b) return;
-  const state = await from('observations?month=' + kstDate().slice(0, 7)).then(data => calendarLiveState(data)).catch(() => null);
+  const state = await (obsOverride ? Promise.resolve(obsOverride) : fetchLiveObservations(kstDate().slice(0, 7)))
+    .then(data => calendarLiveState(data))
+    .catch(() => null);
   window.refreshWeekStatus?.(state);
   b.hidden = !state;
   if (state) {
@@ -88,7 +82,6 @@ async function air() {
 }
 
 if (!isStaticMode) {
-  air();
-  setInterval(air, 60000);
-  document.addEventListener('visibilitychange', air);
+  void air();
+  document.addEventListener('dayline-week', () => { void air(); });
 }

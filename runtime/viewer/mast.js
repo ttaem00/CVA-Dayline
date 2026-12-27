@@ -260,7 +260,9 @@ function drawWeek() {
   }).join('');
 }
 
+let lastBoardRefreshAt = Date.now();
 async function loadWeek(refresh = false) {
+  lastBoardRefreshAt = Date.now();
   const token = ++request;
   const months = [...new Set([month(today), month(monday), month(offset(monday, 6))])];
   const results = await Promise.all(months.map(m => boardMonth(m, { today, refresh })));
@@ -299,10 +301,14 @@ window.refreshWeekStatus = nextAir => {
 
 loadWeek();
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && kstDate() !== today) {
+  if (document.hidden) return;
+  if (kstDate() !== today) {
     today = kstDate();
     monday = startOfWeek(today);
     loadWeek(true);
+    return;
   }
+  if (Date.now() - lastBoardRefreshAt < 30_000) return;
+  loadWeek(true);
 });
 setInterval(() => { if (!document.hidden) loadWeek(true); }, 60000);
