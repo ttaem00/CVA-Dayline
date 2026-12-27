@@ -115,6 +115,56 @@ test('view-model defaults to 1:1 confirmed YouTube full-replay thumbnail and kee
     },
   };
   assert.equal(V.preferredBroadcastMedia(bCombined, {}), null);
+
+  // Dual-channel guard: main-channel or members-only replays must NOT override native Chzzk thumb
+  const mainCh = 'UC_MAIN_TEST_00000000001';
+  const vodCh = 'UC_VOD_TEST_000000000002';
+  const mainYtUrl = 'https://i.ytimg.com/vi/MainMem0001/hqdefault.jpg';
+  const bMainReplay = {
+    ...b,
+    id: 'chzzk:1003',
+    _mainChannelId: mainCh,
+    _vodChannelId: vodCh,
+    thumbnail: { origin: 'youtube_replay', rightsStatus: 'public-cdn', originalVodId: 'youtube:MainMem0001', sourceUrl: mainYtUrl },
+    links: {
+      ...b.links,
+      youtubeReplays: [{
+        ...b.links.youtubeReplays[0],
+        videoId: 'MainMem0001',
+        channelId: mainCh,
+        thumbnailUrl: mainYtUrl,
+      }],
+    },
+  };
+  assert.equal(V.preferredBroadcastMedia(bMainReplay, {}), null);
+  assert.equal(V.thumbnailFor(bMainReplay, null, {})?.sourceUrl, chzzkUrl);
+
+  const bBoth = {
+    ...b,
+    id: 'chzzk:1004',
+    _mainChannelId: mainCh,
+    _vodChannelId: vodCh,
+    links: {
+      ...b.links,
+      youtubeReplays: [
+        { ...b.links.youtubeReplays[0], videoId: 'MainMem0001', channelId: mainCh, thumbnailUrl: mainYtUrl, metrics: { views: { value: 99999 } } },
+        { ...b.links.youtubeReplays[0], channelId: vodCh, metrics: { views: { value: 100 } } },
+      ],
+    },
+  };
+  assert.equal(V.preferredBroadcastMedia(bBoth, {})?.thumbUrl, ytUrl);
+
+  const bMembers = {
+    ...b,
+    id: 'chzzk:1005',
+    _mainChannelId: mainCh,
+    _vodChannelId: vodCh,
+    links: {
+      ...b.links,
+      youtubeReplays: [{ ...b.links.youtubeReplays[0], channelId: vodCh, membershipOnly: true, playbackStatus: 'members_only' }],
+    },
+  };
+  assert.equal(V.preferredBroadcastMedia(bMembers, {}), null);
 });
 
 test('scheduled GitHub Pages workflow invokes Zero-LLM reconcile command', () => {

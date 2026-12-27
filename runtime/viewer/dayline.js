@@ -71,9 +71,20 @@ function findChzzkReplayThumbnailFor({ startAt = null, date = '' } = {}, extraCa
   }
   return null;
 }
+const MEMBERS_ONLY_REPLAY_TITLE_RE = /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i;
+function isDedicatedReplayVideo(video) {
+  if (!video || video.platform !== 'youtube') return false;
+  if (video.membershipOnly === true || video.playbackStatus === 'members_only' || video.playbackStatus === 'restricted') return false;
+  if (MEMBERS_ONLY_REPLAY_TITLE_RE.test(video.title || '')) return false;
+  const streamer = globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
+  const vodChId = String(streamer.youtubeVodChannelId || '').trim();
+  const mainChId = String(streamer.youtubeChannelId || '').trim();
+  if (vodChId && vodChId !== mainChId && video.channelId && String(video.channelId).trim() !== vodChId) return false;
+  return true;
+}
 function findYoutubeReplayThumbnailFor({ startAt = null, date = '' } = {}, extraCandidates = []) {
   const pool = [...Object.values(videos), ...(date ? (months.get(date.slice(0, 7))?.videos || []) : []), ...extraCandidates];
-  const ytVideos = pool.filter(v => v && v.platform === 'youtube' && v.thumbnailUrl);
+  const ytVideos = pool.filter(v => v && v.platform === 'youtube' && v.thumbnailUrl && isDedicatedReplayVideo(v));
   if (!ytVideos.length) return null;
   const targetStart = startAt ? Date.parse(startAt) : NaN;
   if (Number.isFinite(targetStart)) {
@@ -268,13 +279,15 @@ export function archiveRecordThumbnail(records, category, candidates, key = 'gam
     const available = candidates ?? months.get(record.date.slice(0,7))?.videos ?? [];
     for (const link of record.links || []) {
       if (!(link.kind === 'youtube' && link.relation === 'broadcast_replay')) continue;
-      const source = videos[link.url]?.thumbnailUrl || available.find(video => video.url === link.url)?.thumbnailUrl;
+      const linkedVid = videos[link.url] || available.find(video => video.url === link.url);
+      if (linkedVid && !isDedicatedReplayVideo(linkedVid)) continue;
+      const source = linkedVid?.thumbnailUrl;
       if (source) return thumbnailSource(source);
     }
     const start = Date.parse(record.broadcastStartAt || record.startAt);
     const matches = available.filter(video => video.thumbnailUrl && Date.parse(video.broadcastStartAt) === start &&
       (video.relations || []).some(relation => relation.date === record.date && relation.relation === 'broadcast_replay'));
-    const ytReplay = matches.find(v => v.platform === 'youtube');
+    const ytReplay = matches.find(v => v.platform === 'youtube' && isDedicatedReplayVideo(v));
     if (ytReplay) return thumbnailSource(ytReplay.thumbnailUrl);
     for (const link of record.links || []) {
       if (link.kind !== 'chzzk') continue;
@@ -283,7 +296,8 @@ export function archiveRecordThumbnail(records, category, candidates, key = 'gam
     }
     const chzzkReplay = matches.find(v => v.platform === 'chzzk');
     if (chzzkReplay) return thumbnailSource(chzzkReplay.thumbnailUrl);
-    if (matches[0]) return thumbnailSource(matches[0].thumbnailUrl);
+    const fallbackMatch = matches.find(v => v.platform !== 'youtube' || isDedicatedReplayVideo(v));
+    if (fallbackMatch) return thumbnailSource(fallbackMatch.thumbnailUrl);
   }
   return null;
 }
@@ -305,7 +319,7 @@ export function archiveDayPreview(date){
     .filter(video=>calendarVideoRelations(video).some(relation=>relation.date===date && !(relation.relation==='broadcast_replay' && isMismatchedChzzkReplayDate(video, relation.date))));
   if(matches.length){
     const chzzkStarts=new Set(matches.filter(v=>v.platform==='chzzk'&&v.broadcastStartAt).map(v=>Date.parse(v.broadcastStartAt)).filter(Number.isFinite));
-    const ytReplays=matches.filter(v=>v.platform==='youtube'&&v.thumbnailUrl&&calendarVideoRelations(v).some(r=>r.date===date&&r.relation==='broadcast_replay'));
+    const ytReplays=matches.filter(v=>v.platform==='youtube'&&v.thumbnailUrl&&isDedicatedReplayVideo(v)&&calendarVideoRelations(v).some(r=>r.date===date&&r.relation==='broadcast_replay'));
     const video=ytReplays.find(v=>chzzkStarts.has(Date.parse(v.broadcastStartAt)))||ytReplays[0]||matches.find(v=>v.platform==='chzzk'&&v.thumbnailUrl)||matches.find(v=>v.thumbnailUrl)||matches[0];
     const relation=calendarVideoRelations(video).find(item=>item.date===date && !(item.relation==='broadcast_replay' && isMismatchedChzzkReplayDate(video, item.date))) || calendarVideoRelations(video)[0] || { relation: 'broadcast_replay' };
     const image=(video.platform==='chzzk'&&relation.relation==='broadcast_replay')
@@ -1039,7 +1053,7 @@ function resultCard(item){
   const relDates=[item.date,...(item.kind==='video'?(item.video?.broadcastDates||[]):[])].filter(Boolean);
   article.dataset.resultDates=[...new Set(relDates)].join('|');
   if(item.kind==='video'){const video=item.video;remember(video);heading=video.title;url=video.url;platform=video.platform;const relation=video.relations.find(relation=>relation.date===item.date);const isYtReplayCard=video.platform==='youtube'&&(video.videoKind==='youtube_full_replay'||relation?.relation==='broadcast_replay');const fallbackChzzkThumb=isYtReplayCard?findChzzkReplayThumbnailFor({startAt:video.broadcastStartAt,date:item.date}):null;thumbnail(media,video.thumbnailUrl,fallbackChzzkThumb!==video.thumbnailUrl?fallbackChzzkThumb:null);const length=durationLabel(video.durationSeconds);if(length)media.append(make('span','archive-result-duration',length));const fallbackKind=video.videoKind==='youtube_full_replay'?'YouTube 풀 다시보기':video.videoKind==='youtube_edit'?'YouTube 편집본':video.videoKind==='chzzk_vod'?'치지직 다시보기':'등록 영상';detail=relation?.relation==='upload'?'업로드 영상':relation?.relation==='broadcast_edit'?(packagedArchive() && video.matchStatus==='inferred'?'편집본 · 원방송 추정':'방송 편집본'):relation?.relation==='broadcast_replay'?'방송 다시보기':fallbackKind;}
-  else if(item.kind==='record'){const visual=visualFor(item);article.classList.add('archive-result-record');replay=(item.videos||[]).filter(video=>video.platform==='chzzk'||video.relations.some(relation=>relation.date===item.date&&relation.relation==='broadcast_replay')).sort((a,b)=>(a.platform==='chzzk'?0:1)-(b.platform==='chzzk'?0:1))[0]||null;heading=visual.displayName||(!isPlaceholderRecordTitle(item.title)&&item.title)||(!isPlaceholderRecordTitle(item.curation?.displayTitle)&&item.curation?.displayTitle)||(item.changes||[]).map(c=>c?.title?.trim()).find(t=>t&&!isPlaceholderRecordTitle(t))||(!isPlaceholderRecordTitle(replay?.title)&&replay?.title)||(/^(?:talk|just\s*chatting)$/i.test(item.category||'')?'저챗 · 소통':visual.label);const ytReplayThumb=(item.videos||[]).find(v=>v.platform==='youtube'&&v.thumbnailUrl&&v.relations.some(r=>r.date===item.date&&r.relation==='broadcast_replay'))?.thumbnailUrl||findYoutubeReplayThumbnailFor({startAt:item.broadcastStartAt||item.startAt,date:item.date},item.videos||[]);const chzzkReplayThumb=(item.videos||[]).find(v=>v.platform==='chzzk'&&v.thumbnailUrl)?.thumbnailUrl||findChzzkReplayThumbnailFor({startAt:item.broadcastStartAt||item.startAt,date:item.date},item.videos||[])||replay?.thumbnailUrl;const primaryReplayThumb=ytReplayThumb||chzzkReplayThumb||replay?.thumbnailUrl;const secondaryReplayThumb=(ytReplayThumb&&chzzkReplayThumb)?chzzkReplayThumb:replay?.thumbnailUrl;const primaryArt=archiveRecordArtwork(item,primaryReplayThumb,visual);const fallbackArt=secondaryReplayThumb?archiveRecordArtwork(item,secondaryReplayThumb,visual):null;thumbnail(media,primaryArt,fallbackArt!==primaryArt?fallbackArt:null);if(replay?.durationSeconds!=null)media.append(make('span','archive-result-duration',durationLabel(replay.durationSeconds)));platform='record';detail=visual.label;for(const video of item.videos||[])remember(video);}
+  else if(item.kind==='record'){const visual=visualFor(item);article.classList.add('archive-result-record');replay=(item.videos||[]).filter(video=>video.platform==='chzzk'||video.relations.some(relation=>relation.date===item.date&&relation.relation==='broadcast_replay')).sort((a,b)=>(a.platform==='chzzk'?0:1)-(b.platform==='chzzk'?0:1))[0]||null;heading=visual.displayName||(!isPlaceholderRecordTitle(item.title)&&item.title)||(!isPlaceholderRecordTitle(item.curation?.displayTitle)&&item.curation?.displayTitle)||(item.changes||[]).map(c=>c?.title?.trim()).find(t=>t&&!isPlaceholderRecordTitle(t))||(!isPlaceholderRecordTitle(replay?.title)&&replay?.title)||(/^(?:talk|just\s*chatting)$/i.test(item.category||'')?'저챗 · 소통':visual.label);const ytReplayThumb=(item.videos||[]).find(v=>v.platform==='youtube'&&v.thumbnailUrl&&isDedicatedReplayVideo(v)&&v.relations.some(r=>r.date===item.date&&r.relation==='broadcast_replay'))?.thumbnailUrl||findYoutubeReplayThumbnailFor({startAt:item.broadcastStartAt||item.startAt,date:item.date},item.videos||[]);const chzzkReplayThumb=(item.videos||[]).find(v=>v.platform==='chzzk'&&v.thumbnailUrl)?.thumbnailUrl||findChzzkReplayThumbnailFor({startAt:item.broadcastStartAt||item.startAt,date:item.date},item.videos||[])||replay?.thumbnailUrl;const primaryReplayThumb=ytReplayThumb||chzzkReplayThumb||replay?.thumbnailUrl;const secondaryReplayThumb=(ytReplayThumb&&chzzkReplayThumb)?chzzkReplayThumb:replay?.thumbnailUrl;const primaryArt=archiveRecordArtwork(item,primaryReplayThumb,visual);const fallbackArt=secondaryReplayThumb?archiveRecordArtwork(item,secondaryReplayThumb,visual):null;thumbnail(media,primaryArt,fallbackArt!==primaryArt?fallbackArt:null);if(replay?.durationSeconds!=null)media.append(make('span','archive-result-duration',durationLabel(replay.durationSeconds)));platform='record';detail=visual.label;for(const video of item.videos||[])remember(video);}
   else{heading=item.summary.title;url=item.summary.url;platform='summary';media.append(make('span','summary-result-mark','DAYLINE'));detail='공개된 방송 요약';}
   const meta=make('p','archive-result-meta');const videoPubDate=item.kind==='video'?(item.video?.publishedOn||''):'';const videoRel=item.kind==='video'?(item.video?.relations||[]).find(r=>r.relation!=='upload'&&r.date===item.date):null;const dateMetaText=(item.kind==='video'&&videoRel&&videoPubDate&&videoPubDate!==item.date)?('업로드 '+videoPubDate.replaceAll('-','.')+' · '+(item.video?.matchStatus==='inferred'?'추정 방송 ':'원방송 ')+item.date.replaceAll('-','.')):(item.date?item.date.replaceAll('-','.'):'날짜 확인 전');meta.append(platformBadge(platform,platform==='record'?'방송':platform==='youtube'?videoSource(item.video):null),document.createTextNode(' · '+dateMetaText+(item.kind==='record'?(item.clockKnown===false?' · 시작 시각 미상':' · '+item.startAt.slice(11,16)+' 시작'):'')));
   if(item.kind==='record'&&item.curation?.isKey)meta.append(make('span','archive-key-badge','핵심 방송'));

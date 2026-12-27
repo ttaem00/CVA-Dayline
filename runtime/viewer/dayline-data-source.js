@@ -517,6 +517,8 @@
           ...rpRest,
           id: `youtube:${rp.videoId}`,
           videoId: rp.videoId,
+          ...(rp.channelId || cand?.channelId || ytVodCh ? { channelId: rp.channelId || cand?.channelId || ytVodCh } : {}),
+          ...((rp.membershipOnly || cand?.membershipOnly) ? { membershipOnly: true } : {}),
           title: rp.title || cand?.title || "YouTube 다시보기",
           url: rp.url || cand?.url || `https://www.youtube.com/watch?v=${rp.videoId}`,
           thumbnailUrl: cand?.thumbnailUrl ?? null,

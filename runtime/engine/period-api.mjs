@@ -2024,6 +2024,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       return {
         id: v.key,
         videoId: v.videoId,
+        ...(v.channelId ? { channelId: v.channelId } : {}),
+        ...(v.membershipOnly ? { membershipOnly: true } : {}),
         title: v.title,
         url: v.url,
         thumbnailUrl: v.thumbnailUrl,
@@ -2749,9 +2751,32 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   }
 
   // Second-pass promotion: keep native Chzzk b.vodThumbnail intact and promote confirmed 1:1
-  // YouTube full-replay thumbnails to b.thumbnail unless an explicit custom curated scene exists.
-  // Keep combined_day_broadcast / shared replays non-overriding (fallback-only when !b.thumbnail).
+  // dedicated replay-channel YouTube full-replay thumbnails to b.thumbnail unless an explicit custom curated scene exists.
+  // Keep main-channel / membership / combined_day_broadcast / shared / repeated static-banner replays non-overriding.
   const SHARED_REPLAY_THUMB_SCOPES = new Set(['same_day_shared', 'combined_day_broadcast', 'date_only']);
+  const MEMBERS_ONLY_TITLE_RE = /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i;
+  const vodChId = String(channelPack.streamer.youtubeVodChannelId || '').trim();
+  const mainChId = String(channelPack.streamer.youtubeChannelId || '').trim();
+  const replayThumbVideoIds = new Map();
+  for (const b of broadcasts) {
+    for (const r of b.links?.youtubeReplays || []) {
+      const u = String(r?.thumbnailUrl || '').trim();
+      const vid = String(r?.videoId || '').trim();
+      if (!u || !vid) continue;
+      if (!replayThumbVideoIds.has(u)) replayThumbVideoIds.set(u, new Set());
+      replayThumbVideoIds.get(u).add(vid);
+    }
+  }
+  const repeatedReplayThumbUrls = new Set(
+    [...replayThumbVideoIds.entries()].filter(([, vids]) => vids.size >= 3).map(([u]) => u)
+  );
+  const isDedicatedReplayThumbEligible = (r) => {
+    if (!r || r.matchStatus === 'held' || r.playbackStatus === 'restricted' || r.playbackStatus === 'members_only' || r.membershipOnly === true) return false;
+    if (!r.thumbnailUrl || repeatedReplayThumbUrls.has(String(r.thumbnailUrl).trim())) return false;
+    if (MEMBERS_ONLY_TITLE_RE.test(r.title || '')) return false;
+    if (vodChId && vodChId !== mainChId && r.channelId && String(r.channelId).trim() !== vodChId) return false;
+    return true;
+  };
   for (const b of broadcasts) {
     const hasCustomCuratedSceneThumb = Boolean(
       b.thumbnail && (
@@ -2767,7 +2792,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       : '';
     const eligibleReplays = (b.links?.youtubeReplays || [])
       .filter(r =>
-        r && r.matchStatus !== 'held' && r.playbackStatus !== 'restricted' && r.thumbnailUrl
+        isDedicatedReplayThumbEligible(r)
         && r.relationScope && !SHARED_REPLAY_THUMB_SCOPES.has(r.relationScope)
         && r.attribution !== 'same-day-unattributed' && r.attribution !== 'multi-broadcast-shared'
         && (r.attribution === 'single-broadcast-verified'
@@ -2798,7 +2823,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     }
     if (b.thumbnail) continue;
     const fallbackCombined = (b.links?.youtubeReplays || []).find(r =>
-      r && r.matchStatus !== 'held' && r.playbackStatus !== 'restricted' && r.thumbnailUrl
+      isDedicatedReplayThumbEligible(r)
       && r.relationScope === 'combined_day_broadcast'
       && (!Array.isArray(r.broadcastDates) || r.broadcastDates.length <= 1)
       && !/【[^】]*\d{1,2}\.\d{1,2}(?:\s*\(\d+\))?\s*\+\s*\d{1,2}\b/.test(r.title || '')
@@ -3989,7 +4014,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     version: 2,
     mode: 'public-d1',
     corpusRevision,
-    _pv: 10,
+    _pv: 11,
     title: `${channelPack.streamer.name || 'DAYLINE'} · 다시 볼 방송`,
     channel: {
       id: channelPack.streamer.channelId || '',

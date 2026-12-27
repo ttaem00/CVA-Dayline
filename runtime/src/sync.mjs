@@ -132,11 +132,15 @@ function isYoutubeShort({ url = '', title = '', description = '', durationSecond
   return false;
 }
 
-function classifyYoutubeKind({ title = '', description = '', url = '', channelId = '', vodChannelId = '', durationSeconds = null, actualStartTime = '', fromStreamsTab = false, fromShortsTab = false, isShort = false }) {
+function classifyYoutubeKind({ title = '', description = '', url = '', channelId = '', mainChannelId = '', vodChannelId = '', durationSeconds = null, actualStartTime = '', fromStreamsTab = false, fromShortsTab = false, isShort = false }) {
   if (isYoutubeShort({ url, title, description, durationSeconds, actualStartTime, fromStreamsTab, fromShortsTab, isShort })) {
     return 'youtube_short';
   }
   if (vodChannelId && channelId === vodChannelId) return 'youtube_full_replay';
+  const hasSeparateDedicatedVodChannel = Boolean(vodChannelId && (!mainChannelId || vodChannelId !== mainChannelId));
+  if (hasSeparateDedicatedVodChannel && channelId && channelId !== vodChannelId) {
+    return 'youtube_edit';
+  }
   if (fromStreamsTab && (durationSeconds == null || durationSeconds >= 1800)) return 'youtube_full_replay';
   if (actualStartTime && durationSeconds != null && durationSeconds >= 3600) return 'youtube_full_replay';
   if (/다시보기|풀영상|full\s*(?:vod|replay|stream)/i.test(title) && (durationSeconds == null || durationSeconds >= 1800)) {
@@ -197,6 +201,7 @@ function evaluateKeylessPlayableCandidate({
     description,
     url: finalUrl,
     channelId: ownerChannelId,
+    mainChannelId: streamer?.youtubeChannelId || '',
     vodChannelId: streamer?.youtubeVodChannelId || '',
     durationSeconds,
     actualStartTime,
@@ -224,7 +229,12 @@ function evaluateKeylessPlayableCandidate({
       actualEndTime: String(detail?.actualEndTime || ''),
       durationSeconds,
       thumbnailUrl: detail?.thumbnailUrl || existingMeta?.thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-      playbackStatus: detail?.playbackStatus || 'playable',
+      playbackStatus: detail?.availability === 'subscriber_only' || /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i.test(title)
+        ? 'members_only'
+        : (detail?.playbackStatus || 'playable'),
+      ...(detail?.availability === 'subscriber_only' || detail?.playbackStatus === 'members_only' || /\[\s*멤버십(?:\s*전용)?\s*\]|\(\s*멤버십\s*전용\s*\)|\bmembers[\s-]*only\b/i.test(title)
+        ? { membershipOnly: true }
+        : {}),
       videoKind,
       isShort,
       sourceId: detail?.sourceId || sourceMeta?.sourceId || 'ytdlp_backfill',
