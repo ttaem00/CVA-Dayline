@@ -5541,7 +5541,7 @@
         }
         const body = el("div", "atlas-spotlight-body");
         const meta = el("div", "atlas-spotlight-meta");
-        meta.append(el("span", "spotlight-kicker", "YouTube 편집본"), el("span", "", V.describeEditDate ? V.describeEditDate(standalone).inlineLabel : (standalone.publishedDate || "")));
+        meta.append(el("span", "spotlight-kicker", editLabel(standalone, (standalone.videoKind === "youtube_short" || standalone.isShort) ? "YouTube 쇼츠" : "YouTube 편집본")), el("span", "", V.describeEditDate ? V.describeEditDate(standalone).inlineLabel : (standalone.publishedDate || "")));
         if (Number.isFinite(standalone.metrics?.views?.value) && standalone.metrics.views.value > 0) meta.append(el("span", "meta-chip is-views", formatViews(standalone.metrics.views.value)));
         body.append(meta, el("h3", "atlas-spotlight-title", stripChannelPrefix(standalone.title)));
         const hook = editHookText(standalone, null);

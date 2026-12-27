@@ -456,15 +456,16 @@ export async function exportCurationCorpus(workspaceDir, {
       const isCalendarWindowCompilation = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
       const isShort = v.video_kind === 'youtube_short' || Boolean(meta.isShort);
       const effectivelyStandaloneLocked = meta.agentStandaloneLocked === true && !isCalendarWindowCompilation && isExplicitStandaloneEdit(v.title || '', '', { activityNames: activeActivityNames });
-      const isAlreadyMatchedStatus = ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(matchStatus);
+      const isVerifiedOrHeldStatus = ['verified', 'verified_broadcast', 'multi_broadcast', 'held'].includes(matchStatus);
       const isSeriesOnlyAttributed = meta.seriesAttributed === true && Array.isArray(meta.explicitActivityIds) && meta.explicitActivityIds.length > 0;
+      const needsPinpointUpgrade = matchStatus === 'inferred' && meta.pinpointAttempted !== true && !meta.intervalVerified;
       const needsBroadcastMatch = (v.video_kind === 'youtube_edit' || isShort)
         && meta.managerLocked !== true
         && !effectivelyStandaloneLocked
         && !meta.intervalVerified
-        && !isAlreadyMatchedStatus
+        && !isVerifiedOrHeldStatus
         && !isSeriesOnlyAttributed
-        && (!hasEditLinkSet.has(v.video_id) || matchStatus === 'unmatched' || (matchStatus === 'date_only' && sameDayCount > 1));
+        && (needsPinpointUpgrade || !hasEditLinkSet.has(v.video_id) || matchStatus === 'unmatched' || (matchStatus === 'date_only' && sameDayCount > 1));
       const description = String(meta.description || '').replace(/\r\n/g, '\n').trim().slice(0, 600);
       return {
         videoId: v.video_id,
@@ -1344,11 +1345,13 @@ export async function applyCuratedActivities(workspaceDir, {
           : (ec?.matchedBroadcastKey ? [ec.matchedBroadcastKey] : []);
         const compWin = parseCompilationCalendarWindow(found.title || '', found.publishedOn || '');
         const isCalendarWindowCompilation = Boolean(compWin.isCompilation && compWin.startDate && compWin.endDate);
-        const isImmutableMatch = Boolean(
+        const isImmutableVerifiedOrHeld = Boolean(
           verifiedIntervalSet.has(videoId)
           || found.meta?.intervalVerified === true
-          || ['verified', 'verified_broadcast', 'multi_broadcast', 'inferred', 'held'].includes(found.matchStatus)
+          || ['verified', 'verified_broadcast', 'multi_broadcast', 'held'].includes(found.matchStatus)
         );
+        const isExistingInferred = found.matchStatus === 'inferred';
+        const isImmutableMatch = isImmutableVerifiedOrHeld || isExistingInferred;
         const validMatched = [];
         const confidenceAccepted = matchConfidence === 'high' || matchConfidence === 'medium' && isCalendarWindowCompilation;
         if (confidenceAccepted && !isImmutableMatch) {
@@ -1364,6 +1367,15 @@ export async function applyCuratedActivities(workspaceDir, {
             validMatched.push(rec);
           }
         }
+        const canUpgradeInferredPinpoint = isExistingInferred
+          && !isImmutableVerifiedOrHeld
+          && found.meta?.managerLocked !== true
+          && found.meta?.pinpointAttempted !== true;
+        const inferredUpgradeKeys = canUpgradeInferredPinpoint
+          ? [...new Set((Array.isArray(found.meta?.broadcastKeys) && found.meta.broadcastKeys.length ? found.meta.broadcastKeys : rawMatchedKeys)
+              .map((k) => String(k || '').trim())
+              .filter((k) => recordByKey.has(k)))].slice(0, 3)
+          : [];
         const hasCompCandidatesInWindow = isCalendarWindowCompilation && [...recordByKey.values()].some((r) => (
           r.date >= compWin.startDate
           && r.date <= compWin.endDate
@@ -1378,25 +1390,31 @@ export async function applyCuratedActivities(workspaceDir, {
           && ec?.shortlistTruncated !== true
           && isStandaloneMusic;
         const seriesAttributedOnly = validMatched.length === 0
+          && !isExistingInferred
           && !setStandaloneLock
           && Boolean(explicitActs?.length)
           && (matchConfidence === 'none' || ec?.seriesOnly === true || Boolean(ec?.explicitActivityIds?.length));
-        if (!topicHint && !hasIsKeyFlag && !roleLabel && !whyWatch && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !setStandaloneLock && !clearStaleCompilationLock) {
+        if (!topicHint && !hasIsKeyFlag && !roleLabel && !whyWatch && !explicitCats?.length && !excludedCats?.length && !explicitActs?.length && !excludedActs?.length && !validMatched.length && !inferredUpgradeKeys.length && !setStandaloneLock && !clearStaleCompilationLock) {
           continue;
         }
         let nextMatchStatus = found.matchStatus;
         let nextMatchProof = found.meta?.matchProof || '';
         let nextBroadcastDates = Array.isArray(found.meta?.broadcastDates) ? found.meta.broadcastDates : [];
         let nextBroadcastKeys = Array.isArray(found.meta?.broadcastKeys) ? found.meta.broadcastKeys : [];
+        let pinpointAttemptedFlag = found.meta?.pinpointAttempted === true;
+        let upgradedFromInferred = false;
         const compilationEdit = isCompilationEditTitle(found.title);
-        if (validMatched.length > 0) {
+        if (validMatched.length > 0 || (canUpgradeInferredPinpoint && inferredUpgradeKeys.length > 0)) {
           // Layer 2 Pinpoint Verification: NEVER promote unverified LLM guesses to verified_broadcast!
+          const pinpointKeys = validMatched.length > 0
+            ? validMatched.slice(0, 3).map((m) => m.broadcastKey)
+            : inferredUpgradeKeys;
           let pinpointRes = null;
           if (runPinpoint && !isStandaloneMusic) {
             try {
               pinpointRes = await runPinpoint(workspaceDir, {
                 editVideoId: videoId,
-                candidateBroadcastKeys: validMatched.slice(0, 3).map((m) => m.broadcastKey),
+                candidateBroadcastKeys: pinpointKeys,
                 rootDir,
                 ytDlpBin,
                 allowDownload: allowPinpointDownload,
@@ -1407,10 +1425,14 @@ export async function applyCuratedActivities(workspaceDir, {
               pinpointRes = null;
             }
           }
+          if (pinpointRes && !['ffmpeg_unavailable', 'query_audio_unavailable'].includes(pinpointRes.reason)) {
+            pinpointAttemptedFlag = true;
+          }
           const verifiedMatches = (pinpointRes?.verified && Array.isArray(pinpointRes.matches) && pinpointRes.matches.length > 0)
             ? pinpointRes.matches.filter((m) => m?.broadcastKey && m?.broadcastDate)
             : [];
           if (verifiedMatches.length > 0) {
+            upgradedFromInferred = isExistingInferred;
             nextBroadcastDates = [...new Set(verifiedMatches.map((m) => m.broadcastDate))].sort();
             nextBroadcastKeys = [...new Set(verifiedMatches.map((m) => m.broadcastKey))];
             nextMatchStatus = (verifiedMatches.length > 1 || nextBroadcastDates.length > 1) ? 'multi_broadcast' : 'verified_broadcast';
@@ -1451,7 +1473,7 @@ export async function applyCuratedActivities(workspaceDir, {
                 ));
               }
             }
-          } else {
+          } else if (validMatched.length > 0) {
             // Strictly save unverified LLM-only match as `inferred` with NO fabricated intervals.
             nextBroadcastDates = [...new Set(validMatched.map((m) => m.date))].sort();
             nextBroadcastKeys = [...new Set(validMatched.map((m) => m.broadcastKey))];
@@ -1501,7 +1523,7 @@ export async function applyCuratedActivities(workspaceDir, {
           ...(excludedCats?.length ? { excludedCategories: excludedCats } : {}),
           ...(explicitActs?.length ? { explicitActivityIds: explicitActs } : {}),
           ...(excludedActs?.length ? { excludedActivityIds: excludedActs } : {}),
-          ...(validMatched.length > 0
+          ...((validMatched.length > 0 || upgradedFromInferred)
             ? {
                 broadcastDates: nextBroadcastDates,
                 broadcastKeys: nextBroadcastKeys,
@@ -1511,6 +1533,7 @@ export async function applyCuratedActivities(workspaceDir, {
                 ...(nextMatchProof.startsWith('pinpoint_') ? { intervalVerified: true } : {}),
               }
             : (clearStaleCompilationLock ? { agentStandaloneLocked: false } : {})),
+          ...(pinpointAttemptedFlag ? { pinpointAttempted: true } : {}),
           ...(seriesAttributedOnly ? { seriesAttributed: true } : {}),
           ...(setStandaloneLock ? { broadcastDates: [], broadcastKeys: [], matchStatus: 'unmatched', matchProof: nextMatchProof, agentStandaloneLocked: true, standaloneKind: 'music_or_offstream' } : {}),
           curationSource: nextCuration?.curationSource || 'llm',

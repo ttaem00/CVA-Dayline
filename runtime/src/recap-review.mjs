@@ -462,9 +462,10 @@ async function contextEdits(workspace, streamer, from, end, rootDir, blocked) {
   const compMap = vttLedger?._comparisons && typeof vttLedger._comparisons === 'object' ? vttLedger._comparisons : {};
   const store = await openDaylineStore(workspace, {rootDir});
   try {
-    const rows = store.sqlite.prepare(`SELECT video_id, title, published_on, metadata_json
+    const includeShorts = streamer.includeShorts !== false;
+    const rows = store.sqlite.prepare(`SELECT video_id, title, published_on, video_kind, metadata_json
       FROM dayline_archive_videos v WHERE platform='youtube' AND channel_id=?
-        AND video_kind='youtube_edit' AND match_status='unmatched' AND playback_status='playable'
+        AND video_kind IN ('youtube_edit', 'youtube_short') AND match_status='unmatched' AND playback_status='playable'
         AND published_on BETWEEN ? AND ? AND NOT EXISTS (
           SELECT 1 FROM dayline_archive_relations r WHERE r.platform=v.platform AND r.video_id=v.video_id
           AND r.relation='broadcast_edit')
@@ -476,16 +477,19 @@ async function contextEdits(workspace, streamer, from, end, rootDir, blocked) {
     const parsedRows = rows.flatMap(row => {
       if (blocked.has(row.video_id)) return [];
       const meta = JSON.parse(row.metadata_json || '{}');
-      if (meta.managerLocked || meta.withdrawn || meta.isShort || meta.isPrivate || meta.isUnlisted ||
+      const isShort = row.video_kind === 'youtube_short' || Boolean(meta.isShort);
+      if (!includeShorts && isShort) return [];
+      if (meta.managerLocked || meta.withdrawn || meta.isPrivate || meta.isUnlisted ||
           meta.agentStandaloneLocked || meta.matchProof === 'llm_null_standalone') return [];
-      return [{ row, meta }];
+      return [{ row, meta, isShort }];
     });
     const { boilerplateSet, sampleLines: channelBoilerplateSample } = computeChannelBoilerplate(
       parsedRows.map(({ meta }) => meta.description || ''),
     );
-    const videos = parsedRows.map(({ row, meta }) => {
+    const videos = parsedRows.map(({ row, meta, isShort }) => {
       const { descriptionExcerpt: rawExcerpt } = editClues(row.title, meta.description || '', [], [], row.published_on);
       const { descriptionExcerpt, uniqueDescriptionLines } = stripBoilerplateFromExcerpt(rawExcerpt, boilerplateSet);
+      const rawDescTrimmed = String(meta.description || '').replace(/\r\n/g, '\n').trim().slice(0, 600);
       const description = withoutMusicCredits(meta.description).normalize('NFKC');
       const source = editSourceList(description);
       const replay = publisherSource(source, hints);
@@ -496,9 +500,11 @@ async function contextEdits(workspace, streamer, from, end, rootDir, blocked) {
         : null;
       return {
         videoId: row.video_id,
-        videoKind: 'youtube_edit',
+        videoKind: isShort ? 'youtube_short' : 'youtube_edit',
+        isShort,
         title: row.title,
         publishedOn: row.published_on,
+        ...(rawDescTrimmed ? { description: rawDescTrimmed } : {}),
         ...(source?.ids.size ? { sourceVodIds: [...source.ids] } : {}),
         ...(needsSourceReview(source, description) ? { needsSourceReview: true } : {}),
         ...(replay ? { publisherSource: replay } : {}),
@@ -737,9 +743,10 @@ export async function prepareAnnualReview(workspace, { from, end }, { fetchFn, r
   const ids = new Set();
   try {
     const own = store.sqlite.prepare("SELECT 'chzzk:' || record_id AS broadcastKey FROM broadcast_records WHERE source='chzzk_vod'").all();
+    const includeShorts = streamer.includeShorts !== false;
     const videos = store.sqlite.prepare(
-      "SELECT title, published_on, json_extract(metadata_json, '$.description') AS description FROM dayline_archive_videos" +
-      " WHERE platform='youtube' AND channel_id=? AND video_kind='youtube_edit' AND playback_status='playable'" +
+      "SELECT title, published_on, video_kind, json_extract(metadata_json, '$.description') AS description FROM dayline_archive_videos" +
+      ` WHERE platform='youtube' AND channel_id=? AND video_kind IN (${includeShorts ? "'youtube_edit', 'youtube_short'" : "'youtube_edit'"}) AND playback_status='playable'` +
       " AND match_status='unmatched' AND published_on BETWEEN ? AND ? AND NOT coalesce(json_extract(metadata_json,'$.withdrawn'),0)"
     ).all(streamer.youtubeChannelId || '', from, end);
     for (const v of videos) {
@@ -772,11 +779,11 @@ export async function prepareAnnualReview(workspace, { from, end }, { fetchFn, r
     })),
   }));
   await saveJson(packet, {...base, videos});
-  const editsToReview = videos.filter(v => v.videoKind === 'youtube_edit').length;
+  const editsToReview = videos.filter(v => v.videoKind === 'youtube_edit' || v.videoKind === 'youtube_short').length;
   return { packet, ...timing, broadcasts: broadcasts.length, videos: videos.length, editsToReview, peerTimings: peers.rows.length, unavailablePeers: peers.unavailable };
 }
 
-export async function applyAnnualReview(workspace, input, { rootDir, range, previousRange, sweep, year = null, nowMs = Date.now() } = {}) {
+export async function applyAnnualReview(workspace, input, { rootDir, range, previousRange, sweep, year = null, nowMs = Date.now(), verifyPinpoint = true, pinpointVerifier = null, ytDlpBin = '', allowPinpointDownload = true } = {}) {
   const paths = resolveWorkspacePaths(workspace);
   const { streamer } = await readJson(paths.configPath);
   const review = await readJson(input);
@@ -823,13 +830,18 @@ export async function applyAnnualReview(workspace, input, { rootDir, range, prev
   const replayHolds = review.replayHolds ?? [];
   const combinedMatchTargets = [...links, ...replayLinks];
   const validReplayTarget = (id) => edits.has(id) || packetReplays.has(id);
+  const isSeriesOnlyLink = (m) => Boolean(
+    m && (m.seriesOnly === true || String(m.decision || '').trim().toLowerCase() === 'series_activity_only')
+    && Array.isArray(m.explicitActivityIds)
+    && m.explicitActivityIds.some((id) => typeof id === 'string' && id.trim()),
+  );
   if (!Array.isArray(rows) || !Array.isArray(links) || !Array.isArray(replayLinks)
       || !Array.isArray(reconstructedRows) || !Array.isArray(standaloneRows)
       || !Array.isArray(replayHolds) || rows.some(b => !reviewed.has(b?.broadcastKey))
-      || links.some(m => !edits.has(m?.videoId) || !Array.isArray(m.broadcastKeys)
+      || links.some(m => !edits.has(m?.videoId) || (!isSeriesOnlyLink(m) && (!Array.isArray(m.broadcastKeys)
         || !m.broadcastKeys.length || m.broadcastKeys.some(k => !reviewed.has(k) ||
           (packet.mode === 'context-first' ? !Array.isArray(m.contextEvidence?.broadcastQuotes)
-            : !edits.get(m.videoId).candidates.some(c=>c.broadcastKey===k))))
+            : !edits.get(m.videoId).candidates.some(c=>c.broadcastKey===k))))))
       || replayLinks.some(m => !packetReplays.has(m?.videoId) || !Array.isArray(m.broadcastKeys)
         || !m.broadcastKeys.length || m.broadcastKeys.some(k => !reviewed.has(k))
         || (packet.mode === 'context-first' && !Array.isArray(m.contextEvidence?.broadcastQuotes)))) {
@@ -873,7 +885,7 @@ export async function applyAnnualReview(workspace, input, { rootDir, range, prev
   )) {
     throw new Error('RECAP_INVALID_BATCH');
   }
-  const pending = new Set(packet.videos.filter(v => v.videoKind === 'youtube_edit').map(v => v.videoId));
+  const pending = new Set(packet.videos.filter(v => v.videoKind === 'youtube_edit' || v.videoKind === 'youtube_short').map(v => v.videoId));
   const standaloneEditIds = new Set(standaloneRows.filter(s => pending.has(s.videoId)).map(s => s.videoId));
   const proposed = links.filter(m => pending.has(m.videoId)).length;
   const holds = 'holds' in review ? review.holds : [];
@@ -1164,10 +1176,16 @@ export async function applyAnnualReview(workspace, input, { rootDir, range, prev
   if (new Set([...links.map(r => r.videoId), ...standaloneEditIds, ...holds.map(row => row.videoId)]).size !== links.length + standaloneEditIds.size + holds.length) {
     throw new Error('RECAP_DUPLICATE_REVIEW_TARGET');
   }
-  const decided = new Set([...links.map(r => r.videoId), ...standaloneEditIds, ...holds.map(row => row.videoId)]);
+  const rawEditCurations = Array.isArray(review.editCurations) ? review.editCurations : [];
+  const seriesOnlyCurationIds = new Set(
+    rawEditCurations
+      .filter((ec) => ec?.seriesOnly === true && Array.isArray(ec?.explicitActivityIds) && ec.explicitActivityIds.some((id) => typeof id === 'string' && id.trim()) && pending.has(ec.videoId))
+      .map((ec) => ec.videoId),
+  );
+  const decided = new Set([...links.map(r => r.videoId), ...standaloneEditIds, ...holds.map(row => row.videoId), ...seriesOnlyCurationIds]);
   const editsNeedingReview = packet.schema === 'dayline.annual-review.v1'
     ? pending
-    : new Set(packet.videos.filter(v => v.videoKind === 'youtube_edit' && v.needsReview !== false).map(v => v.videoId));
+    : new Set(packet.videos.filter(v => (v.videoKind === 'youtube_edit' || v.videoKind === 'youtube_short') && v.needsReview !== false).map(v => v.videoId));
   const ids = [...editsNeedingReview].filter(id => !decided.has(id));
   const missing = ids.length;
   if (missing && !partial && !isReplayWave && (packet.schema !== 'dayline.annual-review.v1' || 'holds' in review)) {
@@ -1225,11 +1243,25 @@ export async function applyAnnualReview(workspace, input, { rootDir, range, prev
       broadcastCurations.push(proposal);
     }
   }
-  const editCurations = Array.isArray(review.editCurations) ? review.editCurations : [];
-  const matches = combinedMatchTargets.map(({videoId, broadcastKeys, confidence, rationale, contextEvidence}) => ({
-    videoId, broadcastKeys, confidence, rationale,
-    ...(contextEvidence ? {contextEvidence} : {}),
-  }));
+  const editCurations = rawEditCurations;
+  const matches = combinedMatchTargets.map((m) => (
+    isSeriesOnlyLink(m)
+      ? {
+          videoId: m.videoId,
+          decision: 'series_activity_only',
+          seriesOnly: true,
+          explicitActivityIds: m.explicitActivityIds,
+          ...(m.rationale ? { rationale: m.rationale } : {}),
+          ...(Array.isArray(m.explicitCategories) ? { explicitCategories: m.explicitCategories } : {}),
+        }
+      : {
+          videoId: m.videoId,
+          broadcastKeys: m.broadcastKeys,
+          confidence: m.confidence,
+          rationale: m.rationale,
+          ...(m.contextEvidence ? { contextEvidence: m.contextEvidence } : {}),
+        }
+  ));
   const standaloneLinks = standaloneRows.map(({ videoId, rationale }) => ({
     videoId, decision: 'standalone_offstream', confidence: 'high', rationale: String(rationale).trim(),
   }));
@@ -1278,9 +1310,11 @@ export async function applyAnnualReview(workspace, input, { rootDir, range, prev
         String(row.category || '').slice(0,100) === reviewed.category;
     });
     const applied = await applyVodMatchLinks(workspace, { schema: 'cva-dayline.vodmatch-links.v3', matches: [...matches, ...standaloneLinks] }, { rootDir, peerVods, nowMs,
+      verifyPinpoint, pinpointVerifier, ytDlpBin, allowPinpointDownload,
       blocked, contextPacket:packet.mode === 'context-first' ? {reviewed,edits,replays:packetReplays,
         replayHints:new Map((packet.replayHints || []).map(h=>[h.videoId,h]))} : undefined });
-    result.inferred = applied.applied;
+    result.verified = applied.verified || 0;
+    result.inferred = applied.inferred ?? applied.applied;
     result.standaloneLocked = applied.standaloneLocked || 0;
     result.rejected = applied.rejected;
     const rejectedIds = new Set((applied.rejected || []).map(row => row.videoId));
@@ -1497,7 +1531,15 @@ export async function applyAnnualReview(workspace, input, { rootDir, range, prev
 
   for (const m of links) {
     if (rejectedMap.has(m.videoId)) continue;
-    receipt.reviewedEdits[m.videoId] = { outcome: 'matched', broadcastKeys: m.broadcastKeys, appliedAt: appliedIso, broadcastCount: bCountAfter };
+    receipt.reviewedEdits[m.videoId] = isSeriesOnlyLink(m)
+      ? { outcome: 'series_only', explicitActivityIds: m.explicitActivityIds, appliedAt: appliedIso, broadcastCount: bCountAfter }
+      : { outcome: 'matched', broadcastKeys: m.broadcastKeys, appliedAt: appliedIso, broadcastCount: bCountAfter };
+  }
+  for (const vid of seriesOnlyCurationIds) {
+    if (receipt.reviewedEdits[vid]) continue;
+    const ec = editCurations.find((x) => x?.videoId === vid);
+    receipt.reviewedEdits[vid] = { outcome: 'series_only', explicitActivityIds: ec?.explicitActivityIds || [], appliedAt: appliedIso, broadcastCount: bCountAfter };
+    savedVideoIds.add(vid);
   }
   for (const s of standaloneRows) {
     if (rejectedMap.has(s.videoId)) continue;

@@ -1906,6 +1906,25 @@ export function buildVodmatchHonestSummary(store, {
   };
 }
 
+export function resolveEffectiveMaxAudioSources({
+  maxAudioSources = 12,
+  recapWindow = null,
+  runnerBlocked = false,
+} = {}) {
+  const cap = Number(maxAudioSources);
+  if (!(cap > 0)) return 0;
+  if (recapWindow) {
+    if (runnerBlocked) {
+      return cap >= 8 ? 16 : cap;
+    }
+    return recapWindow.automatic ? Math.min(4, cap) : Math.min(8, cap);
+  }
+  if (runnerBlocked && cap >= 8) {
+    return Math.max(16, cap);
+  }
+  return cap;
+}
+
 export async function runRecapCaptions(workspaceDir, {
   from, end, nowMs, rootDir, fetchFn, runner, toolsDir, resume = false, automatic = false, sweepStartedAt,
   includeReviewEdits = false, reviewedEditIds, hostHeldHintsByEditId = null, restrictedVideoIds = [], youtubeCacheDir,
@@ -3709,9 +3728,7 @@ export async function runVodMatchVtt(workspaceDir, {
       && enableAudio !== false
       && maxAudioSources > 0
       && (recapWindow ? (typeof fetch === 'function' && !recapWindow.noToolDownloads) : !skipDownload);
-    const effMaxAudioSources = recapWindow
-      ? (recapWindow.automatic ? Math.min(4, maxAudioSources) : Math.min(8, maxAudioSources))
-      : maxAudioSources;
+    const effMaxAudioSources = resolveEffectiveMaxAudioSources({ maxAudioSources, recapWindow, runnerBlocked });
     const ffmpegAvailable = allowStage2Audio ? await probeFfmpegAvailable() : await probeFfmpegAvailable().catch(() => false);
     const unwrapYtDlpPath = (val) => {
       if (!val) return '';
@@ -4305,6 +4322,8 @@ export async function verifyPinpointEditCandidates(workspaceDir, {
       return { verified: false, reason: sawAdult ? 'adult_vod_anonymous_audio_unavailable' : 'no_playable_sources' };
     }
 
+    const isCompilation = !effIsShort && isCompilationEditTitle(editRow.title || '');
+
     // 1) Cached VTT check first (zero download cost)
     const editVttCandidates = [`${cleanEditId}.ko.vtt`, `${cleanEditId}.ko-orig.vtt`, `${cleanEditId}.vtt`];
     let editCues = [];
@@ -4316,6 +4335,7 @@ export async function verifyPinpointEditCandidates(workspaceDir, {
       }
     }
     if (editCues.length >= 3) {
+      const vttHitsByBroadcast = new Map();
       for (const ref of sourceRefs) {
         const srcFiles = [`${ref.sourceVideoId}.ko.vtt`, `${ref.sourceVideoId}.ko-orig.vtt`, `${ref.sourceVideoId}.vtt`];
         let srcCues = [];
@@ -4329,24 +4349,44 @@ export async function verifyPinpointEditCandidates(workspaceDir, {
         if (srcCues.length < 10) continue;
         const aligned = alignSubtitleCues(editCues, srcCues);
         if (aligned && aligned.length > 0) {
-          return {
-            verified: true,
-            method: 'vtt',
-            matches: [{
-              broadcastKey: ref.broadcast.broadcastKey,
-              broadcastDate: ref.broadcast.date,
-              sourcePlatform: ref.sourcePlatform,
-              sourceVideoId: ref.sourceVideoId,
-              meanScore: Number(aligned[0].score || 1),
-              intervals: aligned.map((iv) => ({
-                editStartSec: iv.editStartSec,
-                editEndSec: iv.editEndSec,
-                sourceStartSec: iv.sourceStartSec,
-                sourceEndSec: iv.sourceEndSec,
-              })),
-            }],
-          };
+          const totalSec = aligned.reduce((acc, iv) => acc + Math.max(0, Number(iv.editEndSec || 0) - Number(iv.editStartSec || 0)), 0);
+          const scoreMetric = totalSec > 0 ? totalSec : aligned.length;
+          const prev = vttHitsByBroadcast.get(ref.broadcast.broadcastKey);
+          if (!prev || scoreMetric > prev.scoreMetric) {
+            vttHitsByBroadcast.set(ref.broadcast.broadcastKey, {
+              scoreMetric,
+              match: {
+                broadcastKey: ref.broadcast.broadcastKey,
+                broadcastDate: ref.broadcast.date,
+                sourcePlatform: ref.sourcePlatform,
+                sourceVideoId: ref.sourceVideoId,
+                meanScore: Number(aligned[0].score || 1),
+                intervals: aligned.map((iv) => ({
+                  editStartSec: iv.editStartSec,
+                  editEndSec: iv.editEndSec,
+                  sourceStartSec: iv.sourceStartSec,
+                  sourceEndSec: iv.sourceEndSec,
+                })),
+              },
+            });
+          }
         }
+      }
+      if (vttHitsByBroadcast.size > 0) {
+        const sortedVtt = [...vttHitsByBroadcast.values()].sort((a, b) => b.scoreMetric - a.scoreMetric);
+        if (!isCompilation && sortedVtt.length > 1) {
+          const top1 = sortedVtt[0];
+          const rival = sortedVtt[1];
+          if (!(top1.scoreMetric >= rival.scoreMetric * 1.35)) {
+            return { verified: false, reason: 'ambiguous_multi_candidate_vtt' };
+          }
+          return { verified: true, method: 'vtt', matches: [top1.match] };
+        }
+        return {
+          verified: true,
+          method: 'vtt',
+          matches: (isCompilation ? sortedVtt : sortedVtt.slice(0, 1)).map((x) => x.match),
+        };
       }
     }
 
@@ -4394,7 +4434,7 @@ export async function verifyPinpointEditCandidates(workspaceDir, {
     }
     if (!qDesc) return { verified: false, reason: 'query_audio_unavailable' };
 
-    const matched = searchAudioSources(qDesc, srcEntries, { mode: 'targeted', isShort: effIsShort });
+    const matched = searchAudioSources(qDesc, srcEntries, { mode: 'targeted', isShort: effIsShort, isCompilation });
     if (!matched || !matched.length) return { verified: false, reason: 'audio_no_match' };
     return {
       verified: true,
