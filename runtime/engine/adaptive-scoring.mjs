@@ -869,10 +869,22 @@ export function otScoreVideoOpenTailCohort(videos = [], {
     itemMeta.set(e, m);
   }
   const viewStats = otComputeLogStats(matViews, { sigmaMin: 0.38, allowZero: false });
-  const likeStats = otComputeLogStats(matLikes, { sigmaMin: 0.38, allowZero: true });
   const refViews = viewStats?.medianValue && viewStats.medianValue > 0 ? viewStats.medianValue : 200;
   likeRates.sort((a, b) => a - b);
   const medRate = likeRates.length >= 2 ? Math.max(0.002, otSortedQuantile(likeRates, 0.5)) : defaultMedRate;
+  const priorLikes = Math.max(2, refViews * medRate * 0.25);
+  const smoothedMatLikes = matLikes.map((ml) => ml + priorLikes);
+  const likeStats = otComputeLogStats(smoothedMatLikes, { sigmaMin: 0.38, allowZero: true });
+  const viewedCount = matViews.length;
+  const measuredLikeCount = matLikes.length;
+  let missingLikeCount = 0;
+  for (const e of highlightList) {
+    const m = itemMeta.get(e);
+    if (m.mv != null && !m.hasLikes) missingLikeCount += 1;
+  }
+  const sparseLikeCohort = measuredLikeCount < 2
+    || (missingLikeCount > 0 && (measuredLikeCount < 6 || (viewedCount > 0 && (measuredLikeCount / viewedCount) < 0.5)));
+  const softFloorZ = (z, floor = -1.15, tail = 0.30) => (z < floor ? floor - tail * Math.tanh((floor - z) / 1.8) : z);
   const minRefFloor = Math.max(25, Math.round(refViews * 0.25));
   const bayesScale = Math.max(25, Math.round(refViews * 0.25));
   const wilsonScale = Math.max(12, Math.round(bayesScale * 0.5));
@@ -898,15 +910,24 @@ export function otScoreVideoOpenTailCohort(videos = [], {
 
   const evalRow = (e, m) => {
     const zView = m.mv != null ? otEvalLogZ(m.mv, viewStats) : null;
-    const zLike = m.hasLikes && m.ml != null ? otEvalLogZ(m.ml, likeStats) : null;
-    const zRatio = m.adjRatio != null ? (m.adjRatio - ratioMed) / ratioSigma : null;
+    const zLikeRaw = m.hasLikes && m.ml != null ? otEvalLogZ(m.ml + priorLikes, likeStats) : null;
+    const zLike = zLikeRaw != null ? softFloorZ(zLikeRaw, -1.15, 0.30) : null;
+    const zRatioRaw = m.adjRatio != null ? (m.adjRatio - ratioMed) / ratioSigma : null;
+    const zRatio = zRatioRaw != null ? softFloorZ(zRatioRaw, -1.15, 0.30) : null;
     const isWeekly = useWeeklyDamping && /하이라이트|핫클립/.test(e.title || '');
     const contextZ = !useContextBonus
       ? 0
       : (isWeekly ? -0.22 : (((e.verifiedIntervals?.length || 0) > 0 || (e.topicActivityIds?.length || 0) > 0) ? 0.06 : 0));
     let coreZ = null;
-    if (zView != null && zLike != null && zRatio != null) {
-      let baseZ = 0.58 * zView + 0.28 * zLike + 0.14 * zRatio;
+    if (sparseLikeCohort && zView != null) {
+      const posRatioLift = (m.hasLikes && zRatio != null && zRatio > 0) ? Math.min(0.20, 0.10 * zRatio) : 0;
+      coreZ = zView + posRatioLift + contextZ;
+    } else if (zView != null && zLike != null && zRatio != null) {
+      const rawBlend = 0.58 * zView + 0.28 * zLike + 0.14 * zRatio;
+      const floorZ = zView - 0.45;
+      let baseZ = rawBlend >= floorZ
+        ? rawBlend
+        : (floorZ + 0.02 * (1 + Math.tanh((rawBlend - floorZ) / 0.8)));
       if (!isWeekly && zView >= 1.15) {
         const effZLike = Math.max(zLike, zView * 0.60);
         baseZ = Math.max(baseZ, 0.88 * zView + 0.12 * effZLike);

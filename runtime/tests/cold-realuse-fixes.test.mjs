@@ -198,7 +198,15 @@ test('Item 2: keyless watch HTML extracts integer likeCount (120, 0, factoid fal
     `ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"LIKETEST001","channelId":"UC1234567890123456789012","title":"Like Test","lengthSeconds":"120","viewCount":"1000"},"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-11-01T10:00:00Z"${microExtra}}}}; ${trailing}`;
 
   assert.equal(parseYoutubePlayerResponseHtml(makeWatchHtml(',"likeCount":"120"'), 'LIKETEST001').likeCount, 120);
-  assert.equal(parseYoutubePlayerResponseHtml(makeWatchHtml(',"likeCount":"0"'), 'LIKETEST001').likeCount, 0);
+  // Hidden microformat likeCount="0" on viewed video stays null unless explicit UI zero evidence is present
+  assert.equal(parseYoutubePlayerResponseHtml(makeWatchHtml(',"likeCount":"0"'), 'LIKETEST001').likeCount, null);
+  assert.equal(
+    parseYoutubePlayerResponseHtml(
+      makeWatchHtml(',"likeCount":"0"', '{"factoidRenderer":{"value":{"simpleText":"0"},"label":{"simpleText":"좋아요"},"accessibilityText":"좋아요 0개"}}'),
+      'LIKETEST001',
+    ).likeCount,
+    0,
+  );
   assert.equal(
     parseYoutubePlayerResponseHtml(
       makeWatchHtml('', '{"factoidRenderer":{"value":{"simpleText":"437"},"label":{"simpleText":"좋아요"},"accessibilityText":"좋아요 437개"}}'),
@@ -291,4 +299,187 @@ test('Item 1a: publicViewerOnly server and exportStaticSite omit internal vodmat
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('Audit 1A: hidden YouTube microformat likeCount="0" stays null unless viewCount===0 or explicit UI zero', async () => {
+  const { extractYoutubeLikeCountFromWatchHtml, hasExplicitZeroLikeUiEvidence, parseYoutubePlayerResponseHtml } = await import('../src/ytdlp-bootstrap.mjs');
+  const makeHtml = ({ views = '5400', like = '"0"', extra = '' } = {}) =>
+    `ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"HIDELIKES01","channelId":"UC1234567890123456789012","title":"Hidden Likes","lengthSeconds":"300","viewCount":"${views}"},"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-11-01T10:00:00Z","likeCount":${like}}}}; ${extra}`;
+
+  // Hidden likes on a viewed video must NOT become 0
+  assert.equal(hasExplicitZeroLikeUiEvidence(makeHtml({ views: '5400', like: '"0"' })), false);
+  assert.equal(extractYoutubeLikeCountFromWatchHtml(makeHtml({ views: '5400', like: '"0"' }), { viewCount: 5400 }), null);
+  assert.equal(parseYoutubePlayerResponseHtml(makeHtml({ views: '5400', like: '"0"' }), 'HIDELIKES01').likeCount, null);
+
+  // Zero views with likeCount="0" IS legitimately 0
+  assert.equal(parseYoutubePlayerResponseHtml(makeHtml({ views: '0', like: '"0"' }), 'HIDELIKES01').likeCount, 0);
+
+  // Explicit UI zero evidence IS legitimately 0 even when views > 0
+  const uiZeroKo = makeHtml({ views: '1000', like: '"0"', extra: '{"factoidRenderer":{"value":{"simpleText":"0"},"label":{"simpleText":"좋아요"},"accessibilityText":"좋아요 0개"}}' });
+  const uiZeroEn = makeHtml({ views: '1000', like: '"0"', extra: '{"factoidRenderer":{"accessibilityText":"0 likes"}}' });
+  const uiZeroInd = makeHtml({ views: '1000', like: '"0"', extra: '{"likeCountIfIndifferentNumber":"0"}' });
+  assert.equal(parseYoutubePlayerResponseHtml(uiZeroKo, 'HIDELIKES01').likeCount, 0);
+  assert.equal(parseYoutubePlayerResponseHtml(uiZeroEn, 'HIDELIKES01').likeCount, 0);
+  assert.equal(parseYoutubePlayerResponseHtml(uiZeroInd, 'HIDELIKES01').likeCount, 0);
+
+  // Positive microformat or UI counts stay exact integers
+  assert.equal(parseYoutubePlayerResponseHtml(makeHtml({ views: '1000', like: '"120"' }), 'HIDELIKES01').likeCount, 120);
+  const uiPosInd = makeHtml({ views: '1000', like: '"0"', extra: '{"likeCountIfIndifferentNumber":{"simpleText":"88"}}' });
+  assert.equal(parseYoutubePlayerResponseHtml(uiPosInd, 'HIDELIKES01').likeCount, 88);
+});
+
+test('Audit 1B: partial like collection prevents null>measured inversion & low-view channel keeps floor + monotonicity', async () => {
+  const { scoreEditOpenTailCohort } = await import('../engine/adaptive-scoring.mjs');
+  const mk = (id, views, likes) => ({
+    videoId: id,
+    title: `Video ${id}`,
+    publishedOn: '2026-10-01',
+    playbackStatus: 'playable',
+    matchStatus: 'verified',
+    metrics: {
+      views: { value: views, matureValue: views },
+      ...(likes === null ? {} : { likes: { value: likes, matureValue: likes } }),
+    },
+  });
+
+  // Case A: Partial/mixed cohort (12 videos, only 3 measured likes < 6 and < 50%)
+  const mixed = [
+    mk('n1', 1200, null), mk('n2', 950, null), mk('n3', 800, null),
+    mk('n4', 600, null), mk('n5', 450, null), mk('n6', 320, null),
+    mk('n7', 210, null), mk('n8', 150, null), mk('n9', 100, null),
+    mk('m0', 800, 0), mk('m4', 800, 4), mk('m20', 800, 20),
+  ];
+  const mixedOt = scoreEditOpenTailCohort(mixed, { replayPoolCount: 10 });
+  const sNull800 = mixedOt.results.get('n3').score;
+  const sLike0 = mixedOt.results.get('m0').score;
+  const sLike4 = mixedOt.results.get('m4').score;
+  const sLike20 = mixedOt.results.get('m20').score;
+  assert.ok(sLike4 >= sNull800, `partial cohort inversion: likes=4 (${sLike4}) must be >= likes=null (${sNull800})`);
+  assert.ok(sLike0 <= sLike4 && sLike4 <= sLike20, `partial cohort monotonicity broken: ${sLike0}, ${sLike4}, ${sLike20}`);
+
+  // Case B: Low-view channel (median ~390 views, median ~15 likes) — no downward cliff to 12~33!
+  const lowViews = [
+    mk('lv1', 120, 4), mk('lv2', 180, 7), mk('lv3', 240, 10), mk('lv4', 290, 12),
+    mk('lv5', 330, 13), mk('lv6', 360, 14), mk('lv7', 390, 15), mk('lv8', 410, 16),
+    mk('lv9', 450, 18), mk('lv10', 520, 22), mk('lv11', 640, 28), mk('lv12', 780, 34),
+    mk('lv13', 920, 40), mk('lv14', 1100, 48), mk('lv15', 1400, 60), mk('lv16', 1800, 75),
+    mk('t0', 390, 0), mk('t1', 390, 1), mk('t5', 390, 5), mk('t50', 390, 50),
+  ];
+  const lowOt = scoreEditOpenTailCohort(lowViews, { replayPoolCount: 10 });
+  const r0 = lowOt.results.get('t0').score;
+  const r1 = lowOt.results.get('t1').score;
+  const r5 = lowOt.results.get('t5').score;
+  const r50 = lowOt.results.get('t50').score;
+  assert.ok(r0 >= 42, `low-view median video with likes=0 must stay protected >= 42, got ${r0}`);
+  assert.ok(r0 <= r1 && r1 <= r5 && r5 <= r50, `low-view monotonicity broken: ${r0}, ${r1}, ${r5}, ${r50}`);
+});
+
+test('Audit 2: 2~3-char Hangul broadcast titles pass editQuote and titleEvidence while generic terms stay blocked', async () => {
+  const { prepareAnnualReview, applyAnnualReview } = await import('../src/recap-review.mjs');
+  const dir = await makeTempDir('dayline-hangul-2char');
+  try {
+    const ws = path.join(dir, 'ws');
+    await initWorkspace(ws, {
+      name: 'ShortTitleTest',
+      chzzkUrl: 'https://chzzk.naver.com/22334455667788992233445566778899',
+      youtubeUrl: 'https://www.youtube.com/channel/UC2233445566778899223344',
+      provider: 'keyless',
+    });
+    const store = await openDaylineStore(ws);
+    try {
+      const nowMs = Date.parse('2026-10-20T00:00:00Z');
+      const bds = [
+        ['6001', '2026-10-10', '탄망', 'talk'],
+        ['6002', '2026-10-11', '죠리퐁', '그림/아트'],
+        ['6003', '2026-10-12', '소통', 'talk'],
+      ];
+      for (const [id, d, title, cat] of bds) {
+        await store.DB.prepare(
+          `INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, updated_at, visual_json, details_json)
+           VALUES ('chzzk_vod', ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)`,
+        ).bind(id, d, `${d}T20:00:00+09:00`, `${d}T22:00:00+09:00`, Date.parse(`${d}T22:00:00+09:00`), title, cat, nowMs, JSON.stringify({ originalVodId: id, broadcastId: `chzzk:${id}` })).run();
+      }
+      const vids = [
+        ['Kor2Char001', '탄망 하이라이트', '2026-10-10'],
+        ['Kor3Char002', '죠리퐁 작업 로그', '2026-10-11'],
+        ['GenWord0003', '소통 요약 클립', '2026-10-12'],
+      ];
+      for (const [vid, title, pub] of vids) {
+        await store.DB.prepare(
+          `INSERT INTO dayline_archive_videos (platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status)
+           VALUES ('youtube', ?, 'UC2233445566778899223344', ?, ?, ?, ?, '{}', 'youtube_edit', 'playable', 'unmatched')`,
+        ).bind(vid, title, pub, JSON.stringify({ videoId: vid, channelId: 'UC2233445566778899223344', title, publishedAt: `${pub}T15:00:00Z`, durationSeconds: 600, description: `${pub} 방송분` }), title.toLowerCase()).run();
+      }
+    } finally {
+      store.close();
+    }
+    const range = { from: '2026-10-01', end: '2026-10-31' };
+    await prepareAnnualReview(ws, range, { contextFirst: true, nowMs: Date.parse('2026-10-20T00:00:00Z') });
+    const decPath = path.join(ws, 'state', 'annual-decisions-2char.json');
+    await writeFile(decPath, JSON.stringify({
+      channelId: '22334455667788992233445566778899',
+      from: range.from,
+      end: range.end,
+      matches: [
+        {
+          videoId: 'Kor2Char001',
+          broadcastKeys: ['chzzk:6001'],
+          confidence: 'high',
+          rationale: '방송 제목 탄망과 편집본 제목 탄망 하이라이트가 같은 날짜에 일치합니다.',
+          contextEvidence: { editQuote: '탄망', broadcastQuotes: ['탄망'] },
+        },
+        {
+          videoId: 'Kor3Char002',
+          broadcastKeys: ['chzzk:6002'],
+          confidence: 'high',
+          rationale: '그림/아트 방송 제목 죠리퐁과 편집본 제목이 같은 날짜에 일치합니다.',
+          contextEvidence: { editQuote: '죠리퐁', broadcastQuotes: ['죠리퐁'] },
+        },
+        {
+          videoId: 'GenWord0003',
+          broadcastKeys: ['chzzk:6003'],
+          confidence: 'high',
+          rationale: '일반 단어 소통만으로 연결을 시도하면 차단되어야 합니다.',
+          contextEvidence: { editQuote: '소통', broadcastQuotes: ['소통'] },
+        },
+      ],
+      holds: [],
+    }), 'utf8');
+    const res = await applyAnnualReview(ws, decPath, {
+      range,
+      nowMs: Date.parse('2026-10-20T00:00:00Z'),
+      pinpointVerifier: async () => ({ verified: false, reason: 'no_source' }),
+    });
+    assert.equal(res.inferred, 2, `expected 2 Hangul matches applied (generic blocked), got ${JSON.stringify(res)}`);
+    const stCheck = await openDaylineStore(ws);
+    try {
+      const m1 = stCheck.sqlite.prepare(`SELECT match_status FROM dayline_archive_videos WHERE video_id='Kor2Char001'`).get();
+      const m2 = stCheck.sqlite.prepare(`SELECT match_status FROM dayline_archive_videos WHERE video_id='Kor3Char002'`).get();
+      const m3 = stCheck.sqlite.prepare(`SELECT match_status FROM dayline_archive_videos WHERE video_id='GenWord0003'`).get();
+      assert.equal(m1.match_status, 'inferred');
+      assert.equal(m2.match_status, 'inferred');
+      assert.notEqual(m3.match_status, 'inferred');
+    } finally {
+      stCheck.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Audit 3: non-automatic noSourceVtt recapWindow raises audio budget to 16 and distributes perEditDownloadCap fairly', async () => {
+  const { resolveEffectiveMaxAudioSources, resolvePerEditAudioDownloadCap } = await import('../src/vodmatch-vtt.mjs');
+  assert.equal(resolveEffectiveMaxAudioSources({ maxAudioSources: 8, recapWindow: { automatic: false }, runnerBlocked: false, noSourceVtt: true }), 16);
+  assert.equal(resolveEffectiveMaxAudioSources({ maxAudioSources: 16, recapWindow: { automatic: false }, runnerBlocked: false, noSourceVtt: false }), 16);
+  assert.equal(resolveEffectiveMaxAudioSources({ maxAudioSources: 8, recapWindow: { automatic: false }, runnerBlocked: false, noSourceVtt: false }), 8);
+  assert.equal(resolveEffectiveMaxAudioSources({ maxAudioSources: 8, recapWindow: { automatic: true }, runnerBlocked: false, noSourceVtt: true }), 4);
+
+  const crowdedBlind = resolvePerEditAudioDownloadCap({ isShort: false, hasDirectHint: false, topRankScore: 25, queueLength: 10, effMaxAudioSources: 16 });
+  const crowdedHinted = resolvePerEditAudioDownloadCap({ isShort: false, hasDirectHint: true, topRankScore: 80, queueLength: 10, effMaxAudioSources: 16 });
+  const sparseEdit = resolvePerEditAudioDownloadCap({ isShort: false, hasDirectHint: false, topRankScore: 25, queueLength: 2, effMaxAudioSources: 16 });
+  const shortCrowded = resolvePerEditAudioDownloadCap({ isShort: true, hasDirectHint: false, topRankScore: 20, queueLength: 10, effMaxAudioSources: 16 });
+  assert.equal(crowdedBlind, 1);
+  assert.equal(crowdedHinted, 2);
+  assert.equal(sparseEdit, 3);
+  assert.equal(shortCrowded, 1);
 });

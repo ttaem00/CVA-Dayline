@@ -135,7 +135,7 @@ function parsePlayer(html, id) {
   }
   const detail = parseYoutubePlayerResponseHtml('ytInitialPlayerResponse = ' + payload.slice(marker[0].length), id);
   if (!detail || detail.unavailable) return { detail };
-  if (detail.likeCount == null) detail.likeCount = extractYoutubeLikeCountFromWatchHtml(html);
+  if (detail.likeCount == null) detail.likeCount = extractYoutubeLikeCountFromWatchHtml(html, { viewCount: detail.viewCount });
   const start = exactClock(detail.actualStartTime);
   detail.publishedAt = publicClock(html, micro) || start;
   detail.actualStartTime = start;
