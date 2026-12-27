@@ -1028,6 +1028,7 @@ function otScoreVideoOpenTailCohort(videos = [], {
   const likeRates = [];
   const readMeta = (e) => {
     const mvRaw = otMatureVal(e.metrics?.views);
+    const isZeroViews = mvRaw === 0;
     const mv = mvRaw != null && mvRaw > 0 ? mvRaw : null;
     const hasLikes = otHasMeasuredLikes(e.metrics?.likes);
     const ml = hasLikes ? (otMatureVal(e.metrics?.likes) ?? 0) : null;
@@ -1035,14 +1036,14 @@ function otScoreVideoOpenTailCohort(videos = [], {
     const rv = rvRaw != null && rvRaw !== '' && Number.isFinite(Number(rvRaw)) && Number(rvRaw) > 0 ? Number(rvRaw) : mv;
     const rlRaw = e.metrics?.likes?.value;
     const rl = hasLikes ? (rlRaw != null && rlRaw !== '' && Number.isFinite(Number(rlRaw)) && Number(rlRaw) >= 0 ? Number(rlRaw) : ml) : null;
-    return { mv, ml, rv, rl, hasLikes, adjRatio: null };
+    return { mv, ml, rv, rl, isZeroViews, hasLikes, adjRatio: null };
   };
 
   const itemMeta = new Map();
   for (const e of highlightList) {
     const m = readMeta(e);
     if (m.mv != null && m.mv > 0) matViews.push(m.mv);
-    if (m.hasLikes && m.ml != null && m.ml >= 0) matLikes.push(m.ml);
+    if (!m.isZeroViews && m.hasLikes && m.ml != null && m.ml >= 0) matLikes.push(m.ml);
     if (m.hasLikes && m.rv != null && m.rv > 0 && m.rl != null && m.rl >= 0) likeRates.push(m.rl / m.rv);
     itemMeta.set(e, m);
   }
@@ -1087,6 +1088,10 @@ function otScoreVideoOpenTailCohort(videos = [], {
   const ratioSigma = Math.max((sortedRatios.length ? otSortedQuantile(ratioDevs, 0.5) : 0) * 1.4826, ratioMed * 0.25, 0.002);
 
   const evalRow = (e, m) => {
+    if (m.isZeroViews) {
+      const zZero = viewStats ? otEvalLogZ(0, viewStats) : null;
+      return { edit: e, totalZ: zZero ?? -2.5, zView: zZero ?? 0, zLike: 0, zRatio: 0, hasSignal: false, isZeroViews: true };
+    }
     const zView = m.mv != null ? otEvalLogZ(m.mv, viewStats) : null;
     const zLikeRaw = m.hasLikes && m.ml != null ? otEvalLogZ(m.ml + priorLikes, likeStats) : null;
     const zLike = zLikeRaw != null ? softFloorZ(zLikeRaw, -1.15, 0.30) : null;
@@ -1113,10 +1118,10 @@ function otScoreVideoOpenTailCohort(videos = [], {
       coreZ = baseZ + contextZ;
     } else if (zView != null) {
       coreZ = zView + contextZ;
-    } else if (zLike != null) {
+    } else if (zLike != null && m.ml != null && m.ml > 0) {
       coreZ = zLike + contextZ;
     }
-    return { edit: e, totalZ: coreZ ?? -2.5, zView: zView ?? 0, zLike: zLike ?? 0, zRatio: zRatio ?? 0, hasSignal: coreZ != null };
+    return { edit: e, totalZ: coreZ ?? -2.5, zView: zView ?? 0, zLike: zLike ?? 0, zRatio: zRatio ?? 0, hasSignal: coreZ != null, isZeroViews: false };
   };
 
   const zEntries = [];
@@ -1124,7 +1129,7 @@ function otScoreVideoOpenTailCohort(videos = [], {
     const m = itemMeta.get(e);
     const row = evalRow(e, m);
     m.row = row;
-    if (row.hasSignal) zEntries.push(row);
+    if (row.hasSignal && !row.isZeroViews) zEntries.push(row);
   }
 
   const budget = otConcaveAnnualKeyBudget(highlightList.length, replayPoolCount, sp);
@@ -1136,6 +1141,8 @@ function otScoreVideoOpenTailCohort(videos = [], {
 
   const results = new Map();
   const sortedZ = zEntries.map((r) => r.totalZ).sort((a, b) => a - b);
+  const hasPositiveViewSample = Boolean(viewStats && matViews.length > 0 && sortedZ.length >= 1);
+  let zeroFloorZ = null;
   let anchors = [[-2, 10], [-0.1, hitAnchor], [0.5, keyAnchor], [1.0, megaAnchor], [2.5, 99.0]];
   let zTop = null;
   let zMax = null;
@@ -1143,18 +1150,35 @@ function otScoreVideoOpenTailCohort(videos = [], {
     const qHit = otSortedQuantile(sortedZ, 1 - megaPlusHit);
     const qKey = Math.max(qHit + 0.05, otSortedQuantile(sortedZ, 1 - keyQ));
     const qMega = Math.max(qKey + 0.05, otSortedQuantile(sortedZ, 1 - effMegaQ));
-    const zMin = Math.min(sortedZ[0] - 0.1, qHit - 0.45);
+    zeroFloorZ = Math.min(sortedZ[0] - 0.25, qHit - 0.45);
+    const rawZeroZ = viewStats ? (otEvalLogZ(0, viewStats) ?? zeroFloorZ) : zeroFloorZ;
+    const effectiveZeroZ = Math.min(rawZeroZ, zeroFloorZ);
+    const hasZeroRows = highlightList.some((e) => itemMeta.get(e).row.isZeroViews);
+    const zMin = Math.min(sortedZ[0] - 0.1, qHit - 0.45, ...(hasZeroRows ? [effectiveZeroZ - 0.05] : []));
     zMax = Math.max(sortedZ[sortedZ.length - 1], qMega + 0.25);
     const extremeTop = zMax > qMega + 2.2;
     zTop = extremeTop ? (qMega + 2.2) : zMax;
     anchors = [[zMin, 10], [qHit, hitAnchor], [qKey, keyAnchor], [qMega, megaAnchor], [zTop, extremeTop ? 96.5 : 99.0]];
   } else if (sortedZ.length === 1) {
     const singleZ = sortedZ[0];
-    anchors = [[singleZ - 1.5, 10], [singleZ - 0.5, hitAnchor], [singleZ - 0.05, keyAnchor], [singleZ + 0.3, megaAnchor], [singleZ + 1.0, 99.0]];
+    zeroFloorZ = singleZ - 1.4;
+    const rawZeroZ = viewStats ? (otEvalLogZ(0, viewStats) ?? zeroFloorZ) : zeroFloorZ;
+    const effectiveZeroZ = Math.min(rawZeroZ, zeroFloorZ);
+    const hasZeroRows = highlightList.some((e) => itemMeta.get(e).row.isZeroViews);
+    const zMin = Math.min(singleZ - 1.5, ...(hasZeroRows ? [effectiveZeroZ - 0.05] : []));
+    anchors = [[zMin, 10], [singleZ - 0.5, hitAnchor], [singleZ - 0.05, keyAnchor], [singleZ + 0.3, megaAnchor], [singleZ + 1.0, 99.0]];
   }
   const hasCohortSignal = sortedZ.length >= 1 && Boolean(viewStats || likeStats);
   for (const e of highlightList) {
     const row = itemMeta.get(e).row;
+    if (row.isZeroViews) {
+      if (hasPositiveViewSample && zeroFloorZ != null) {
+        row.totalZ = Math.min(row.zView, zeroFloorZ);
+        row.hasSignal = true;
+      } else {
+        row.hasSignal = false;
+      }
+    }
     const itemHasSignal = Boolean(row.hasSignal && hasCohortSignal);
     const score = itemHasSignal
       ? Math.round(otCalibrateOpenTail(row.totalZ, anchors, { zTop, zMax, yTop: 96.5, yCap: 99.0 }) * 10) / 10
@@ -1179,6 +1203,14 @@ function otScoreVideoOpenTailCohort(videos = [], {
     const m = readMeta(e);
     m.adjRatio = computeAdjRatio(m);
     const row = evalRow(e, m);
+    if (row.isZeroViews) {
+      if (hasPositiveViewSample && zeroFloorZ != null) {
+        row.totalZ = Math.min(row.zView, zeroFloorZ);
+        row.hasSignal = true;
+      } else {
+        row.hasSignal = false;
+      }
+    }
     const itemHasSignal = Boolean(row.hasSignal && hasCohortSignal);
     const rawScore = itemHasSignal
       ? Math.round(otCalibrateOpenTail(row.totalZ, anchors, { zTop, zMax, yTop: 96.5, yCap: 99.0 }) * 10) / 10

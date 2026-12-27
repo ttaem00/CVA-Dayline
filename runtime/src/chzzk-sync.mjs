@@ -732,10 +732,17 @@ export async function syncChzzkChannel(store, {
         `SELECT record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json
          FROM broadcast_records WHERE source = 'collector'`,
       ).all();
+      const vodDurMs = Number.isFinite(endMsCandidate) && Number.isFinite(startEpoch)
+        ? Math.max(0, endMsCandidate - startEpoch)
+        : 0;
       collectorPreVod = (collectorRows || []).find((cr) => {
         const cs = Date.parse(cr.start_at);
         const ce = Date.parse(cr.end_at || cr.start_at);
         if (!Number.isFinite(cs)) return false;
+        const colDurMs = Number.isFinite(ce) && ce > cs ? ce - cs : 0;
+        if (vodDurMs > 0 && vodDurMs < 900_000 && colDurMs >= 3_600_000 && colDurMs >= vodDurMs * 3) {
+          return false;
+        }
         if (String(cr.record_id).startsWith('history_')) {
           // Adjacent public-history rows represent independent broadcasts.
           return Math.abs(cs - startEpoch) <= 1_800_000 && cs < endMsCandidate && ce > startEpoch;
