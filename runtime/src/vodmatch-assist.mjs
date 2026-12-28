@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { syncTaxonomyAndPackFiles } from './activity-extractor.mjs';
 import { isKeyWithdrawnByHash, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { extractTitleDateCandidates, buildVttDirIndex, isOffStreamReplayTitle, isStandaloneMusicOrOffstream, recordingSession, replayExceedsSource, fetchVideoVttText, parseCompilationCalendarWindow, parseVttCues, runVodMatchVtt } from './vodmatch-vtt.mjs';
-import { downloadWithParallelRange, resolveChzzkPublicAudio } from './vodmatch-audio.mjs';
+import { downloadWithParallelRange, resolveChzzkPublicAudio, streamHlsSegmentsToFfmpeg } from './vodmatch-audio.mjs';
 import { gameEvidence } from './game-evidence.mjs';
 import { broadcastTimestamp } from './chzzk-sync.mjs';
 import { editSourceList, officialReplayHints, replayIsAvailable } from './vodmatch-lite.mjs';
@@ -1816,11 +1816,33 @@ export async function extractChzzkMonoWav16k(vodId, destWavPath, {
   maxBytes = 256 * 1024 * 1024,
 } = {}) {
   const resolved = await resolveChzzkPublicAudio(vodId, { fetchFn });
-  if (!resolved?.ok || !resolved.url) {
-    return { ok: false, reason: resolved?.reason || 'resolve_failed' };
+  if (!resolved?.ok || (!resolved.url && resolved.transport !== 'hls')) {
+    return { ok: false, reason: resolved?.reason || 'resolve_failed', metaRejected: Boolean(resolved?.metaRejected) };
   }
   const workDir = tempDir || dirname(destWavPath);
   await mkdir(workDir, { recursive: true });
+  await mkdir(dirname(destWavPath), { recursive: true });
+  if (resolved.transport === 'hls') {
+    const res = await streamHlsSegmentsToFfmpeg({
+      initUrl: resolved.initUrl,
+      segments: resolved.segments,
+      ffmpegBin,
+      captureStdout: false,
+      outputArgs: ['-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', destWavPath],
+      timeoutMs: 600_000,
+      fetchFn,
+    });
+    if (!res.ok) {
+      await rm(destWavPath, { force: true }).catch(() => {});
+      return { ok: false, reason: res.reason || 'hls_extract_failed' };
+    }
+    const { size = 0 } = await import('node:fs/promises').then((fs) => fs.stat(destWavPath).catch(() => ({ size: 0 })));
+    if (size < 1024) {
+      await rm(destWavPath, { force: true }).catch(() => {});
+      return { ok: false, reason: 'wav_too_small' };
+    }
+    return { ok: true, durationSec: resolved.durationSec || 0, contentLength: size, transport: 'hls', wavPath: destWavPath };
+  }
   const tmpMp4 = join(workDir, `${vodId}.144p.tmp.mp4`);
   try {
     await downloadWithParallelRange(resolved.url, tmpMp4, {
@@ -1834,7 +1856,7 @@ export async function extractChzzkMonoWav16k(vodId, destWavPath, {
       ['-y', '-loglevel', 'error', '-i', tmpMp4, '-vn', '-ac', '1', '-ar', '16000', destWavPath],
       { timeout: 600_000, windowsHide: true },
     );
-    return { ok: true, durationSec: resolved.durationSec || 0, contentLength: resolved.contentLength || 0, wavPath: destWavPath };
+    return { ok: true, durationSec: resolved.durationSec || 0, contentLength: resolved.contentLength || 0, transport: 'dash', wavPath: destWavPath };
   } catch (err) {
     await rm(destWavPath, { force: true }).catch(() => {});
     return { ok: false, reason: String(err?.message || 'extract_failed').slice(0, 160) };

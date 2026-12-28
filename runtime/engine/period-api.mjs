@@ -2644,6 +2644,18 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     broadcastsByReplayVideoId.set(v.videoId, [{ broadcast: standaloneObj, replay: repLink }]);
     broadcastAuxById.set(standaloneKey, { rawTitle: v.title || '', safeVodTitle: '', closingVodTitleBledToNext: false, cleanChanges: [] });
   }
+  // Keep broadcasts strictly chronological after standalone YouTube replays are appended.
+  broadcasts.sort((a, b) => {
+    const da = String(a.broadcastDate || '');
+    const db = String(b.broadcastDate || '');
+    if (da && db && da !== db) return da.localeCompare(db);
+    const ta = a.startedAt ? Date.parse(a.startedAt) : NaN;
+    const tb = b.startedAt ? Date.parse(b.startedAt) : NaN;
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return da.localeCompare(db)
+      || String(a.startedAt || '').localeCompare(String(b.startedAt || ''))
+      || String(a.id || '').localeCompare(String(b.id || ''));
+  });
   for (const entries of broadcastsByReplayVideoId.values()) {
     const isSingleOwner = entries.length === 1;
     for (const { replay: r } of entries) {

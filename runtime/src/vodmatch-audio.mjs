@@ -9,6 +9,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { execFile as nodeExecFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -353,52 +354,525 @@ export async function probeFfmpegAvailable(ffmpegBin = 'ffmpeg') {
   }
 }
 
+const ALLOWED_CHZZK_MEDIA_HOST_RE = /^(?:[a-z0-9-]+\.)*(?:navercdn\.com|pstatic\.net|naver\.com)$/i;
+
+/** Strict HTTPS allowlist for official Naver/Chzzk media playlists & segments. */
+export function isAllowedChzzkMediaUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    return ALLOWED_CHZZK_MEDIA_HOST_RE.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function hasEncryptedHlsKey(playlistText) {
+  for (const m of String(playlistText || '').matchAll(/^#EXT-X-KEY:([^\r\n]+)/gim)) {
+    const attrs = m[1] || '';
+    const method = attrs.match(/\bMETHOD=([^,\s]+)/i)?.[1]?.replace(/["']/g, '').toUpperCase() || '';
+    if (method && method !== 'NONE') return true;
+  }
+  return false;
+}
+
+function parseHlsMediaPlaylist(playlistText, baseUrl) {
+  if (hasEncryptedHlsKey(playlistText)) {
+    return { ok: false, reason: 'encrypted_content_protection', metaRejected: true };
+  }
+  let initUrl = '';
+  const mapMatch = String(playlistText || '').match(/^#EXT-X-MAP:[^\r\n]*URI="([^"]+)"/im);
+  if (mapMatch?.[1]) {
+    try {
+      initUrl = new URL(mapMatch[1].trim(), baseUrl).href;
+    } catch {
+      return { ok: false, reason: 'disallowed_cdn_host', metaRejected: true };
+    }
+    if (!isAllowedChzzkMediaUrl(initUrl)) {
+      return { ok: false, reason: 'disallowed_cdn_host', metaRejected: true };
+    }
+  }
+  const lines = String(playlistText || '').split(/\r?\n/);
+  const segments = [];
+  let pendingDur = null;
+  let cursorSec = 0;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF:')) {
+      const dur = Number(line.slice('#EXTINF:'.length).split(',')[0]);
+      pendingDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    if (pendingDur == null) continue;
+    let segUrl = '';
+    try {
+      segUrl = new URL(line, baseUrl).href;
+    } catch {
+      return { ok: false, reason: 'disallowed_cdn_host', metaRejected: true };
+    }
+    if (!isAllowedChzzkMediaUrl(segUrl)) {
+      return { ok: false, reason: 'disallowed_cdn_host', metaRejected: true };
+    }
+    segments.push({ url: segUrl, durationSec: pendingDur, startSec: cursorSec });
+    cursorSec += pendingDur;
+    pendingDur = null;
+  }
+  if (!segments.length) {
+    return { ok: false, reason: 'empty_hls_playlist', metaRejected: true };
+  }
+  return { ok: true, initUrl, segments, durationSec: cursorSec };
+}
+
 /**
- * Resolve anonymous public Chzzk 144p MP4 playback URL (never persists signed URL).
- * Rejects adult VODs, invalid durations, and any MPD containing ContentProtection.
+ * Resolve lowest-bandwidth (144p) unencrypted HLS media playlist from Chzzk `liveRewindPlaybackJson`.
+ * Rejects disallowed CDN hosts and any `#EXT-X-KEY` with METHOD != NONE.
+ */
+export async function resolveChzzkHls144pPlaylist(liveRewindPlaybackJson, {
+  fetchFn = globalThis.fetch,
+  timeoutMs = 15_000,
+} = {}) {
+  let pb = liveRewindPlaybackJson;
+  if (typeof pb === 'string') {
+    try {
+      pb = JSON.parse(pb);
+    } catch {
+      return { ok: false, reason: 'invalid_hls_metadata', metaRejected: true };
+    }
+  }
+  const mediaList = Array.isArray(pb?.media) ? pb.media : [];
+  const hlsEntries = mediaList.filter((m) => {
+    const tag = String(m?.protocol || m?.mediaId || '').toUpperCase();
+    return tag === 'HLS' && m?.path;
+  });
+  if (!hlsEntries.length) {
+    return { ok: false, reason: 'no_hls_stream', metaRejected: true };
+  }
+  let masterUrl = '';
+  for (const entry of hlsEntries) {
+    if (isAllowedChzzkMediaUrl(entry.path)) {
+      masterUrl = String(entry.path);
+      break;
+    }
+  }
+  if (!masterUrl) {
+    return { ok: false, reason: 'disallowed_cdn_host', metaRejected: true };
+  }
+
+  let masterResp;
+  try {
+    masterResp = await fetchFn(masterUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/vnd.apple.mpegurl,*/*' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return { ok: false, reason: 'chzzk_hls_master_fetch_failed', metaRejected: true };
+  }
+  if (!masterResp.ok) {
+    return { ok: false, reason: `chzzk_hls_http_${masterResp.status}`, metaRejected: true };
+  }
+  const masterText = await masterResp.text();
+  if (hasEncryptedHlsKey(masterText)) {
+    return { ok: false, reason: 'encrypted_content_protection', metaRejected: true };
+  }
+
+  const lines = masterText.split(/\r?\n/);
+  const variants = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
+    const attrs = line.slice('#EXT-X-STREAM-INF:'.length);
+    const bandwidth = Number(attrs.match(/\bBANDWIDTH=(\d+)/i)?.[1] || 0);
+    const resolution = attrs.match(/\bRESOLUTION=(\d+x\d+)/i)?.[1] || '';
+    let nextUri = '';
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const candidate = lines[j].trim();
+      if (!candidate) continue;
+      if (candidate.startsWith('#')) break;
+      nextUri = candidate;
+      i = j;
+      break;
+    }
+    if (!nextUri) continue;
+    let variantUrl = '';
+    try {
+      variantUrl = new URL(nextUri, masterUrl).href;
+    } catch {
+      continue;
+    }
+    if (!isAllowedChzzkMediaUrl(variantUrl)) continue;
+    const is144p = /\b\d+x144\b/i.test(resolution) || /\/144p\//i.test(variantUrl);
+    variants.push({ url: variantUrl, bandwidth: Number.isFinite(bandwidth) && bandwidth > 0 ? bandwidth : Number.MAX_SAFE_INTEGER, resolution, is144p });
+  }
+
+  if (!variants.length) {
+    if (/^#EXTINF:/im.test(masterText)) {
+      const parsedDirect = parseHlsMediaPlaylist(masterText, masterUrl);
+      if (!parsedDirect.ok) return parsedDirect;
+      return {
+        ok: true,
+        transport: 'hls',
+        representationId: 'hls_144p',
+        playlistUrl: masterUrl,
+        url: masterUrl,
+        bandwidth: 0,
+        durationSec: parsedDirect.durationSec,
+        initUrl: parsedDirect.initUrl,
+        segments: parsedDirect.segments,
+      };
+    }
+    const hadStreamInf = /^#EXT-X-STREAM-INF:/im.test(masterText);
+    return {
+      ok: false,
+      reason: hadStreamInf ? 'disallowed_cdn_host' : 'no_hls_variant',
+      metaRejected: true,
+    };
+  }
+
+  const p144 = variants.filter((v) => v.is144p).sort((a, b) => a.bandwidth - b.bandwidth);
+  const chosen = p144[0] || variants.slice().sort((a, b) => a.bandwidth - b.bandwidth)[0];
+
+  let mediaResp;
+  try {
+    mediaResp = await fetchFn(chosen.url, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/vnd.apple.mpegurl,*/*' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return { ok: false, reason: 'chzzk_hls_media_fetch_failed', metaRejected: true };
+  }
+  if (!mediaResp.ok) {
+    return { ok: false, reason: `chzzk_hls_media_http_${mediaResp.status}`, metaRejected: true };
+  }
+  const mediaText = await mediaResp.text();
+  const parsed = parseHlsMediaPlaylist(mediaText, chosen.url);
+  if (!parsed.ok) return parsed;
+  return {
+    ok: true,
+    transport: 'hls',
+    representationId: 'hls_144p',
+    playlistUrl: chosen.url,
+    url: chosen.url,
+    bandwidth: chosen.bandwidth === Number.MAX_SAFE_INTEGER ? 0 : chosen.bandwidth,
+    durationSec: parsed.durationSec,
+    initUrl: parsed.initUrl,
+    segments: parsed.segments,
+  };
+}
+
+/**
+ * Resolve anonymous public Chzzk 144p playback (DASH single-MP4 or non-partner HLS CMAF/fMP4).
+ * Never persists signed URLs. Rejects adult VODs, invalid durations, and encrypted streams.
  */
 export async function resolveChzzkPublicAudio(vodNo, { fetchFn = globalThis.fetch, timeoutMs = 15_000 } = {}) {
   const cleanId = String(vodNo || '').trim();
-  if (!/^[1-9]\d{0,15}$/.test(cleanId)) return { ok: false, reason: 'invalid_vod_id' };
+  if (!/^[1-9]\d{0,15}$/.test(cleanId)) return { ok: false, reason: 'invalid_vod_id', metaRejected: true };
   const metaResp = await fetchFn(`https://api.chzzk.naver.com/service/v2/videos/${cleanId}`, {
     headers: { 'User-Agent': 'Mozilla/5.0' },
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!metaResp.ok) return { ok: false, reason: `chzzk_meta_http_${metaResp.status}` };
+  if (!metaResp.ok) return { ok: false, reason: `chzzk_meta_http_${metaResp.status}`, metaRejected: true };
   const metaJson = await metaResp.json();
   const c = metaJson?.content || {};
-  if (c.adult === true) return { ok: false, reason: 'adult_vod_anonymous_audio_unavailable' };
+  if (c.adult === true) return { ok: false, reason: 'adult_vod_anonymous_audio_unavailable', metaRejected: true };
   const durationSec = Number(c.duration || 0);
   if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_AUDIO_DURATION_SEC) {
-    return { ok: false, reason: 'invalid_duration' };
+    return { ok: false, reason: 'invalid_duration', metaRejected: true };
   }
-  if (!c.videoId || !c.inKey) return { ok: false, reason: 'no_dash_key' };
 
-  const mpdUrl = `https://apis.naver.com/neonplayer/vodplay/v2/playback/${encodeURIComponent(c.videoId)}?key=${encodeURIComponent(c.inKey)}`;
-  const mpdResp = await fetchFn(mpdUrl, {
-    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/dash+xml' },
-    signal: AbortSignal.timeout(timeoutMs),
+  let dashFailure = null;
+  if (c.videoId && c.inKey) {
+    const mpdUrl = `https://apis.naver.com/neonplayer/vodplay/v2/playback/${encodeURIComponent(c.videoId)}?key=${encodeURIComponent(c.inKey)}`;
+    const mpdResp = await fetchFn(mpdUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/dash+xml' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (mpdResp.ok) {
+      const xml = await mpdResp.text();
+      if (/<ContentProtection\b/i.test(xml)) {
+        return { ok: false, reason: 'encrypted_content_protection', metaRejected: true };
+      }
+      const reps = [];
+      for (const m of xml.matchAll(/<Representation([^>]*)>[\s\S]*?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
+        const attrs = m[1] || '';
+        const url = String(m[2] || '').replace(/&amp;/g, '&').trim();
+        const bw = Number(attrs.match(/\bbandwidth="(\d+)"/i)?.[1] || 0);
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+          if (!parsed.pathname.toLowerCase().endsWith('.mp4')) continue;
+          reps.push({ bw, url });
+        } catch { /* skip malformed URL */ }
+      }
+      reps.sort((a, b) => a.bw - b.bw);
+      if (reps.length) {
+        return { ok: true, transport: 'dash', url: reps[0].url, durationSec, bandwidth: reps[0].bw };
+      }
+      dashFailure = { ok: false, reason: 'no_mp4_representation', metaRejected: true };
+    } else {
+      dashFailure = { ok: false, reason: `chzzk_mpd_http_${mpdResp.status}`, metaRejected: true };
+    }
+  }
+
+  if (c.liveRewindPlaybackJson) {
+    const hlsRes = await resolveChzzkHls144pPlaylist(c.liveRewindPlaybackJson, { fetchFn, timeoutMs });
+    if (hlsRes.ok) {
+      return {
+        ...hlsRes,
+        durationSec: durationSec || hlsRes.durationSec,
+      };
+    }
+    return hlsRes;
+  }
+
+  return dashFailure || { ok: false, reason: 'no_dash_key', metaRejected: true };
+}
+
+/**
+ * Stream unencrypted HLS CMAF/fMP4 segments concurrently in RAM directly to `ffmpeg -i pipe:0`.
+ * Uses a bounded sliding window (<= 32 buffered segments) and 0 bytes of temporary video disk.
+ */
+export async function streamHlsSegmentsToFfmpeg({
+  initUrl = '',
+  segments = [],
+  startSec = 0,
+  durationSec = Infinity,
+  ffmpegBin = 'ffmpeg',
+  outputArgs = [],
+  captureStdout = true,
+  onStdoutChunk = null,
+  maxStdoutBytes = 500 * 1024 * 1024,
+  timeoutMs = 300_000,
+  segmentTimeoutMs = 20_000,
+  concurrency = 16,
+  fetchFn = globalThis.fetch,
+} = {}) {
+  if (!Array.isArray(segments) || !segments.length) {
+    return { ok: false, reason: 'empty_hls_playlist' };
+  }
+  const safeStart = Math.max(0, Number(startSec || 0));
+  const hasFiniteDur = Number.isFinite(durationSec) && durationSec > 0;
+  const winStart = Math.max(0, safeStart - 2);
+  const winEnd = hasFiniteDur ? safeStart + durationSec + 2 : Infinity;
+  const selected = [];
+  for (const seg of segments) {
+    const sStart = Number(seg.startSec || 0);
+    const sEnd = sStart + Number(seg.durationSec || 0);
+    if (sEnd >= winStart && sStart <= winEnd) {
+      selected.push(seg);
+    }
+  }
+  if (!selected.length) {
+    return { ok: false, reason: 'hls_window_empty' };
+  }
+  if (initUrl && !isAllowedChzzkMediaUrl(initUrl)) {
+    return { ok: false, reason: 'disallowed_cdn_host', metaRejected: true };
+  }
+  for (const seg of selected) {
+    if (!isAllowedChzzkMediaUrl(seg.url)) {
+      return { ok: false, reason: 'disallowed_cdn_host', metaRejected: true };
+    }
+  }
+
+  const trimOffsetSec = safeStart > Number(selected[0].startSec || 0)
+    ? Number((safeStart - Number(selected[0].startSec || 0)).toFixed(3))
+    : 0;
+  const ffArgs = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-i',
+    'pipe:0',
+    ...(trimOffsetSec > 0 ? ['-ss', String(trimOffsetSec)] : []),
+    ...(hasFiniteDur ? ['-t', String(Number(durationSec).toFixed(3))] : []),
+    ...outputArgs,
+  ];
+
+  const abortCtrl = new AbortController();
+  const child = spawn(ffmpegBin, ffArgs, {
+    stdio: ['pipe', (captureStdout || onStdoutChunk) ? 'pipe' : 'ignore', 'pipe'],
+    windowsHide: true,
   });
-  if (!mpdResp.ok) return { ok: false, reason: `chzzk_mpd_http_${mpdResp.status}` };
-  const xml = await mpdResp.text();
-  if (/<ContentProtection\b/i.test(xml)) {
-    return { ok: false, reason: 'encrypted_content_protection' };
+
+  let settled = false;
+  let ffmpegErr = null;
+  let stderrTail = '';
+  const stdoutChunks = [];
+  let stdoutBytes = 0;
+
+  const timer = setTimeout(() => {
+    if (settled) return;
+    ffmpegErr = new Error('FFMPEG_TIMEOUT');
+    abortCtrl.abort();
+    try { child.kill(); } catch { /* noop */ }
+  }, timeoutMs);
+
+  const closePromise = new Promise((resolveClose) => {
+    child.on('error', (err) => {
+      if (!ffmpegErr) ffmpegErr = err;
+      abortCtrl.abort();
+      resolveClose(-1);
+    });
+    child.on('close', (code) => {
+      resolveClose(code);
+    });
+  });
+
+  child.stdin.on('error', () => {
+    // Expected EPIPE if ffmpeg terminates early on -t limit or decode error.
+    abortCtrl.abort();
+  });
+
+  if (child.stdout) {
+    child.stdout.on('data', (chunk) => {
+      if (onStdoutChunk) {
+        try {
+          onStdoutChunk(chunk);
+        } catch (err) {
+          if (!ffmpegErr) ffmpegErr = err;
+          abortCtrl.abort();
+          try { child.kill(); } catch { /* noop */ }
+        }
+        return;
+      }
+      stdoutBytes += chunk.byteLength;
+      if (stdoutBytes > maxStdoutBytes) {
+        if (!ffmpegErr) ffmpegErr = new Error('FFMPEG_STDOUT_LIMIT_EXCEEDED');
+        abortCtrl.abort();
+        try { child.kill(); } catch { /* noop */ }
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
   }
-  const reps = [];
-  for (const m of xml.matchAll(/<Representation([^>]*)>[\s\S]*?<BaseURL>([^<]+)<\/BaseURL>/gi)) {
-    const attrs = m[1] || '';
-    const url = String(m[2] || '').replace(/&amp;/g, '&').trim();
-    const bw = Number(attrs.match(/\bbandwidth="(\d+)"/i)?.[1] || 0);
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
-      if (!parsed.pathname.toLowerCase().endsWith('.mp4')) continue;
-      reps.push({ bw, url });
-    } catch { /* skip malformed URL */ }
+  child.stderr.on('data', (chunk) => {
+    if (stderrTail.length < 1024) stderrTail += chunk.toString('utf8');
+  });
+
+  const fetchBuf = async (url) => {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (abortCtrl.signal.aborted) throw new Error('HLS_ABORTED');
+      const sig = AbortSignal.any([abortCtrl.signal, AbortSignal.timeout(segmentTimeoutMs)]);
+      try {
+        const resp = await fetchFn(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: sig,
+        });
+        if (!resp.ok) throw new Error(`HLS_SEG_HTTP_${resp.status}`);
+        return Buffer.from(await resp.arrayBuffer());
+      } catch (err) {
+        lastErr = err;
+        if (abortCtrl.signal.aborted) break;
+      }
+    }
+    throw lastErr || new Error('HLS_SEG_FETCH_FAILED');
+  };
+
+  let pumpErr = null;
+  try {
+    if (initUrl) {
+      const initBuf = await fetchBuf(initUrl);
+      if (!child.stdin.destroyed && child.stdin.writable) {
+        if (!child.stdin.write(initBuf)) {
+          await once(child.stdin, 'drain', { signal: abortCtrl.signal }).catch(() => {});
+        }
+      }
+    }
+
+    const windowSize = Math.min(32, Math.max(4, concurrency * 2));
+    const ready = new Map();
+    let nextFetchIdx = 0;
+    let nextWriteIdx = 0;
+    const waiters = [];
+    const wake = () => {
+      if (!waiters.length) return;
+      const pending = waiters.splice(0, waiters.length);
+      for (const fn of pending) fn();
+    };
+    const waitSignal = () => new Promise((resolve) => {
+      if (pumpErr || abortCtrl.signal.aborted) {
+        resolve();
+        return;
+      }
+      waiters.push(resolve);
+    });
+    abortCtrl.signal.addEventListener('abort', () => wake(), { once: true });
+
+    const workers = Array.from({ length: Math.min(Math.max(1, concurrency), selected.length) }, async () => {
+      while (!pumpErr && !abortCtrl.signal.aborted) {
+        while (!pumpErr && !abortCtrl.signal.aborted && nextFetchIdx - nextWriteIdx >= windowSize && nextFetchIdx < selected.length) {
+          await waitSignal();
+        }
+        if (pumpErr || abortCtrl.signal.aborted || nextFetchIdx >= selected.length) break;
+        const myIdx = nextFetchIdx;
+        nextFetchIdx += 1;
+        try {
+          const buf = await fetchBuf(selected[myIdx].url);
+          if (!abortCtrl.signal.aborted) {
+            ready.set(myIdx, buf);
+          }
+          wake();
+        } catch (err) {
+          if (!abortCtrl.signal.aborted && !pumpErr) {
+            pumpErr = err;
+            abortCtrl.abort();
+          }
+          wake();
+          break;
+        }
+      }
+    });
+
+    const writer = (async () => {
+      while (!pumpErr && !abortCtrl.signal.aborted && nextWriteIdx < selected.length) {
+        if (!ready.has(nextWriteIdx)) {
+          await waitSignal();
+          continue;
+        }
+        const buf = ready.get(nextWriteIdx);
+        ready.delete(nextWriteIdx);
+        nextWriteIdx += 1;
+        wake();
+        if (child.stdin.destroyed || !child.stdin.writable) break;
+        try {
+          if (!child.stdin.write(buf)) {
+            await once(child.stdin, 'drain', { signal: abortCtrl.signal }).catch(() => {});
+          }
+        } catch {
+          break;
+        }
+      }
+      try {
+        if (!child.stdin.destroyed && child.stdin.writable) child.stdin.end();
+      } catch { /* noop */ }
+      wake();
+    })();
+
+    await Promise.all([writer, ...workers]);
+  } catch (err) {
+    if (!abortCtrl.signal.aborted && !pumpErr) pumpErr = err;
+    try { if (!child.stdin.destroyed) child.stdin.end(); } catch { /* noop */ }
   }
-  reps.sort((a, b) => a.bw - b.bw);
-  if (!reps.length) return { ok: false, reason: 'no_mp4_representation' };
-  return { ok: true, url: reps[0].url, durationSec, bandwidth: reps[0].bw };
+
+  const exitCode = await closePromise;
+  settled = true;
+  clearTimeout(timer);
+
+  if (ffmpegErr) {
+    return { ok: false, reason: String(ffmpegErr.message || 'ffmpeg_error').slice(0, 160) };
+  }
+  if (pumpErr) {
+    return { ok: false, reason: String(pumpErr.message || 'hls_pump_error').slice(0, 160) };
+  }
+  if (exitCode !== 0) {
+    return { ok: false, reason: `FFMPEG_EXIT_${exitCode}:${stderrTail.slice(0, 160)}` };
+  }
+  return captureStdout && !onStdoutChunk
+    ? { ok: true, stdout: Buffer.concat(stdoutChunks) }
+    : { ok: true };
 }
 
 /**
@@ -407,8 +881,8 @@ export async function resolveChzzkPublicAudio(vodNo, { fetchFn = globalThis.fetc
  */
 export async function resolveYoutubePublicAudio(videoId, { ytDlpBin = '', execFileFn = execFileAsync, timeoutMs = 25_000 } = {}) {
   const cleanId = String(videoId || '').trim();
-  if (!/^[A-Za-z0-9_-]{11}$/.test(cleanId)) return { ok: false, reason: 'invalid_video_id' };
-  if (!ytDlpBin) return { ok: false, reason: 'yt_dlp_unavailable' };
+  if (!/^[A-Za-z0-9_-]{11}$/.test(cleanId)) return { ok: false, reason: 'invalid_video_id', metaRejected: true };
+  if (!ytDlpBin) return { ok: false, reason: 'yt_dlp_unavailable', metaRejected: true };
   let stdout = '';
   try {
     const res = await execFileFn(
@@ -423,22 +897,22 @@ export async function resolveYoutubePublicAudio(videoId, { ytDlpBin = '', execFi
     );
     stdout = res.stdout || '';
   } catch {
-    return { ok: false, reason: 'yt_dlp_meta_failed' };
+    return { ok: false, reason: 'yt_dlp_meta_failed', metaRejected: true };
   }
   let payload;
   try {
     payload = JSON.parse(stdout);
   } catch {
-    return { ok: false, reason: 'yt_dlp_meta_invalid_json' };
+    return { ok: false, reason: 'yt_dlp_meta_invalid_json', metaRejected: true };
   }
-  if (payload?.id !== cleanId) return { ok: false, reason: 'identity_mismatch' };
+  if (payload?.id !== cleanId) return { ok: false, reason: 'identity_mismatch', metaRejected: true };
   if (payload?.availability !== 'public' || payload?.is_live || ['is_live', 'is_upcoming', 'post_live'].includes(payload?.live_status)) {
-    return { ok: false, reason: 'not_public_vod' };
+    return { ok: false, reason: 'not_public_vod', metaRejected: true };
   }
-  if (Number(payload?.age_limit || 0) > 0) return { ok: false, reason: 'adult_vod_anonymous_audio_unavailable' };
+  if (Number(payload?.age_limit || 0) > 0) return { ok: false, reason: 'adult_vod_anonymous_audio_unavailable', metaRejected: true };
   const durationSec = Number(payload?.duration || 0);
   if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_AUDIO_DURATION_SEC) {
-    return { ok: false, reason: 'invalid_duration' };
+    return { ok: false, reason: 'invalid_duration', metaRejected: true };
   }
   const formats = (Array.isArray(payload?.formats) ? payload.formats : []).filter((f) => {
     if (!f || f.protocol !== 'https') return false;
@@ -685,18 +1159,36 @@ export function extractAudioDescriptorsWithFfmpeg(input, {
 /** Fast targeted Chzzk window probe (~1.5s per 90s window, zero full-VOD download). */
 export async function extractChzzkWindowDescriptors(vodNo, startSec, durationSec, {
   resolvedUrl = '',
+  resolvedInfo = null,
   ffmpegBin = 'ffmpeg',
   fetchFn = globalThis.fetch,
   timeoutMs = 25_000,
 } = {}) {
-  let url = resolvedUrl;
-  if (!url) {
-    const info = await resolveChzzkPublicAudio(vodNo, { fetchFn });
-    if (!info.ok) return { ok: false, reason: info.reason };
-    url = info.url;
+  let info = resolvedInfo;
+  if (!info && !resolvedUrl) {
+    info = await resolveChzzkPublicAudio(vodNo, { fetchFn });
+    if (!info.ok) return { ok: false, reason: info.reason, metaRejected: Boolean(info.metaRejected) };
   }
   const safeStart = Math.max(0, Number(startSec || 0));
   const safeDur = Math.max(4, Math.min(300, Number(durationSec || 90)));
+  if (info?.transport === 'hls') {
+    const builder = new StreamingPcmDescriptorBuilder();
+    const res = await streamHlsSegmentsToFfmpeg({
+      initUrl: info.initUrl,
+      segments: info.segments,
+      startSec: safeStart,
+      durationSec: safeDur,
+      ffmpegBin,
+      captureStdout: false,
+      onStdoutChunk: (chunk) => builder.pushChunk(chunk),
+      outputArgs: ['-vn', '-ac', '1', '-ar', String(AUDIO_SAMPLE_RATE), '-f', 's16le', 'pipe:1'],
+      timeoutMs,
+      fetchFn,
+    });
+    if (!res.ok) return { ok: false, reason: res.reason };
+    return { ok: true, startSec: safeStart, desc: builder.finalize() };
+  }
+  const url = resolvedUrl || info?.url || '';
   try {
     const desc = await extractAudioDescriptorsWithFfmpeg(url, {
       ffmpegBin,
@@ -711,8 +1203,8 @@ export async function extractChzzkWindowDescriptors(vodNo, startSec, durationSec
 }
 
 /**
- * Load cached Int16 descriptors or fetch via parallel HTTP Range -> stream-decode -> cache.
- * Always deletes the temporary downloaded media file in `finally`.
+ * Load cached Int16 descriptors or fetch via parallel HTTP Range / concurrent HLS pipe -> stream-decode -> cache.
+ * Always deletes any temporary downloaded media file in `finally`.
  */
 export async function ensureAudioDescriptors({
   platform,
@@ -732,9 +1224,30 @@ export async function ensureAudioDescriptors({
   const resolved = platform === 'chzzk'
     ? await resolveChzzkPublicAudio(videoId, { fetchFn })
     : await resolveYoutubePublicAudio(videoId, { ytDlpBin, execFileFn });
-  if (!resolved.ok) return { ok: false, cached: false, reason: resolved.reason };
+  if (!resolved.ok) {
+    return { ok: false, cached: false, reason: resolved.reason, metaRejected: Boolean(resolved.metaRejected) };
+  }
 
   await mkdir(cacheDir, { recursive: true });
+  if (platform === 'chzzk' && resolved.transport === 'hls') {
+    const builder = new StreamingPcmDescriptorBuilder();
+    const res = await streamHlsSegmentsToFfmpeg({
+      initUrl: resolved.initUrl,
+      segments: resolved.segments,
+      ffmpegBin,
+      captureStdout: false,
+      onStdoutChunk: (chunk) => builder.pushChunk(chunk),
+      outputArgs: ['-vn', '-ac', '1', '-ar', String(AUDIO_SAMPLE_RATE), '-f', 's16le', 'pipe:1'],
+      timeoutMs: Math.max(decodeTimeoutMs, downloadTimeoutMs),
+      fetchFn,
+    });
+    if (!res.ok) return { ok: false, cached: false, reason: res.reason };
+    const desc = builder.finalize();
+    if (desc.frameCount < 8) return { ok: false, cached: false, reason: 'too_short' };
+    await writeCachedAudioDescriptors(cacheDir, platform, videoId, desc);
+    return { ok: true, cached: false, desc };
+  }
+
   const ext = platform === 'chzzk' ? 'mp4' : (resolved.ext || 'm4a');
   const tmpMediaPath = join(cacheDir, `.tmp-${randomUUID()}.${ext}`);
   try {

@@ -119,7 +119,7 @@ export function normalizeDiscoveryBatch(input, now = Date.now()) {
     const activityId = text(row.activityId, 80, 'ACTIVITY_ID');
     const title = text(row.title, 200, 'ACTIVITY_TITLE');
     const activityType = text(row.activityType, 32, 'ACTIVITY_TYPE');
-    if (!['tournament', 'server', 'collab', 'event'].includes(activityType)) invalid('ACTIVITY_TYPE');
+    if (!['tournament', 'server', 'collab', 'event', 'story'].includes(activityType)) invalid('ACTIVITY_TYPE');
     const officialRanges = Array.isArray(row.officialRanges) ? row.officialRanges : invalid('ACTIVITY_RANGES');
     const aliases = Array.isArray(row.aliases) ? row.aliases.map(a => text(a, 120, 'ACTIVITY_ALIAS')) : [];
     const summary = text(row.summary || '', 500, 'ACTIVITY_SUMMARY', { allowEmpty: true });

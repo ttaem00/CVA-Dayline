@@ -427,7 +427,8 @@ function* indexedEdits(edits, sources, sourceInfo, recapWindow) {
         const maxLookback = item.edit.isShort && !isNominatedSource && !item.knownDatesOnly
           ? SHORT_STAGE_LOOKBACK_DAYS
           : EXTENDED_STAGE_LOOKBACK_DAYS;
-        if (diff == null || diff < 0 || diff > maxLookback) continue;
+        const minLookback = meta?.broadcast?.isUndatedReplaySource ? -7 : 0;
+        if (diff == null || diff < minLookback || diff > maxLookback) continue;
         // In a recap all eligible dates must compete, even across the ordinary 120-day cutoff.
         const scope = recapWindow || item.knownDatesOnly || diff <= PRIMARY_STAGE_LOOKBACK_DAYS ? primary : older;
         scope.set(key, meta.date);
@@ -1178,6 +1179,28 @@ export function pairReplayToBroadcast(replayVideo, broadcastRecords) {
 
 const RUNNER_BLOCK_BACKOFF_MS = 6 * 3_600_000;
 
+function getYtDlpBlockedUntilMs(meta) {
+  if (!meta || typeof meta !== 'object') return 0;
+  const direct = Number(meta.ytDlpBlockedUntilMs || 0);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  if (meta.blockedRoute === 'yt-dlp') {
+    const legacy = Number(meta.runnerBlockedUntilMs || 0);
+    return Number.isFinite(legacy) && legacy > 0 ? legacy : 0;
+  }
+  return 0;
+}
+
+function getPublicPlayerBlockedUntilMs(meta) {
+  if (!meta || typeof meta !== 'object') return 0;
+  const direct = Number(meta.publicPlayerBlockedUntilMs || 0);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  if (meta.blockedRoute !== 'yt-dlp' && !meta.ytDlpBlockedUntilMs) {
+    const legacy = Number(meta.runnerBlockedUntilMs || 0);
+    return Number.isFinite(legacy) && legacy > 0 ? legacy : 0;
+  }
+  return 0;
+}
+
 export function isRunnerBlockedVttError(err) {
   const msg = `${err?.stderr || ''}\n${err?.message || ''}`;
   return /Sign in to confirm|HTTP Error 429|HTTP Error 403|429 Too Many Requests|confirm you'?re not a bot/i.test(msg);
@@ -1625,9 +1648,10 @@ function captionCandidates(edit, replays, replayBroadcastMap, localOriginals, so
     if (exclBroadcastSet.has(b.broadcastKey) || (b.vodId && exclChzzkVodSet.has(b.vodId))) return false;
     const isPositiveOrControlB = nomBroadcastRank.has(b.broadcastKey) || secBroadcastRank.has(b.broadcastKey) || ctrlBroadcastSet.has(b.broadcastKey) || (b.vodId && ctrlChzzkVodSet.has(b.vodId));
     if (!isPositiveOrControlB && !allowCategoryOverride && conflicts(b)) return false;
-    if (startsAfterUpload(edit, b)) return false;
+    if (!b.isUndatedReplaySource && startsAfterUpload(edit, b)) return false;
     const lag = dateDiffDays(edit.publishedOn, b.date);
-    return lag != null && lag >= 0 && lag <= EXTENDED_STAGE_LOOKBACK_DAYS &&
+    const minLag = b.isUndatedReplaySource ? -7 : 0;
+    return lag != null && lag >= minLag && lag <= EXTENDED_STAGE_LOOKBACK_DAYS &&
       (!window.isCompilation || !window.startDate || !window.endDate ||
        (b.date >= window.startDate && b.date <= window.endDate));
   };
@@ -2007,10 +2031,10 @@ export async function runVodMatchVtt(workspaceDir, {
   const sourceMinDate = shiftIsoDate(minDate, -45);
   const attemptLedger = (incremental || !vttByVideoId) ? await readVttAttemptLedger(vttCacheDir) : {};
   let ledgerDirty = false;
-  let runnerBlocked = Boolean(
-    Number.isFinite(Number(attemptLedger?._meta?.runnerBlockedUntilMs))
-    && Number(attemptLedger._meta.runnerBlockedUntilMs) > nowMs,
-  );
+  let ytDlpRunnerBlocked = getYtDlpBlockedUntilMs(attemptLedger?._meta) > nowMs;
+  let publicPlayerBlocked = getPublicPlayerBlockedUntilMs(attemptLedger?._meta) > nowMs;
+  let runnerBlocked = ytDlpRunnerBlocked;
+  let activeBlockedUntilMs = getYtDlpBlockedUntilMs(attemptLedger?._meta);
   let consecutiveBlockErrors = 0;
   const fetchWithCooldown = async (
     videoId,
@@ -2019,7 +2043,7 @@ export async function runVodMatchVtt(workspaceDir, {
     { vttIndex = null, fetchBudget = null, metadataOnly = false } = {},
   ) => {
     const useBin = (
-      runnerBlocked
+      ytDlpRunnerBlocked
       || (incremental && shouldSkipIncrementalVttDownload(attemptLedger, videoId, publishedOn, nowMs))
     )
       ? ''
@@ -2042,12 +2066,17 @@ export async function runVodMatchVtt(workspaceDir, {
       if (isRunnerBlockedVttError(err)) {
         consecutiveBlockErrors += 1;
         if (consecutiveBlockErrors >= 2) {
+          ytDlpRunnerBlocked = true;
           runnerBlocked = true;
+          const untilMs = nowMs + RUNNER_BLOCK_BACKOFF_MS;
+          activeBlockedUntilMs = untilMs;
           attemptLedger._meta = {
             ...(attemptLedger._meta && typeof attemptLedger._meta === 'object' ? attemptLedger._meta : {}),
-            runnerBlockedUntilMs: nowMs + RUNNER_BLOCK_BACKOFF_MS,
+            runnerBlockedUntilMs: untilMs,
+            ytDlpBlockedUntilMs: untilMs,
+            blockedRoute: 'yt-dlp',
             blockedAtIso: nowIso,
-            blockedReason: 'public_captions_restricted',
+            blockedReason: 'ytdlp_captions_restricted',
           };
           ledgerDirty = true;
         }
@@ -2774,20 +2803,56 @@ export async function runVodMatchVtt(workspaceDir, {
       }
     }
 
+    // Register still-unlinked full replays on a dedicated replay channel as standalone VTT/audio
+    // comparison candidates (matching period-api.mjs `record:youtube_replay:<videoId>` key).
+    for (const rep of boundedReplays) {
+      if (replayBroadcastMap.has(rep.videoId)) continue;
+      if (!youtubeVodChannelId || rep.channelId !== youtubeVodChannelId) continue;
+      if (rep.playbackStatus !== 'playable') continue;
+      if (rep.matchStatus === 'held' || rep.meta?.managerLocked || rep.meta?.withdrawn || (!reverify && rep.meta?.agentStandaloneLocked)) continue;
+      if (!rep.publishedOn || isOffStreamReplayTitle(rep.title)) continue;
+      const synKey = `record:youtube_replay:${rep.videoId}`;
+      const synBroadcast = {
+        source: 'youtube_replay',
+        recordId: rep.videoId,
+        protected: false,
+        publicHistory: false,
+        broadcastKey: synKey,
+        vodId: null,
+        adult: false,
+        date: rep.publishedOn,
+        startAt: rep.meta?.publishedAt || null,
+        clockKnown: true,
+        startApproximate: Boolean(rep.meta?.publishedAtApproximate || rep.meta?.isApproximate),
+        endAt: null,
+        durationSeconds: Number(rep.meta?.durationSeconds || 0),
+        title: rep.title || '',
+        category: '',
+        categories: [],
+        changeTitles: [],
+        isUndatedReplaySource: true,
+      };
+      replayBroadcastMap.set(rep.videoId, synBroadcast);
+      replayBroadcastsMap.set(rep.videoId, [synBroadcast]);
+      replayAttributionTierMap.set(rep.videoId, 'unlinked_replay_source');
+    }
+
     const replayYtDlp = skipReplayDownload ? '' : ytDlpBin;
     const editYtDlp = skipEditDownload ? '' : ytDlpBin;
 
     // Phase 3a: Bounded low-memory VTT download pre-pass before loading any source cues into RAM.
     const isCausalCandidateReplay = (broadcast) => Boolean(
       broadcast?.date && unmatchedEdits.some((e) => {
-        if (!e.publishedOn || startsAfterUpload(e, broadcast)) return false;
+        if (!e.publishedOn) return false;
+        if (!broadcast.isUndatedReplaySource && startsAfterUpload(e, broadcast)) return false;
         const bDate = broadcast.date;
         const calWin = parseCompilationCalendarWindow(e.title, e.publishedOn);
         if (calWin.isCompilation && calWin.startDate && calWin.endDate) {
           return bDate >= calWin.startDate && bDate <= calWin.endDate;
         }
         const diff = dateDiffDays(e.publishedOn, bDate);
-        return diff != null && diff >= 0 && diff <= EXTENDED_STAGE_LOOKBACK_DAYS;
+        const minLag = broadcast.isUndatedReplaySource ? -7 : 0;
+        return diff != null && diff >= minLag && diff <= EXTENDED_STAGE_LOOKBACK_DAYS;
       }),
     );
     const eligibleReplaysAll = boundedReplays.filter((rep) => {
@@ -2869,15 +2934,35 @@ export async function runVodMatchVtt(workspaceDir, {
     const captionOutcomes = {};
     let captionRoute = 'cache';
     let editsWithoutOriginal = 0;
+    let resolvedRecapRunner = null;
     const awaiting = new Set();
     if (recapWindow && vttIndex && unmatchedEdits.length) {
-      // Even a cache-only run must report how much work remains.
-      const online = typeof fetch === 'function' && !runnerBlocked;
-      const runner = online && (recapWindow.runner !== undefined ? recapWindow.runner :
-        fetch === globalThis.fetch ? await installedYtDlp() : null);
-      if (online) captionRoute = runner ? 'yt-dlp' : 'public_player';
-      let browser;
+      // Resolve yt-dlp runner before checking route-specific cooldown so a prior public_player
+      // restriction never poisons yt-dlp caption fetching.
+      let runner = null;
+      if (typeof fetch === 'function') {
+        if (recapWindow.runner !== undefined) {
+          runner = recapWindow.runner;
+        } else if (fetch === globalThis.fetch) {
+          runner = await installedYtDlp().catch(() => null);
+          if (!runner && !recapWindow.noToolDownloads) {
+            runner = await workspaceYtDlp(workspaceDir, {
+              allowDownload: Boolean(recapWindow.toolsDir || !recapWindow.noToolDownloads),
+            }).catch(() => null);
+          }
+        }
+      }
+      resolvedRecapRunner = runner;
       const canReadPage = !runner && recapWindow.toolsDir && fetch === globalThis.fetch;
+      if (typeof fetch === 'function') {
+        captionRoute = runner ? 'yt-dlp' : (canReadPage ? 'browser_transcript' : 'public_player');
+      }
+      runnerBlocked = captionRoute === 'yt-dlp' ? ytDlpRunnerBlocked : publicPlayerBlocked;
+      activeBlockedUntilMs = captionRoute === 'yt-dlp'
+        ? getYtDlpBlockedUntilMs(attemptLedger?._meta)
+        : getPublicPlayerBlockedUntilMs(attemptLedger?._meta);
+      const online = typeof fetch === 'function' && !runnerBlocked;
+      let browser;
       const deadline = Date.now() + (recapWindow.resume || runner || canReadPage ? 180_000 : 12_000);
       // A single video may need multiple requests. The automatic scheduler
       // spaces videos across batches, including the two halves of a match.
@@ -2931,11 +3016,34 @@ export async function runVodMatchVtt(workspaceDir, {
         const status = !hasVtt && track.text ? 'insufficient' : track.status;
         captionOutcomes[status] = (captionOutcomes[status] || 0) + 1;
         if (status === 'restricted') {
-          runnerBlocked = true;
           const blockedAt = fetch === globalThis.fetch ? Date.now() : nowMs;
-          const runnerBlockedUntilMs = blockedAt + Math.max(RUNNER_BLOCK_BACKOFF_MS,track.retryAfterMs || 0);
-          attemptLedger._meta = { runnerBlockedUntilMs, blockedAtIso:new Date(blockedAt).toISOString() };
-          await sharedPause(recapWindow.youtubeCacheDir,blockedAt,runnerBlockedUntilMs);
+          const blockedUntilMs = blockedAt + Math.max(RUNNER_BLOCK_BACKOFF_MS, track.retryAfterMs || 0);
+          const prevMeta = (attemptLedger._meta && typeof attemptLedger._meta === 'object') ? attemptLedger._meta : {};
+          if (captionRoute === 'yt-dlp') {
+            ytDlpRunnerBlocked = true;
+            runnerBlocked = true;
+            activeBlockedUntilMs = blockedUntilMs;
+            attemptLedger._meta = {
+              ...prevMeta,
+              runnerBlockedUntilMs: blockedUntilMs,
+              ytDlpBlockedUntilMs: blockedUntilMs,
+              blockedRoute: 'yt-dlp',
+              blockedAtIso: new Date(blockedAt).toISOString(),
+              blockedReason: 'ytdlp_captions_restricted',
+            };
+            await sharedPause(recapWindow.youtubeCacheDir, blockedAt, blockedUntilMs);
+          } else {
+            publicPlayerBlocked = true;
+            runnerBlocked = true;
+            activeBlockedUntilMs = blockedUntilMs;
+            attemptLedger._meta = {
+              ...prevMeta,
+              publicPlayerBlockedUntilMs: blockedUntilMs,
+              blockedRoute: captionRoute,
+              publicPlayerBlockedAtIso: new Date(blockedAt).toISOString(),
+              blockedReason: 'public_captions_restricted',
+            };
+          }
           ledgerDirty = true;
           return false;
         }
@@ -3189,7 +3297,7 @@ export async function runVodMatchVtt(workspaceDir, {
     const loadedDates = new Set([...neededBroadcasts.values()].map((b) => b.date).filter(Boolean));
     for (const rep of priorityReplays) {
       const candBroadcasts = replayBroadcastsMap.get(rep.videoId) || (replayBroadcastMap.get(rep.videoId) ? [replayBroadcastMap.get(rep.videoId)] : []);
-      const inRangeBroadcasts = candBroadcasts.filter((b) => b?.date && loadedDates.has(b.date));
+      const inRangeBroadcasts = candBroadcasts.filter((b) => b?.date && (b.isUndatedReplaySource || loadedDates.has(b.date)));
       const pairedBroadcast = inRangeBroadcasts[0] || null;
       if (!pairedBroadcast?.date) continue;
       if (!hasCachedVtt(rep.videoId)) continue;
@@ -3771,7 +3879,13 @@ export async function runVodMatchVtt(workspaceDir, {
       return String(val.binaryPath || val.bin || val.path || '').trim();
     };
     const audioYtDlp = (allowStage2Audio || !recapWindow)
-      ? (unwrapYtDlpPath(ytDlpBin) || unwrapYtDlpPath(recapWindow?.runner) || unwrapYtDlpPath(await installedYtDlp().catch(() => null)))
+      ? (unwrapYtDlpPath(ytDlpBin)
+          || unwrapYtDlpPath(resolvedRecapRunner)
+          || unwrapYtDlpPath(recapWindow?.runner)
+          || unwrapYtDlpPath(await installedYtDlp().catch(() => null))
+          || (!recapWindow?.noToolDownloads
+              ? unwrapYtDlpPath(await workspaceYtDlp(workspaceDir, { allowDownload: false }).catch(() => null))
+              : ''))
       : '';
     if (allowStage2Audio && ffmpegAvailable) {
       const effAudioCacheDir = audioCacheDir || join(paths.stateDir, 'audio-desc-cache');
@@ -3827,16 +3941,17 @@ export async function runVodMatchVtt(workspaceDir, {
           if (cacheOnly) return null;
           if (audioSourceDownloads >= effMaxAudioSources) return null;
           if (srcPlatform === 'youtube' && !audioYtDlp) return null;
-          audioSourceDownloads += 1;
           const res = await ensureAudioDescriptors({ platform: srcPlatform, videoId: srcVideoId, cacheDir: effAudioCacheDir, ytDlpBin: audioYtDlp });
+          if (!res?.metaRejected) {
+            audioSourceDownloads += 1;
+          }
           if (!res?.ok || !res.desc) {
-            if (res?.reason === 'adult_vod_anonymous_audio_unavailable') {
-              const failObj = { _unavailableReason: 'adult_vod_anonymous_audio_unavailable' };
-              setBoundedSrcCache(sk, failObj);
-              return failObj;
-            }
-            setBoundedSrcCache(sk, null);
-            return null;
+            const failObj = {
+              _unavailableReason: res?.reason || 'unavailable',
+              metaRejected: Boolean(res?.metaRejected),
+            };
+            setBoundedSrcCache(sk, failObj);
+            return failObj;
           }
           cachedSourceKeySet.add(sk);
           desc = res.desc;
@@ -3891,13 +4006,15 @@ export async function runVodMatchVtt(workspaceDir, {
         ]);
         const targetedDates = targetedEditDatesMap.get(edit.videoId) || null;
         const inEditWindow = (b) => {
-          if (!b?.date || startsAfterUpload(edit, b)) return false;
+          if (!b?.date) return false;
+          if (!b.isUndatedReplaySource && startsAfterUpload(edit, b)) return false;
           if (targetedDates && targetedDates.size > 0 && targetedDates.has(b.date)) return true;
           if (calWin.isCompilation && calWin.startDate && calWin.endDate) {
             return b.date >= calWin.startDate && b.date <= calWin.endDate;
           }
           const diff = dateDiffDays(edit.publishedOn, b.date);
-          return diff != null && diff >= 0 && diff <= maxLag;
+          const minLag = b.isUndatedReplaySource ? -7 : 0;
+          return diff != null && diff >= minLag && diff <= maxLag;
         };
 
         const candRefs = [];
@@ -3968,16 +4085,66 @@ export async function runVodMatchVtt(workspaceDir, {
           continue;
         }
 
-        // Partition into ALL cached descriptors (zero download cost) + ranked uncached downloads (budgeted).
-        const cachedRefs = candRefs.filter((r) => r.cached).sort((a, b) => b.rankScore - a.rankScore);
-        const uncachedRefs = candRefs.filter((r) => !r.cached).sort((a, b) => b.rankScore - a.rankScore);
+        // Partition into ALL cached descriptors (zero download cost) + ranked viable uncached downloads (budgeted).
+        const isKnownUnavailable = (sk) => Boolean(srcDescCache.has(sk) && srcDescCache.get(sk)?._unavailableReason);
+        for (const r of candRefs) {
+          if (srcDescCache.get(r.key)?._unavailableReason === 'adult_vod_anonymous_audio_unavailable') {
+            sawAdultBlockedBroadcast = true;
+          }
+        }
+        const cachedRefs = candRefs.filter((r) => r.cached && !isKnownUnavailable(r.key)).sort((a, b) => b.rankScore - a.rankScore);
+        const uncachedRefs = candRefs
+          .filter((r) => !r.cached && !isKnownUnavailable(r.key) && (r.srcPlatform !== 'youtube' || Boolean(audioYtDlp)))
+          .sort((a, b) => b.rankScore - a.rankScore);
         const canDownloadMoreSrc = audioSourceDownloads < effMaxAudioSources;
         const canDownloadMoreQuery = edit.isShort
           ? (audioShortQueryDownloads < maxAudioShortQueries)
           : (audioLongQueryDownloads < maxAudioLongQueries);
         const canProbeQuery = cachedSourceKeySet.has(`youtube:${edit.videoId}`) || (canDownloadMoreQuery && Boolean(audioYtDlp));
-        if (!cachedRefs.length && (!canDownloadMoreSrc || !uncachedRefs.length)) continue;
+        if (!cachedRefs.length && (!canDownloadMoreSrc || !uncachedRefs.length)) {
+          if (sawAdultBlockedBroadcast) adultAudioUnavailableByEdit.set(edit.videoId, 'adult_vod_anonymous_audio_unavailable');
+          continue;
+        }
         if (!canProbeQuery) continue;
+
+        const srcEntries = [];
+        // Load 100% of cached causal source descriptors first (no slice truncation).
+        for (const ref of cachedRefs) {
+          const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier, { cacheOnly: true });
+          if (entry && !entry._unavailableReason) srcEntries.push(entry);
+        }
+
+        // If 0 cached sources are available, resolve candidate sources BEFORE downloading query audio
+        // so we never waste edit/Short downloads when every candidate source fails metadata checks.
+        const hasDirectHint = hints.length > 0 || Boolean(targetedDates?.size) || nomBkSet.size > 0;
+        const perEditDownloadCap = resolvePerEditAudioDownloadCap({
+          isShort: Boolean(edit.isShort),
+          hasDirectHint,
+          topRankScore: Number(uncachedRefs[0]?.rankScore || 0),
+          queueLength: audioQueue.length,
+          effMaxAudioSources,
+        });
+        let addedForEdit = 0;
+        let fetchedUncachedBeforeQuery = false;
+        if (!srcEntries.length && uncachedRefs.length > 0 && audioSourceDownloads < effMaxAudioSources) {
+          fetchedUncachedBeforeQuery = true;
+          for (const ref of uncachedRefs) {
+            if (audioSourceDownloads >= effMaxAudioSources || addedForEdit >= perEditDownloadCap) break;
+            const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier, { cacheOnly: false });
+            if (entry?._unavailableReason === 'adult_vod_anonymous_audio_unavailable') {
+              sawAdultBlockedBroadcast = true;
+              continue;
+            }
+            if (entry && !entry._unavailableReason) {
+              srcEntries.push(entry);
+              addedForEdit += 1;
+            }
+          }
+          if (!srcEntries.length) {
+            if (sawAdultBlockedBroadcast) adultAudioUnavailableByEdit.set(edit.videoId, 'adult_vod_anonymous_audio_unavailable');
+            continue;
+          }
+        }
 
         let qDesc = await readCachedAudioDescriptors(effAudioCacheDir, 'youtube', edit.videoId);
         if (!qDesc) {
@@ -3995,13 +4162,6 @@ export async function runVodMatchVtt(workspaceDir, {
           qDesc = qRes.desc;
         }
 
-        const srcEntries = [];
-        // Load 100% of cached causal source descriptors first (no slice truncation).
-        for (const ref of cachedRefs) {
-          const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier, { cacheOnly: true });
-          if (entry && !entry._unavailableReason) srcEntries.push(entry);
-        }
-
         const audioMode = hints.length > 0 ? 'hybrid' : (targetedDates?.size ? 'targeted' : (edit.isShort ? 'blind_short' : 'blind_edit'));
         const normHints = hints
           .filter((h) => h.meta?.sourcePlatform && h.meta?.sourceVideoId)
@@ -4011,18 +4171,9 @@ export async function runVodMatchVtt(workspaceDir, {
           ? searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort) })
           : [];
 
-        // Only spend uncached download budget if the full cached sweep didn't already confirm a match.
-        if (!matched.length && audioSourceDownloads < effMaxAudioSources && uncachedRefs.length > 0) {
+        // Only spend remaining uncached download budget if the full cached sweep didn't already confirm a match.
+        if (!matched.length && !fetchedUncachedBeforeQuery && audioSourceDownloads < effMaxAudioSources && uncachedRefs.length > 0) {
           const prevLen = srcEntries.length;
-          let addedForEdit = 0;
-          const hasDirectHint = hints.length > 0 || Boolean(targetedDates?.size) || nomBkSet.size > 0;
-          const perEditDownloadCap = resolvePerEditAudioDownloadCap({
-            isShort: Boolean(edit.isShort),
-            hasDirectHint,
-            topRankScore: Number(uncachedRefs[0]?.rankScore || 0),
-            queueLength: audioQueue.length,
-            effMaxAudioSources,
-          });
           for (const ref of uncachedRefs) {
             if (audioSourceDownloads >= effMaxAudioSources || addedForEdit >= perEditDownloadCap) break;
             const entry = await getAudioSource(ref.srcPlatform, ref.srcVideoId, ref.broadcast, ref.replayTier, { cacheOnly: false });
@@ -4030,7 +4181,7 @@ export async function runVodMatchVtt(workspaceDir, {
               sawAdultBlockedBroadcast = true;
               continue;
             }
-            if (entry) {
+            if (entry && !entry._unavailableReason) {
               srcEntries.push(entry);
               addedForEdit += 1;
             }
@@ -4051,7 +4202,7 @@ export async function runVodMatchVtt(workspaceDir, {
         const tier = matched.length > 1 ? 'multi_broadcast_segments' : 'single_broadcast_primary';
         const allVerifiedSession = matched.every((m) => {
           const s = srcEntries.find((e) => e.sourceId === m.sourceId);
-          return s?.sourcePlatform === 'chzzk' || s?.replayTier === 'verified_session';
+          return s?.sourcePlatform === 'chzzk' || s?.replayTier === 'verified_session' || s?.replayTier === 'unlinked_replay_source';
         });
         await store.withTransaction(async () => {
           for (const m of matched) {
@@ -4172,6 +4323,7 @@ export async function runVodMatchVtt(workspaceDir, {
 
     const detectedYtDlp = audioYtDlp
       || unwrapYtDlpPath(ytDlpBin)
+      || unwrapYtDlpPath(resolvedRecapRunner)
       || unwrapYtDlpPath(recapWindow?.runner)
       || unwrapYtDlpPath(await installedYtDlp().catch(() => null));
     const vodmatchSummary = buildVodmatchHonestSummary(store, {
@@ -4199,7 +4351,7 @@ export async function runVodMatchVtt(workspaceDir, {
       ...(softFail && runnerBlocked ? { softFailed: true } : {}),
       ...(runnerBlocked ? {
         runnerBlocked: true,
-        runnerBlockedUntilMs: Number(attemptLedger?._meta?.runnerBlockedUntilMs || 0) || null,
+        runnerBlockedUntilMs: Number(activeBlockedUntilMs || attemptLedger?._meta?.runnerBlockedUntilMs || 0) || null,
       } : {}),
       ...(recapWindow ? {
         publicAttempts,

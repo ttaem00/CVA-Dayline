@@ -8,7 +8,7 @@ import { resolveWorkspacePaths } from './store.mjs';
 
 const KO_WORD_START = '(?<![가-힣A-Za-z0-9])';
 const KO_WORD_END = '(?![가-힣A-Za-z0-9])';
-const VALID_ACTIVITY_TYPES = new Set(['tournament', 'server', 'collab', 'event', 'watchparty']);
+const VALID_ACTIVITY_TYPES = new Set(['tournament', 'server', 'collab', 'event', 'story', 'watchparty']);
 const GENERIC_BRACKET_RE = /^(?:\d{2,4}[.\-/]\d{1,2}[.\-/]\d{1,2}|다시보기|풀영상|하이라이트|핫클립|클립|공지|예고|티저|쇼츠|shorts|녹화|편집|재업|full|vod|\d+\s*[부화장편]?|day\s*\d+|live|생방(?:송)?)$/i;
 // Keep deterministic tournament classification free of literal "월드컵" and tournament brand enumerations; host-LLM curation judges worldcup/watchparty/cup semantics.
 const TOURNAMENT_RE = /대회|(?<![가-힣A-Za-z])컵(?![가-힣])|[가-힣A-Za-z]{2,}컵|리그|챔피언십|멸망전|토너먼트|결승|본선/i;
@@ -766,13 +766,45 @@ export async function extractAndSaveActivities(store, {
       }
     }
     bursts.push(curDates);
-    const qualified = bursts.filter((dates) => {
+    const maxRecurringDates = Math.max(60, Math.round(broadcasts.length * 0.45));
+    const eligibleSpanBursts = bursts.filter((dates) => {
       if (dates.length < 3) return false;
       const spanDays = (Date.parse(`${dates.at(-1)}T00:00:00Z`) - Date.parse(`${dates[0]}T00:00:00Z`)) / 86_400_000 + 1;
-      if (spanDays > 45) return false;
-      const annualShare = dates.length / Math.max(1, allDates.length);
-      return allDates.length <= 35 || (allDates.length <= 45 && annualShare >= 0.55);
+      return spanDays <= 45;
     });
+    const isMultiBurstAnnual = eligibleSpanBursts.length >= 3 && allDates.length <= maxRecurringDates;
+    const qualified = isMultiBurstAnnual
+      ? eligibleSpanBursts
+      : eligibleSpanBursts.filter((dates) => {
+          const annualShare = dates.length / Math.max(1, allDates.length);
+          return allDates.length <= 35 || (allDates.length <= 45 && annualShare >= 0.55);
+        });
+    if (!qualified.length) continue;
+
+    const isStoryBurst = (qBroadcasts) => !LIVE_SERVICE_SERIES_RE.test(entry.label)
+      && qBroadcasts.some((b) => [b.title, ...(b.changes || []).map((ch) => ch?.title)].some((t) => {
+        const ts = String(t || '');
+        return Boolean(campaignCue(ts))
+          || (!sharedProgram(ts) && /(?:엔딩|진엔딩|스피드런|클리어\s*도전|하드코어.*도전|보스.*도전|모드\s*도전|조립\s*도전|\d+\s*성\s*도전|업보\s*청산\s*도전|본편|\bDLC\b)/i.test(ts));
+      }));
+
+    if (qualified.length >= 3) {
+      const qDates = new Set(qualified.flat());
+      const qBroadcasts = sorted.filter((b) => qDates.has(b.date));
+      const uniqueKeys = [...new Set(qBroadcasts.map((b) => b.broadcastKey))];
+      const coveredCount = uniqueKeys.filter((bk) => existingSeriesCoveredKeys.has(bk)).length;
+      if (uniqueKeys.length > 0 && coveredCount / uniqueKeys.length >= 0.5) continue;
+      const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
+      if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
+      const hasStoryCue = isStoryBurst(qBroadcasts);
+      const id = makeActivityId(hasStoryCue ? 'story' : 'arc', `series:${gk}`);
+      const cluster = ensureCluster(id, entry.label, hasStoryCue ? 'story' : 'series', entry.label);
+      for (const b of qBroadcasts) addBroadcastMember(cluster, b, `${entry.label} 연간 시리즈`.slice(0, 120));
+      continue;
+    }
+
+    const burstMonths = qualified.map((d) => Number(d[0].slice(5, 7)));
+    const hasDuplicateMonth = new Set(burstMonths).size < burstMonths.length;
     for (let qIdx = 0; qIdx < qualified.length; qIdx += 1) {
       const qDates = new Set(qualified[qIdx]);
       const qBroadcasts = sorted.filter((b) => qDates.has(b.date));
@@ -782,16 +814,13 @@ export async function extractAndSaveActivities(store, {
       // Also avoid duplicating protected tournament/server/collab/story clusters.
       const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
       if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
-      const hasStoryCue = !LIVE_SERVICE_SERIES_RE.test(entry.label)
-        && qBroadcasts.some((b) => [b.title, ...(b.changes || []).map((ch) => ch?.title)].some((t) => {
-          const ts = String(t || '');
-          return Boolean(campaignCue(ts))
-            || (!sharedProgram(ts) && /(?:엔딩|진엔딩|스피드런|클리어\s*도전|하드코어.*도전|보스.*도전|모드\s*도전|조립\s*도전|\d+\s*성\s*도전|업보\s*청산\s*도전|본편|\bDLC\b)/i.test(ts));
-        }));
-      const seasonMonth = Number(qualified[qIdx][0].slice(5, 7));
+      const hasStoryCue = isStoryBurst(qBroadcasts);
+      const seasonMonth = burstMonths[qIdx];
+      const seasonYearShort = qualified[qIdx][0].slice(2, 4);
       const suffix = qualified.length > 1 ? `:${qualified[qIdx][0]}` : '';
       const id = makeActivityId(hasStoryCue ? 'story' : 'arc', `series:${gk}${suffix}`);
-      const title = qualified.length > 1 ? `${entry.label} (${seasonMonth}월)` : entry.label;
+      const monthLabel = hasDuplicateMonth ? `${seasonYearShort}.${seasonMonth}월` : `${seasonMonth}월`;
+      const title = qualified.length > 1 ? `${entry.label} (${monthLabel})` : entry.label;
       const cluster = ensureCluster(id, title, hasStoryCue ? 'story' : 'series', entry.label);
       for (const b of qBroadcasts) addBroadcastMember(cluster, b, `${entry.label} 연속 진행`.slice(0, 120));
     }
@@ -878,7 +907,7 @@ export async function extractAndSaveActivities(store, {
     }
 
     for (const c of activeClusters) {
-      const dbType = (c.type === 'story' || c.type === 'watchparty' || c.type === 'series') ? 'event' : c.type;
+      const dbType = (c.type === 'watchparty' || c.type === 'series') ? 'event' : c.type;
       if (!VALID_ACTIVITY_TYPES.has(dbType)) continue;
 
       const dates = [...new Set([...c.members.values()].map((m) => m.date))].sort();

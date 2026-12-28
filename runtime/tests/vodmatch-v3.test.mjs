@@ -37,7 +37,7 @@ test('isStandaloneMusicOrOffstream isolates standalone music/MV/cover/BGM and pr
   assert.equal(isStandaloneMusicOrOffstream('신곡 歌ってみた Full'), true);
   assert.equal(isStandaloneMusicOrOffstream('Album Teaser #1'), true);
   assert.equal(isStandaloneMusicOrOffstream('Original Song - Starlight'), true);
-  assert.equal(isStandaloneMusicOrOffstream('Last Stardust / Aimer【봉봉팜 LIVE CLIP】'), false);
+  assert.equal(isStandaloneMusicOrOffstream('Last Stardust / Aimer【합방서버 LIVE CLIP】'), false);
   assert.equal(isStandaloneMusicOrOffstream('여름 페스티벌 무대【페스 라이브】', { activityNames: ['페스'] }), false);
   assert.equal(isStandaloneMusicOrOffstream('오늘 합방 레전드 장면【핫클립】'), false);
 });
@@ -318,7 +318,7 @@ test('dedicated replay channel rule excludes main-channel membership replays fro
   assert.equal(V.preferredBroadcastMedia(model.broadcastMap.get('chzzk:2002'), ctx), null);
 
   const tlSrc = await readFile(new URL('../viewer/timeline/timeline.js', import.meta.url), 'utf8');
-  assert.match(tlSrc, /preferYoutubeReplay:\s*true/);
+  assert.match(tlSrc, /preferYoutubeReplay:[ ]*true/);
   const daylineSrc = await readFile(new URL('../viewer/dayline.js', import.meta.url), 'utf8');
   assert.match(daylineSrc, /isDedicatedReplayVideo/);
   const syncSrc = await readFile(new URL('../src/sync.mjs', import.meta.url), 'utf8');
