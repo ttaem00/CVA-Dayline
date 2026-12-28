@@ -32,7 +32,6 @@ header{min-height:82px;gap:20px}
 .brand{gap:9px;font-weight:930;letter-spacing:-.045em;font-size:21px;white-space:nowrap}
 .brand b{font-weight:930;color:#e18b0c}
 .brand img{width:46px;height:40px;object-fit:contain}
-.brand img.is-channel-avatar{width:34px;height:34px;border-radius:50%;object-fit:cover;flex-shrink:0}
 .nav{margin-left:26px;gap:34px;font-size:16px;font-weight:720;color:var(--soft)}
 .nav>*{position:relative;line-height:2.3}
 .nav .current,nav a:hover,.nav button:hover{color:var(--ink)}
@@ -272,11 +271,9 @@ body{--cream:var(--page);--canvas:var(--page);--surface:var(--paper);--surface-s
 html[data-theme=dark] body{color-scheme:dark}
 [hidden]{display:none!important}
 :focus-visible{outline:3px solid #367acc;outline-offset:3px}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 body.home>#main,body.home>#header,body.home>footer{width:min(1220px,93%);max-width:none;margin:0 auto;padding:0}
 #header{position:static;background:none;border:0}
 #header .brand,#header .nav>*{text-decoration:none;white-space:nowrap}
-#header .brand,#header .nav,#header .channels,#header .channels a,#header .small,#header .dayline-meet-link,#header #theme{flex-shrink:0;white-space:nowrap}
 #header .nav {
   display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:344px;flex:none;
   padding:3px;border:1px solid #ead1b3;background:#f8ead8;border-radius:13px;
@@ -297,18 +294,9 @@ body.home>#main,body.home>#header,body.home>footer{width:min(1220px,93%);max-wid
 [data-theme=dark] #header .nav>.current{color:var(--accent);border-color:#a3713b;background:#343039}
 #header .nav>:focus-visible{outline-offset:1px}
 
-#header.home .channels{margin-left:auto;gap:7px}
-#header.home .channels a.channel-icon-pill{
-  width:34px;height:34px;min-width:34px;min-height:34px;padding:0;border-radius:10px;
-  border:1px solid var(--border);background:var(--paper);box-shadow:0 1px 1px var(--shadow);
-  display:inline-flex;align-items:center;justify-content:center;
-}
-#header.home .channels a.channel-icon-pill img,#header.home .channels a.channel-icon-pill svg{width:19px;height:19px}
-#header.home .channels a.channel-icon-pill:hover{background:var(--warm);border-color:#e2b559;transform:translateY(-1px)}
-#header.cafe .channels a,#cafe-footer .channels a{white-space:nowrap;flex-shrink:0}
 #header .channels a{min-height:34px}
 #header.home .channels a{justify-content:center}
-@media(max-width:650px){#header.home .channels a{min-width:31px;width:31px;height:31px;min-height:31px}#header.home .channels{gap:5px}}
+@media(max-width:650px){#header.home .channels a{min-width:31px}#header.home .channels{gap:4px}}
 #header .brand:hover b{color:var(--accent)}
 
 .mast :is(a,button){text-decoration:none;min-height:0}
@@ -371,15 +359,8 @@ body.home>#main,body.home>#header,body.home>footer{width:min(1220px,93%);max-wid
 #app-install-open:hover,.primary:hover,.goto-official:hover{background:#ffdc75}
 #calendar-subscribe-dialog,#app-install-dialog{background:var(--paper);color:var(--ink);border:1px solid var(--border);border-radius:22px;max-height:90dvh;scrollbar-width:thin}
 #calendar-subscribe-dialog{width:min(94vw,605px);padding:25px}
-#calendar-subscribe-dialog .dialog-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px;padding:0 0 14px;border-bottom:1px solid var(--border)}
-#calendar-subscribe-dialog .dialog-heading h2{font-size:21px;font-weight:820;letter-spacing:-.045em;margin:0}
-#calendar-subscribe-dialog .dialog-close{background:var(--tint);border:1px solid var(--border);border-radius:50%;color:var(--ink);font-size:22px;line-height:1;display:grid;place-items:center;width:38px;height:38px;min-height:38px;padding:0;flex-shrink:0;cursor:pointer}
-#calendar-subscribe-dialog .dialog-close:hover{background:var(--warm);border-color:#e2b559}
-#calendar-subscribe-dialog .subscribe-lead{margin:0 0 10px;font-size:13.5px;line-height:1.55}
-#calendar-subscribe-dialog .subscribe-loopback-note{background:var(--tint);border:1px solid var(--border);padding:9px 12px;border-radius:10px;font-size:12.5px;line-height:1.5;margin:0 0 12px}
 #calendar-subscribe-dialog .secondary,.notification-panel .secondary{background:var(--tint);border:1px solid var(--border);color:var(--ink);border-radius:11px;font-weight:660}
-#calendar-subscribe-dialog .subscribe-actions-grid :is(a,button),#calendar-subscribe-dialog .subscribe-copy-row :is(a,button){min-height:44px;padding:10px 16px;font-size:14px}
-#subscribe-feed-url{background:var(--tint);color:var(--ink);border:1px solid var(--border);padding:10px 12px;font:500 13px Pretendard,sans-serif;border-radius:10px;min-width:0;width:100%}
+#subscribe-feed-url{background:var(--tint);color:var(--ink);border:1px solid var(--border);padding:10px;font:500 13px Pretendard,sans-serif;border-radius:8px;min-width:0;width:100%;margin-top:7px}
 body.home>footer{padding:26px 0 36px;font-size:12px;gap:16px;line-height:1.55;background:none;border:none;color:var(--soft)}
 .cva-attribution-brand{gap:14px;align-items:center}
 .cva-attribution-home{display:inline-flex;align-items:center;gap:8px;color:var(--ink);font-weight:740;font-size:13px}
@@ -424,10 +405,10 @@ body.cafe{background:transparent}
  .view-choice button{min-height:28px;padding:0 10px}
  #contents-toggle{font-size:13px;gap:6px}
 }
-@media(max-width:1080px){
- .home #header{flex-wrap:wrap;padding:10px 0 12px;gap:8px 10px}
- #header .nav{width:100%;order:4;margin-left:0}
- #header .nav>*{min-height:38px;font-size:clamp(12px,3.5vw,14px)}
+@media(max-width:760px){
+ .home #header{flex-wrap:wrap;padding:9px 0 12px;gap:4px 9px}
+ #header .nav{width:100%;order:4}
+ #header .nav>*{min-height:36px;font-size:clamp(12px,3.5vw,14px)}
  #app-install-entry{padding:14px}
  .cal-tools{gap:9px}
 }
@@ -460,17 +441,17 @@ body.cafe{background:transparent}
 
 
 /* Avoid leaking the old grid's fixed coordinates into the new day content. */
-#header{display:flex;align-items:center;justify-content:space-between;min-height:82px;gap:clamp(8px,1vw,14px)}
+#header{display:flex;align-items:center;justify-content:space-between;min-height:82px;gap:20px}
 #header .brand span,#header .brand span b{font:inherit;letter-spacing:-.045em}
 #header .brand span{gap:4px;color:var(--ink)}
 #header .brand span b{color:#c26905}
 [data-theme=dark] #header .brand span b{color:#ffca58}
 
 .cafe #header{padding:0 20px;min-height:57px}
-@media(max-width:1120px){#header{gap:10px}}
+@media(max-width:1120px){#header{gap:13px}}
 @media(max-width:935px){.home #header{min-height:67px}}
-@media(max-width:1080px){.home #header{gap:8px 10px}.home #header .nav>*{min-height:38px}}
-@media(max-width:650px){.cafe #header{padding:0 12px;gap:7px}.home #header .brand img{height:32px;width:32px}.home #header .nav{margin-top:4px}}
+@media(max-width:760px){.home #header{gap:4px 8px}.home #header .nav>*{min-height:36px}}
+@media(max-width:650px){.cafe #header{padding:0 12px;gap:7px}.home #header .brand img{height:32px}.home #header .nav{margin-top:4px}}
 @media(max-width:365px){.home #header{column-gap:4px}.home #header .brand{font-size:15px}}
 @layer legacy{
  #calendar-section.sheet{padding:24px 0 0!important}
@@ -484,15 +465,15 @@ body.cafe{background:transparent}
 
 
 
-body.home #header .brand{margin-right:clamp(0px,.8vw,12px)}
+body.home #header .brand{margin-right:clamp(4px,1.5vw,30px)}
 .mast .wdate,.mast .wdate em,.mast .ticket-head{white-space:nowrap}
-@media(max-width:1080px){
+@media(max-width:760px){
  body.home>#header{padding:10px 0 12px}
  body.home #header .brand{margin-right:0}
 }
 @media(max-width:365px){
  .home #header .brand span{font-size:14px}
- .home #header .channels a{width:28px;min-width:28px;height:28px;min-height:28px;padding:0}
+ .home #header .channels a{width:22px;padding:0}
 }
 #calendar .skin-grid .date-live-card{background:#fff1ed;color:#b52334}
 [data-theme=dark] #calendar .skin-grid .date-live-card{background:#49252d;color:#ffafb3}
@@ -520,6 +501,13 @@ body.home #header .brand{margin-right:clamp(0px,.8vw,12px)}
  .cafe .cafe-shell>#header{padding:0 12px}
  .cafe #cafe-footer{padding:14px 10px;flex-direction:column}
  #header.home .brand img{height:32px;width:32px}
+ #header.home .channels a{font-size:0;padding:0}
+}
+@media(min-width:761px) and (max-width:900px){
+ #header.home .channels a{font-size:12px;gap:4px;padding:0 3px}
+ #header.home .channels{gap:6px}
+ #header.home .nav{width:310px}
+ #header.home .brand{margin-right:0}
 }
 .detail-pager{display:flex;justify-content:space-between;align-items:center;gap:1em;padding:16px 0 2px}
 .detail-pager button{font-size:13px;font-weight:720;border:1px solid var(--border);border-radius:9px;background:var(--paper);padding:8px 14px;color:var(--ink)}
@@ -548,7 +536,8 @@ body.home #header .brand{margin-right:clamp(0px,.8vw,12px)}
 #day-details-dialog .dialog-heading{background:var(--page)}
 #day-details-dialog .overnight-details{background:var(--tint)}
 #day-details-dialog .day-live-summary{background:var(--tint)}
-@media(max-width:365px){#header.home .brand span{font-size:14px}#header.home .channels{gap:3px}#header.home .channels a{width:28px;min-width:28px}}
+@media(min-width:761px) and (max-width:830px){#header.home .channels a{font-size:0}}
+@media(max-width:365px){#header.home .brand span{font-size:14px}#header.home .channels{gap:2px}#header.home .channels a{width:22px}}
 
 /* App, notifications and help */
 #app-install-entry .app-install-offer-icon{border-radius:14px;box-shadow:0 0 0 1px #43250010,0 2px 4px var(--shadow)}

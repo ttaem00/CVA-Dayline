@@ -1995,11 +1995,27 @@ export async function runVodMatchLite(store, options = {}) {
       const origin = overnightReplayOrigin(meta, allBroadcasts);
       if (origin && await replayIsAvailable(store, streamer.channelId, v.videoId, [origin.targetKey])) overnight = origin;
     }
+    const isDedicatedReplayCh = Boolean(streamer?.youtubeVodChannelId && v.channelId === streamer.youtubeVodChannelId);
+    const isExternalHistoryLowerBound = (b) => Boolean(b && b.source === 'collector' && (b.details?.historySource || /^history_/.test(String(b.id || ''))));
+    const fitsHistoryReplayFallback = (b, dt) => {
+      if (!(isFullReplay && isDedicatedReplayCh && ev.explicitDates?.length === 1 && b && dt && b.broadcastDate === dt && isExternalHistoryLowerBound(b))) return false;
+      if (!(vDur >= 600 && vDur <= 86400) || touchesWithdrawal(b.broadcastDate)) return false;
+      const lagDays = Number.isFinite(pubMsForWindow) ? Math.round((pubMsForWindow - Date.parse(`${b.broadcastDate}T00:00:00Z`)) / DAY_MS) : NaN;
+      if (!Number.isFinite(lagDays) || lagDays < 0 || lagDays > 370) return false;
+      return broadcasts.filter((x) => x.broadcastDate === b.broadcastDate).length === 1;
+    };
     const invalidCarryover = isFullReplay && resolvedProof === 'explicit_stated_date' && resolvedBroadcast
       && (replayExceedsSource(vDur, resolvedBroadcast.durationSeconds)
         || (!ev.explicitDates.includes(resolvedBroadcast.broadcastDate)
           && !fitsContinuationDate(vDur, resolvedBroadcast.durationSeconds, v.title)));
-    const detachCarryover = legacyReplay && invalidCarryover && ev.explicitDates.length === 1 &&
+    const historyCarryoverFallback = Boolean(
+      invalidCarryover
+      && ev.explicitDates.length === 1
+      && resolvedBroadcast.broadcastDate === ev.explicitDates[0]
+      && replayExceedsSource(vDur, resolvedBroadcast.durationSeconds)
+      && fitsHistoryReplayFallback(resolvedBroadcast, ev.explicitDates[0]),
+    );
+    const detachCarryover = legacyReplay && invalidCarryover && !historyCarryoverFallback && ev.explicitDates.length === 1 &&
       resolvedBroadcast.broadcastDate === legacyReplay.local_date && resolvedBroadcast.durationSeconds > 0 && vDur > 0;
     let listed = false;
     const targetsByDate = new Map();
@@ -2155,6 +2171,14 @@ export async function runVodMatchLite(store, options = {}) {
       resolvedRelation = 'broadcast_replay';
       resolvedProof = 'overnight_replay_chapter';
       resolvedReason = null;
+    } else if (historyCarryoverFallback) {
+      const targetKey = resolvedBroadcast.tierBTargetKey || `record:collector:${resolvedBroadcast.id}`;
+      resolvedDates.push(resolvedBroadcast.broadcastDate);
+      targetsByDate.set(resolvedBroadcast.broadcastDate, [targetKey]);
+      resolvedStatus = 'inferred';
+      resolvedRelation = 'broadcast_replay';
+      resolvedProof = 'explicit_date_history_replay';
+      resolvedReason = null;
     } else if (invalidCarryover) {
       resolvedStatus = 'unverified_candidate';
       resolvedRelation = 'upload';
@@ -2183,10 +2207,17 @@ export async function runVodMatchLite(store, options = {}) {
         const eDate = lastBroadcastDay(b.endAt, sDate);
         return sDate && eDate && eDate >= sDate ? { start: sDate, end: eDate } : { start: b.broadcastDate, end: b.broadcastDate };
       };
-      const passesReplayLengthGuard = (b) => {
+      let usedHistoryReplayFallback = false;
+      const passesReplayLengthGuard = (b, dt) => {
         if (!isFullReplay) return true;
         if (!(vDur > 0)) return false;
-        if (replayExceedsSource(vDur, b.durationSeconds)) return false;
+        if (replayExceedsSource(vDur, b.durationSeconds)) {
+          if (fitsHistoryReplayFallback(b, dt)) {
+            usedHistoryReplayFallback = true;
+            return true;
+          }
+          return false;
+        }
         const span = spanOf(b);
         if (span.end > span.start || hasPartMarker) return true;
         return !shortPartOfLongBroadcast(vDur || 0, b.durationSeconds);
@@ -2197,7 +2228,7 @@ export async function runVodMatchLite(store, options = {}) {
         const dayMatches = broadcasts.filter((b) => {
           const span = spanOf(b);
           if (b.broadcastDate !== dt && isFullReplay && !fitsContinuationDate(vDur, b.durationSeconds, v.title)) return false;
-          return (b.broadcastDate === dt || (span.start && span.end && dt >= span.start && dt <= span.end)) && passesReplayLengthGuard(b);
+          return (b.broadcastDate === dt || (span.start && span.end && dt >= span.start && dt <= span.end)) && passesReplayLengthGuard(b, dt);
         });
         // When yesterday's stream ran past midnight, prefer a unique same-day
         // start with an independently corroborating full replay length.
@@ -2226,9 +2257,18 @@ export async function runVodMatchLite(store, options = {}) {
         }
       }
       if (resolvedDates.length > 0) {
-        resolvedStatus = 'verified';
-        resolvedRelation = isFullReplay ? 'broadcast_replay' : 'broadcast_edit';
-        resolvedProof = resolvedDates.length > 1 ? 'explicit_multi_dates' : 'explicit_stated_date';
+        if (usedHistoryReplayFallback && resolvedBroadcast && resolvedDates.length === 1 && isExternalHistoryLowerBound(resolvedBroadcast)) {
+          const targetKey = resolvedBroadcast.tierBTargetKey || `record:collector:${resolvedBroadcast.id}`;
+          targetsByDate.set(resolvedDates[0], [targetKey]);
+          resolvedStatus = 'inferred';
+          resolvedRelation = 'broadcast_replay';
+          resolvedProof = 'explicit_date_history_replay';
+          resolvedReason = null;
+        } else {
+          resolvedStatus = 'verified';
+          resolvedRelation = isFullReplay ? 'broadcast_replay' : 'broadcast_edit';
+          resolvedProof = resolvedDates.length > 1 ? 'explicit_multi_dates' : 'explicit_stated_date';
+        }
       }
     } else if (!objectiveOnly && isFullReplay && !priorHeading && !resolvedBroadcast && (!ev.explicitDates || ev.explicitDates.length === 0)) {
       const paired = pairReplayToBroadcast({

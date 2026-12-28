@@ -500,6 +500,7 @@
     };
     const standaloneEdit = edit => Boolean(edit?.agentStandaloneLocked || edit?.matchStatus === "standalone");
     const inferredEdit = edit => !standaloneEdit(edit) && edit?.matchStatus === "inferred";
+    const inferredBroadcast = b => Boolean(b?.uploadDateInferred);
     const editLabel = (edit, label = "YouTube 편집본") => standaloneEdit(edit)
       ? label + " · 단독 영상"
       : (inferredEdit(edit) ? label + " · 추정 원방송" : label);
@@ -3795,7 +3796,9 @@
           const storyRule = copy.isWutheringStory ? storyRuleForBroadcast(b) : null;
           const storyShort = storyRule?.shortLabel || "";
           const storyCat = storyRule?.category || primaryStoryCategory;
-          const rowDateSub = storyShort && state.category !== storyCat ? `방송 · ${storyShort}` : "방송일";
+          const rowDateSub = inferredBroadcast(b)
+            ? (storyShort && state.category !== storyCat ? `업로드일 추정 · ${storyShort}` : "업로드일 추정")
+            : (storyShort && state.category !== storyCat ? `방송 · ${storyShort}` : "방송일");
           const repScene=V.representativeScene(b,"");
           const rawPlayUrl=(useYoutubeReplay?target?.playbackStatus!=="restricted":isAccessibleChzzkVod(target))?target?.url:null;
           const segSeekSec=Number.isFinite(copy.segmentSeekSec)&&copy.segmentSeekSec>=60?Math.floor(copy.segmentSeekSec):null;
@@ -4798,7 +4801,7 @@
       $("selection-label").textContent=scopeLabel()||"살펴보는 방송";
       $("selected-meta").textContent=targetInfo.kind==="youtube_edit"&&activeYtTarget
         ? (V.describeEditDate?V.describeEditDate(activeYtTarget).detailLabel:dateLong(b.time))
-        : [`방송 ${dateLong(b.time)}`,primaryCat||actLabel].filter(Boolean).join(" · ");
+        : [`방송 ${dateLong(b.time)}${inferredBroadcast(b) ? " (업로드일 추정)" : ""}`,primaryCat||actLabel].filter(Boolean).join(" · ");
       const selCleanTitle=(targetInfo.kind==="youtube_edit"&&activeYtTarget?.title)?stripChannelPrefix(activeYtTarget.title):stripChannelPrefix(copy.title);
       $("selected-title").textContent=selCleanTitle;
       const contextWhy=cleanBroadcastWhy(V.conciseWatchContext(b,copy,model.eventMap),selCleanTitle);
@@ -5247,7 +5250,7 @@
         : "선택한 방송";
       meta.append(
         el("span", "spotlight-kicker" + (copy.contextualSegment?.partIndex ? " is-matched-part" : ""), kickerText),
-        el("span", "", `방송 ${dateLong(b.time)}`)
+        el("span", "", `방송 ${dateLong(b.time)}${inferredBroadcast(b) ? " (업로드일 추정)" : ""}`)
       );
       const ctxCat = (state.category && V.hasCategory(b, state.category))
         ? V.categoryLabel(state.category)

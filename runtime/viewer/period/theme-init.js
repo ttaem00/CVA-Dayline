@@ -2,16 +2,19 @@
 (() => {
   const root = document.documentElement;
   const key = root.dataset.themeKey || "cva-dayline-theme";
-  let theme = "dark";
+  const rawDefault = (root.dataset.defaultTheme || "").toLowerCase();
+  let theme = rawDefault === "dark"
+    ? "dark"
+    : (rawDefault === "system" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   try {
     const stored = localStorage.getItem(key);
     if (stored === "light" || stored === "dark") theme = stored;
   } catch {}
   const apply = (next) => {
-    theme = next === "light" ? "light" : "dark";
+    theme = next === "dark" ? "dark" : "light";
     root.dataset.theme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "dark" ? "#141D2B" : "#FAF7EF");
+    if (meta) meta.setAttribute("content", theme === "dark" ? (root.dataset.themeColorDark || "#15181e") : (root.dataset.themeColorLight || "#ffb44b"));
   };
   apply(theme);
   const activateFonts = () => {

@@ -102,6 +102,7 @@ function usage() {
   cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
   cva-dayline score-export --workspace <dir> [--months 12] [--out <diagnostics.json>]
   cva-dayline score-apply --workspace <dir> --input <scoring-profile.json> [--no-recompute]
+  cva-dayline skin --workspace <dir> [--list-presets] [--preset <id>] [--accent <#RRGGBB>] [--surface-tint <#RRGGBB|none>] [--default-theme light|dark|system] [--radius sharp|balanced|soft|bubble] [--density compact|comfortable|airy] [--icon-style duotone|line|soft-chip] [--hero-pattern sunburst|sparkles|notebook|minimal] [--reset]
   cva-dayline vodmatch-vtt --workspace <dir> [--months 12] [--max-edits 80] [--max-replays 120] [--incremental] [--soft-fail]
   cva-dayline vodmatch-export --workspace <dir> [--months 12] [--fetch-subtitles] [--out <candidates.json>]
   cva-dayline vodmatch-apply --workspace <dir> --input <matches.json>
@@ -773,6 +774,30 @@ async function main() {
   if (command === 'collab-find') {
     const { runCollabFindCli } = await import('../src/free-slot-finder.mjs');
     const res = await runCollabFindCli(workspace, flags);
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (command === 'skin') {
+    const { applyWorkspaceSkin, getWorkspaceSkin, listSkinPresets } = await import('../src/skin.mjs');
+    if (flags['list-presets']) {
+      console.log(JSON.stringify({ ok: true, presets: await listSkinPresets() }, null, 2));
+      return;
+    }
+    const patch = {
+      ...(flags.preset !== undefined ? { preset: flags.preset } : {}),
+      ...(flags.accent !== undefined ? { accentColor: flags.accent } : {}),
+      ...(flags['surface-tint'] !== undefined ? { surfaceTint: flags['surface-tint'] } : {}),
+      ...(flags['default-theme'] !== undefined ? { defaultTheme: flags['default-theme'] } : {}),
+      ...(flags.radius !== undefined ? { radius: flags.radius } : {}),
+      ...(flags.density !== undefined ? { density: flags.density } : {}),
+      ...(flags['icon-style'] !== undefined ? { iconStyle: flags['icon-style'] } : {}),
+      ...(flags['hero-pattern'] !== undefined ? { heroPattern: flags['hero-pattern'] } : {}),
+      ...(flags.reset ? { reset: true } : {}),
+    };
+    const res = Object.keys(patch).length > 0
+      ? await applyWorkspaceSkin(workspace, patch)
+      : await getWorkspaceSkin(workspace);
     console.log(JSON.stringify(res, null, 2));
     return;
   }

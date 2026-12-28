@@ -705,25 +705,51 @@ export async function extractAndSaveActivities(store, {
       storyByCat.get(category).push({ broadcast: b, title, cue });
     }
   }
+  const isCrossYearSameMonth = (startA, startB) => Boolean(
+    startA && startB && startA.slice(0, 4) !== startB.slice(0, 4) && startA.slice(5, 7) === startB.slice(5, 7),
+  );
+  const formatSeasonMonthSuffixes = (startDates) => {
+    const months = startDates.map((d) => Number(String(d || '').slice(5, 7)));
+    const years = startDates.map((d) => String(d || '').slice(2, 4));
+    const hasDuplicateMonth = new Set(months).size < months.length;
+    const hasMultipleYears = new Set(years).size > 1;
+    return startDates.map((_d, idx) => {
+      const m = months[idx];
+      const yy = years[idx];
+      return (hasDuplicateMonth && hasMultipleYears) ? `${yy}.${m}월` : `${m}월`;
+    });
+  };
   for (const [category, parts] of storyByCat) {
-    const sessions = [];
+    const rawSessions = [];
     let series;
     for (const part of parts) {
       const previous = series?.at(-1);
-      const gap = previous && (Date.parse(part.broadcast.date) - Date.parse(previous.broadcast.date)) / 86400000;
+      const gap = previous ? (Date.parse(part.broadcast.date) - Date.parse(previous.broadcast.date)) / 86400000 : Infinity;
       if (!series || gap >= 90) {
         if (part.cue !== 'anchor') continue;
         series = [];
-        sessions.push(series);
+        rawSessions.push(series);
       } else if (part.cue !== 'anchor' && gap > 30) continue;
       series.push(part);
-      if (/엔딩(?!까지|을 향해)|에필로그|완결|폐장/.test(part.title)) series = null;
     }
-    const campaigns = sessions.filter(group => new Set(group.map(p => p.broadcast.date)).size >= 2);
+    const qualifiedRaw = rawSessions.filter(group => new Set(group.map(p => p.broadcast.date)).size >= 2);
+    const campaigns = [];
+    for (const group of qualifiedRaw) {
+      const prev = campaigns.at(-1);
+      if (prev) {
+        const gapDays = (Date.parse(group[0].broadcast.date) - Date.parse(prev.at(-1).broadcast.date)) / 86400000;
+        if (gapDays < 90 && !isCrossYearSameMonth(prev[0].broadcast.date, group[0].broadcast.date)) {
+          prev.push(...group);
+          continue;
+        }
+      }
+      campaigns.push([...group]);
+    }
+    const monthSuffixes = formatSeasonMonthSuffixes(campaigns.map(group => group[0].broadcast.date));
     for (const [index, group] of campaigns.entries()) {
       const suffix = index ? ':' + group[0].broadcast.date : '';
       const id = makeActivityId('story', 'story:' + category.toLowerCase() + suffix);
-      const title = category + ' 스토리' + (campaigns.length > 1 ? ' (' + group[0].broadcast.date + ')' : '');
+      const title = category + ' 스토리' + (campaigns.length > 1 ? ` (${monthSuffixes[index]})` : '');
       const cluster = ensureCluster(id, title, 'story', category);
       for (const p of group) addBroadcastMember(cluster, p.broadcast, p.title.slice(0, 120));
     }
@@ -772,7 +798,7 @@ export async function extractAndSaveActivities(store, {
       const spanDays = (Date.parse(`${dates.at(-1)}T00:00:00Z`) - Date.parse(`${dates[0]}T00:00:00Z`)) / 86_400_000 + 1;
       return spanDays <= 45;
     });
-    const isMultiBurstAnnual = eligibleSpanBursts.length >= 3 && allDates.length <= maxRecurringDates;
+    const isMultiBurstAnnual = eligibleSpanBursts.length >= 2 && allDates.length <= maxRecurringDates;
     const qualified = isMultiBurstAnnual
       ? eligibleSpanBursts
       : eligibleSpanBursts.filter((dates) => {
@@ -788,25 +814,43 @@ export async function extractAndSaveActivities(store, {
           || (!sharedProgram(ts) && /(?:엔딩|진엔딩|스피드런|클리어\s*도전|하드코어.*도전|보스.*도전|모드\s*도전|조립\s*도전|\d+\s*성\s*도전|업보\s*청산\s*도전|본편|\bDLC\b)/i.test(ts));
       }));
 
-    if (qualified.length >= 3) {
-      const qDates = new Set(qualified.flat());
-      const qBroadcasts = sorted.filter((b) => qDates.has(b.date));
-      const uniqueKeys = [...new Set(qBroadcasts.map((b) => b.broadcastKey))];
+    // Merge bursts separated by <90d unless they collide on the same calendar month across years (e.g. 25.12월 vs 26.12월).
+    const mergedBursts = [];
+    for (const qDates of qualified) {
+      const prev = mergedBursts.at(-1);
+      if (prev) {
+        const gapDays = (Date.parse(`${qDates[0]}T00:00:00Z`) - Date.parse(`${prev.at(-1)}T00:00:00Z`)) / 86_400_000;
+        if (gapDays < 90 && !isCrossYearSameMonth(prev[0], qDates[0])) {
+          prev.push(...qDates);
+          continue;
+        }
+      }
+      mergedBursts.push([...qDates]);
+    }
+    const allQualifiedDates = new Set(mergedBursts.flat());
+    const allQualifiedBroadcasts = sorted.filter((b) => allQualifiedDates.has(b.date));
+    // Evaluate story type once across the entire game so separate seasons never split into event + story.
+    const unifiedHasStoryCue = isStoryBurst(allQualifiedBroadcasts);
+    const hasCrossYearMonthCollision = mergedBursts.some((b, i) =>
+      mergedBursts.some((other, j) => j > i && isCrossYearSameMonth(b[0], other[0])),
+    );
+
+    if ((qualified.length >= 2 && mergedBursts.length === 1) || (mergedBursts.length >= 3 && !hasCrossYearMonthCollision)) {
+      const uniqueKeys = [...new Set(allQualifiedBroadcasts.map((b) => b.broadcastKey))];
       const coveredCount = uniqueKeys.filter((bk) => existingSeriesCoveredKeys.has(bk)).length;
       if (uniqueKeys.length > 0 && coveredCount / uniqueKeys.length >= 0.5) continue;
       const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
       if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
-      const hasStoryCue = isStoryBurst(qBroadcasts);
-      const id = makeActivityId(hasStoryCue ? 'story' : 'arc', `series:${gk}`);
-      const cluster = ensureCluster(id, entry.label, hasStoryCue ? 'story' : 'series', entry.label);
-      for (const b of qBroadcasts) addBroadcastMember(cluster, b, `${entry.label} 연간 시리즈`.slice(0, 120));
+      const id = makeActivityId(unifiedHasStoryCue ? 'story' : 'arc', `series:${gk}`);
+      const cluster = ensureCluster(id, entry.label, unifiedHasStoryCue ? 'story' : 'series', entry.label);
+      const roleNote = mergedBursts.length >= 3 ? `${entry.label} 연간 시리즈` : `${entry.label} 연속 진행`;
+      for (const b of allQualifiedBroadcasts) addBroadcastMember(cluster, b, roleNote.slice(0, 120));
       continue;
     }
 
-    const burstMonths = qualified.map((d) => Number(d[0].slice(5, 7)));
-    const hasDuplicateMonth = new Set(burstMonths).size < burstMonths.length;
-    for (let qIdx = 0; qIdx < qualified.length; qIdx += 1) {
-      const qDates = new Set(qualified[qIdx]);
+    const monthLabels = formatSeasonMonthSuffixes(mergedBursts.map((d) => d[0]));
+    for (let qIdx = 0; qIdx < mergedBursts.length; qIdx += 1) {
+      const qDates = new Set(mergedBursts[qIdx]);
       const qBroadcasts = sorted.filter((b) => qDates.has(b.date));
       const uniqueKeys = [...new Set(qBroadcasts.map((b) => b.broadcastKey))];
       const coveredCount = uniqueKeys.filter((bk) => existingSeriesCoveredKeys.has(bk)).length;
@@ -814,14 +858,10 @@ export async function extractAndSaveActivities(store, {
       // Also avoid duplicating protected tournament/server/collab/story clusters.
       const protectedHit = uniqueKeys.filter((bk) => protectedBroadcastSets.some((s) => s.has(bk))).length;
       if (uniqueKeys.length > 0 && protectedHit / uniqueKeys.length >= 0.5) continue;
-      const hasStoryCue = isStoryBurst(qBroadcasts);
-      const seasonMonth = burstMonths[qIdx];
-      const seasonYearShort = qualified[qIdx][0].slice(2, 4);
-      const suffix = qualified.length > 1 ? `:${qualified[qIdx][0]}` : '';
-      const id = makeActivityId(hasStoryCue ? 'story' : 'arc', `series:${gk}${suffix}`);
-      const monthLabel = hasDuplicateMonth ? `${seasonYearShort}.${seasonMonth}월` : `${seasonMonth}월`;
-      const title = qualified.length > 1 ? `${entry.label} (${monthLabel})` : entry.label;
-      const cluster = ensureCluster(id, title, hasStoryCue ? 'story' : 'series', entry.label);
+      const suffix = mergedBursts.length > 1 ? `:${mergedBursts[qIdx][0]}` : '';
+      const id = makeActivityId(unifiedHasStoryCue ? 'story' : 'arc', `series:${gk}${suffix}`);
+      const title = mergedBursts.length > 1 ? `${entry.label} (${monthLabels[qIdx]})` : entry.label;
+      const cluster = ensureCluster(id, title, unifiedHasStoryCue ? 'story' : 'series', entry.label);
       for (const b of qBroadcasts) addBroadcastMember(cluster, b, `${entry.label} 연속 진행`.slice(0, 120));
     }
   }

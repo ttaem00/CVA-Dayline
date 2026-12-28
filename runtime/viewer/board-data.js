@@ -143,6 +143,7 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   const artworkKey = ds ? 'ds:artwork' : 'http:game-artwork';
   const recordsKey = ds ? 'ds:records:' + month : 'http:records' + query;
   const archiveKey = ds ? 'ds:archive:' + month : 'http:archive/month' + query;
+  const obsKey = 'http:observations' + query;
 
   const loadSchedule = () => ds
     ? cachedCall(scheduleKey, refresh, () => ds.fetchSchedule().then(p => {
@@ -199,7 +200,7 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
       schedule: loadSchedule(),
       artwork: loadArtwork(refresh),
       records: loadRecords(refresh),
-      observations: loadObs(refresh),
+      observations: loadObs(refresh || isCurrentOrFutureMonth ? refresh : false),
       archive: loadArchive(refresh)
     };
     keys = Object.keys(requests);

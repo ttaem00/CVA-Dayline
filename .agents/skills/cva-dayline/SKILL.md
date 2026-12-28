@@ -93,8 +93,13 @@ node "CLI" recap --workspace "W" --chzzk "<치지직주소>" --youtube "<본채�
    ```
 4. 필요 시 증분 묶음(`curate-export --incremental --max-broadcasts 25 --max-edits 30 --after ...`)으로 마무리하고 `recap --workspace "W" --existing`으로 재집계한다.
 
-### 5단계: 5개 화면 실확인 및 선택 안내
-실제 브라우저에서 `links.calendar`(상단 원형 아바타·채널 아이콘·주간/월간 달력·`달력 구독` 모달), `links.search`, `/cafe.html`, `links.period`(`#recap-stage-banner` 6 KPI·13개월 키워드·Top 6 실제 게임·`#map-events`·`#atlas-spotlight`), `links.timeline` 5개 화면과 콘솔/CSP 오류 `0건`을 확인한다.
+### 5단계: 채널 스킨(선택), 5개 화면 실확인 및 선택 안내
+- 스트리머 분위기에 맞춘 톤앤매너가 필요하면 `web/*.css`를 직접 수정하지 말고 선언형 스킨 CLI를 사용한다(라이트/다크 WCAG `>= 4.5:1` 명도 대비 자동 클램핑, 템플릿 업그레이드 후 보존):
+  ```sh
+  node "CLI" skin --workspace "W" --list-presets
+  node "CLI" skin --workspace "W" --preset ocean-breeze --accent "#0284c7" --default-theme light --radius soft --density comfortable --icon-style line --hero-pattern sparkles
+  ```
+- 실제 브라우저에서 `links.calendar`(상단 원형 아바타·채널 아이콘·주간/월간 달력·`달력 구독` 모달), `links.search`, `/cafe.html`, `links.period`(`#recap-stage-banner` 6 KPI·13개월 키워드·Top 6 실제 게임·`#map-events`·`#atlas-spotlight`), `links.timeline` 5개 화면과 콘솔/CSP 오류 `0건`을 확인한다.
 
 실제 수집 범위·누락 가능성·`warnings`·연결/추정/보류 수를 짧게 알린 뒤 아래 두 선택만 각각 묻는다(답이 없으면 둘 다 보류):
 > “① Windows 바탕화면에 이 달력을 설치할까요? ② 새 방송을 자동으로 갱신할까요? 둘 다, 하나만, 지금은 안 함 중 고를 수 있어요.”

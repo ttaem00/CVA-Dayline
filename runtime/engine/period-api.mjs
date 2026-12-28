@@ -56,7 +56,7 @@ function sortSegmentsChronologically(list) {
     .map(x => x.seg);
 }
 
-const PERIOD_PARAMS = new Set(['from', 'end', 'months', 'broadcast']);
+const PERIOD_PARAMS = new Set(['from', 'end', 'to', 'months', 'broadcast']);
 
 function safeJsonParse(raw, fallback) {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -661,7 +661,10 @@ export function periodQueryOptions(params) {
     }
   }
   const from = params.has('from') ? isoDate(params.get('from'), 'FROM') : null;
-  const end = params.has('end') ? isoDate(params.get('end'), 'END') : null;
+  const endRaw = params.has('end') ? isoDate(params.get('end'), 'END') : null;
+  const toRaw = params.has('to') ? isoDate(params.get('to'), 'END') : null;
+  if (endRaw && toRaw && endRaw !== toRaw) throw new Error('INVALID_PERIOD_QUERY');
+  const end = endRaw || toRaw;
   if (from && end && from > end) throw new Error('INVALID_PERIOD_RANGE');
   let defaultMonths = 3;
   if (params.has('months')) {
@@ -2441,6 +2444,9 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
           ...(curation.scoreSnapshot.components ? { components: curation.scoreSnapshot.components } : {})
         }
       } : {}),
+      ...(record.clockKnown === false ? { clockKnown: false } : {}),
+      ...(record.uploadDateInferred === true ? { uploadDateInferred: true } : {}),
+      ...(record.recoveredFromDeletedChzzk === true || record.source === 'youtube_replay' ? { reconstructed: true } : {}),
       ...(curation?.isKey ? { selectionReview: { status: 'approved', sceneIds: scenes.map(s => s.id) } } : {}),
       ...(thumbnail ? { thumbnail } : {}),
       ...(vodThumbnail ? { vodThumbnail } : {}),
@@ -2629,6 +2635,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
           ...(stCur.scoreSnapshot.components ? { components: stCur.scoreSnapshot.components } : {})
         }
       } : {}),
+      ...(v.uploadDateInferred === true || (!v.broadcastStartAt && !explicitDates.length && !relDates.length) ? { clockKnown: false, uploadDateInferred: true, reconstructed: true } : {}),
       ...(v.thumbnailUrl ? { thumbnail: { rightsStatus: 'public-cdn', sourceUrl: v.thumbnailUrl, sourceIds: [repSourceId] } } : {}),
       ...(stGameChapters.length ? { gameChapters: stGameChapters } : {}),
       links: {

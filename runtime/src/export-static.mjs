@@ -11,7 +11,7 @@ import { loadSharedEngine } from './deps.mjs';
 import { setOrInsertMetaTag, syncWorkspaceViewerAssets, writeChannelPackFiles } from './init.mjs';
 import { hashWithdrawnKey, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
-const HEAD_BOOT_CSP_HASH = "'sha256-LigMDjtd2uamhIJwYzkXHEWOS4OnhKxiypU00wTcL50='";
+const HEAD_BOOT_CSP_HASH = "'sha256-qVPwHZhmnvu2C+6Lt0ckm+diNnOsGxhEFFc/zFDPU58='";
 const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none';`;
 
 function normalizeBasePath(value = '') {
@@ -601,6 +601,10 @@ export async function exportStaticSite({
       const scoringProfile = existsSync(scoringPath)
         ? await readFile(scoringPath, 'utf8').then(JSON.parse)
         : null;
+      const skinPath = join(paths.channelPackDir, 'skin.json');
+      const skin = existsSync(skinPath)
+        ? await readFile(skinPath, 'utf8').then(JSON.parse)
+        : null;
       const { meetServiceRoot } = await import(pathToFileURL(join(engine.layout.viewerTemplateDir, 'meet/service-address.js')).href);
       meetServiceUrl = meetServiceRoot(streamer.meetServiceUrl)?.href;
       channelPack = engine.channelPackLib.normalizeChannelPack({
@@ -609,6 +613,7 @@ export async function exportStaticSite({
         taxonomy,
         curation,
         ...(scoringProfile ? { scoringProfile } : {}),
+        ...(skin ? { skin } : {}),
       });
     }
 
@@ -830,6 +835,7 @@ export async function exportStaticSite({
           ...r,
           ...engine.archiveApi.sanitizePublicRecordDetails(details),
           clockKnown: details.clockKnown !== false,
+          ...(details.uploadDateInferred === true ? { uploadDateInferred: true } : {}),
           ...(details.recoveredFromDeletedChzzk || r.source === 'youtube_replay' ? { reconstructed: true } : {}),
           visual,
           links: stripWithdrawnFromRecordLinks(details.links || [], withdrawnKeys),

@@ -1698,3 +1698,167 @@ export async function recoverPublicHistoryReplayLinks(store, {youtubeVodChannelI
     return {inferredCount};
   });
 }
+
+// Fill pre-history gaps before the earliest Chzzk/history record using unlinked dedicated
+// replay-channel uploads so calendar and period views are not blank for earlier months.
+// Every record without a verified player clock is explicitly marked approximate/inferred.
+export async function recoverPreHistoryDedicatedReplays(store, {
+  youtubeVodChannelId,
+  from,
+  end,
+  maxExplicitLookbackDays = 370,
+  nowMs = Date.now(),
+  nowIso = new Date(nowMs).toISOString(),
+} = {}) {
+  if (!youtubeVodChannelId) return { recoveredCount: 0, recoveredDates: [], inferredUploadDateCount: 0 };
+  const todayKst = toKstDate(nowMs);
+  const earliestRow = await store.DB.prepare(
+    `SELECT MIN(local_date) AS min_date FROM broadcast_records
+     WHERE source <> 'youtube_replay'
+       AND COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1`,
+  ).first();
+  const earliestPrimaryDate = earliestRow?.min_date ? String(earliestRow.min_date) : null;
+
+  const { results: replayRows } = await store.DB.prepare(`
+    SELECT video_id, channel_id, title, published_on, metadata_json, match_status, playback_status
+    FROM dayline_archive_videos v
+    WHERE platform = 'youtube'
+      AND video_kind = 'youtube_full_replay'
+      AND channel_id = ?
+      AND playback_status = 'playable'
+      AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1
+      AND NOT EXISTS (SELECT 1 FROM cva_dayline_availability_state a
+        WHERE a.video_key = 'youtube:' || v.video_id AND a.availability_status = 'withdrawn')
+      AND NOT EXISTS (SELECT 1 FROM dayline_archive_relations r
+        WHERE r.platform = 'youtube' AND r.video_id = v.video_id AND r.relation = 'broadcast_replay')
+      AND NOT EXISTS (SELECT 1 FROM dayline_curations c
+        WHERE c.broadcast_key = 'record:youtube_replay:' || v.video_id
+          AND (c.manager_locked OR c.withdrawn OR c.curation_source = 'manager'))
+    ORDER BY published_on ASC, video_id ASC
+  `).bind(youtubeVodChannelId).all();
+  if (!replayRows?.length) return { recoveredCount: 0, recoveredDates: [], inferredUploadDateCount: 0 };
+
+  const existingRecRes = await store.DB.prepare(
+    `SELECT source, record_id, local_date FROM broadcast_records WHERE COALESCE(json_extract(details_json, '$.withdrawn'), 0) <> 1`,
+  ).all();
+  const existingPrimaryDates = new Set(
+    (existingRecRes.results || []).filter((r) => r.source !== 'youtube_replay').map((r) => String(r.local_date || '')).filter(Boolean),
+  );
+  const existingReplayIds = new Set(
+    (existingRecRes.results || []).filter((r) => r.source === 'youtube_replay').map((r) => String(r.record_id || '')),
+  );
+
+  let recoveredCount = 0;
+  let inferredUploadDateCount = 0;
+  const recoveredDates = [];
+
+  for (const row of replayRows) {
+    const id = String(row.video_id || '');
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id) || existingReplayIds.has(id)) continue;
+    let meta = {};
+    try { meta = JSON.parse(row.metadata_json || '{}'); } catch { continue; }
+    if (meta.channelId && meta.channelId !== youtubeVodChannelId) continue;
+    if (meta.managerLocked || meta.agentStandaloneLocked || meta.withdrawn || meta.isShort) continue;
+    if (row.match_status === 'held') continue;
+    const title = String(row.title || '');
+    if (isOffStreamReplayTitle(title)) continue;
+    if (/(?:합본|모음집|총집편|하이라이트|몰아보기|편집본)/u.test(title)) continue;
+    const dur = Number(meta.durationSeconds || 0);
+    if (dur > 0 && dur < 600) continue;
+
+    const pubOn = row.published_on ? String(row.published_on) : (meta.publishedOn ? String(meta.publishedOn) : '');
+    const explicitDates = parseExplicitOfficialReplayDates(title, pubOn);
+    let chosenDate = '';
+    let uploadDateInferred = false;
+    let evidence = '';
+    if (explicitDates.length === 1) {
+      const ed = explicitDates[0];
+      const lagDays = pubOn ? Math.round((Date.parse(`${pubOn}T00:00:00Z`) - Date.parse(`${ed}T00:00:00Z`)) / DAY_MS) : 0;
+      if (Number.isFinite(lagDays) && lagDays >= 0 && lagDays <= maxExplicitLookbackDays) {
+        chosenDate = ed;
+        evidence = 'explicit_official_replay_date';
+      }
+    }
+    if (!chosenDate && explicitDates.length === 0 && pubOn && /^\d{4}-\d{2}-\d{2}$/.test(pubOn)) {
+      chosenDate = pubOn;
+      uploadDateInferred = true;
+      evidence = 'inferred_prehistory_replay_upload_date';
+    }
+    if (!chosenDate || (todayKst && chosenDate > todayKst)) continue;
+    if (earliestPrimaryDate && chosenDate >= earliestPrimaryDate) continue;
+    if ((from && chosenDate < from) || (end && chosenDate > end)) continue;
+    if (existingPrimaryDates.has(chosenDate)) continue;
+    if (await isKeyWithdrawnByHash(store.DB, [id, `youtube:${id}`, `youtube_replay:${id}`, `record:youtube_replay:${id}`])) {
+      continue;
+    }
+
+    const startMs = Date.parse(`${chosenDate}T00:00:00+09:00`);
+    const clampedDur = dur > 0 ? Math.min(dur, 86399) : 0;
+    const endMs = clampedDur > 0 ? Math.min(nowMs, startMs + clampedDur * 1000) : startMs;
+    const startAt = toKstIso(startMs);
+    const endAt = toKstIso(endMs);
+    const url = meta.url || `https://www.youtube.com/watch?v=${id}`;
+    const details = {
+      broadcastId: `record:youtube_replay:${id}`,
+      broadcastStartAt: null,
+      recoveredFromDeletedChzzk: true,
+      clockKnown: false,
+      startApproximate: true,
+      durationKnown: dur > 0,
+      knownDurationSeconds: dur > 0 ? dur : null,
+      verificationStatus: 'inferred',
+      reconstructedFrom: 'youtube_replay',
+      ...(uploadDateInferred ? { uploadDateInferred: true } : {}),
+      links: [{ kind: 'youtube', url, title, relation: 'broadcast_replay' }],
+    };
+
+    await store.DB.prepare(`
+      INSERT INTO broadcast_records
+        (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
+      VALUES ('youtube_replay', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source, record_id) DO NOTHING
+    `).bind(
+      id,
+      chosenDate,
+      startAt,
+      endAt,
+      endMs,
+      title,
+      meta.category || '',
+      JSON.stringify({ content: 'auto', type: 'auto', accent: 'auto' }),
+      JSON.stringify(details),
+      nowIso,
+    ).run();
+
+    await store.DB.prepare(`
+      INSERT INTO dayline_archive_relations
+        (platform, video_id, local_date, relation, source_url, evidence)
+      VALUES ('youtube', ?, ?, 'broadcast_replay', ?, ?)
+      ON CONFLICT(platform, video_id, local_date, relation) DO NOTHING
+    `).bind(id, chosenDate, url, evidence).run();
+
+    const nextStatus = uploadDateInferred ? 'inferred' : 'verified_broadcast';
+    const nextMeta = {
+      ...meta,
+      matchStatus: nextStatus,
+      matchProof: evidence,
+      ...(uploadDateInferred ? { uploadDateInferred: true, inferredBroadcastDate: chosenDate } : { verifiedBroadcastDate: meta.verifiedBroadcastDate || chosenDate }),
+      broadcastDates: [...new Set([...(Array.isArray(meta.broadcastDates) ? meta.broadcastDates : []), chosenDate])].sort(),
+    };
+    await store.DB.prepare(`
+      UPDATE dayline_archive_videos
+      SET match_status = ?, metadata_json = ?
+      WHERE platform = 'youtube' AND video_id = ?
+        AND COALESCE(json_extract(metadata_json, '$.managerLocked'), 0) <> 1
+    `).bind(nextStatus, JSON.stringify(nextMeta), id).run();
+
+    recoveredCount += 1;
+    if (uploadDateInferred) inferredUploadDateCount += 1;
+    recoveredDates.push(chosenDate);
+  }
+
+  if (recoveredCount > 0) {
+    await store.DB.prepare(`UPDATE dayline_archive_state SET version = version + 1 WHERE id = 1`).run().catch(() => {});
+  }
+  return { recoveredCount, inferredUploadDateCount, recoveredDates: [...new Set(recoveredDates)].sort() };
+}

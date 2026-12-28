@@ -1,5 +1,574 @@
 const RAW_CHANNEL_PACK = globalThis.DAYLINE_CHANNEL_PACK ?? (await import('./pack-data.js')).default;
 
+export const SKIN_PRESETS = Object.freeze({
+  default: Object.freeze({
+    id: 'default',
+    label: '기본 웜 앰버',
+    accentColor: '#9b4315',
+    surfaceTint: '',
+    defaultTheme: 'light',
+    radius: 'balanced',
+    density: 'comfortable',
+    iconStyle: 'duotone',
+    heroPattern: 'sunburst',
+  }),
+  'warm-amber': Object.freeze({
+    id: 'warm-amber',
+    label: '웜 앰버',
+    accentColor: '#c96408',
+    surfaceTint: '#f6d59e',
+    defaultTheme: 'light',
+    radius: 'balanced',
+    density: 'comfortable',
+    iconStyle: 'duotone',
+    heroPattern: 'sunburst',
+  }),
+  'ocean-breeze': Object.freeze({
+    id: 'ocean-breeze',
+    label: '오션 브리즈',
+    accentColor: '#0284c7',
+    surfaceTint: '#c9e9fb',
+    defaultTheme: 'light',
+    radius: 'soft',
+    density: 'comfortable',
+    iconStyle: 'line',
+    heroPattern: 'sparkles',
+  }),
+  'forest-mint': Object.freeze({
+    id: 'forest-mint',
+    label: '포레스트 민트',
+    accentColor: '#059669',
+    surfaceTint: '#ccefe2',
+    defaultTheme: 'light',
+    radius: 'soft',
+    density: 'comfortable',
+    iconStyle: 'soft-chip',
+    heroPattern: 'notebook',
+  }),
+  'berry-rose': Object.freeze({
+    id: 'berry-rose',
+    label: '베리 로즈',
+    accentColor: '#be185d',
+    surfaceTint: '#f7d5e4',
+    defaultTheme: 'light',
+    radius: 'bubble',
+    density: 'airy',
+    iconStyle: 'soft-chip',
+    heroPattern: 'sparkles',
+  }),
+  'violet-night': Object.freeze({
+    id: 'violet-night',
+    label: '바이올렛 나이트',
+    accentColor: '#7c3aed',
+    surfaceTint: '#d8cef9',
+    defaultTheme: 'dark',
+    radius: 'soft',
+    density: 'comfortable',
+    iconStyle: 'duotone',
+    heroPattern: 'sparkles',
+  }),
+  'monochrome-ink': Object.freeze({
+    id: 'monochrome-ink',
+    label: '모노크롬 잉크',
+    accentColor: '#334155',
+    surfaceTint: '#dbe2ec',
+    defaultTheme: 'light',
+    radius: 'sharp',
+    density: 'compact',
+    iconStyle: 'line',
+    heroPattern: 'minimal',
+  }),
+});
+
+const SKIN_DEFAULT_THEMES = new Set(['light', 'dark', 'system']);
+const SKIN_RADII = new Set(['sharp', 'balanced', 'soft', 'bubble']);
+const SKIN_DENSITIES = new Set(['compact', 'comfortable', 'airy']);
+const SKIN_ICON_STYLES = new Set(['duotone', 'line', 'soft-chip']);
+const SKIN_HERO_PATTERNS = new Set(['sunburst', 'sparkles', 'notebook', 'minimal']);
+
+function normalizeHexColor(raw, fallback = '') {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s || s === 'none' || s === 'auto') return fallback;
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  if (/^#[0-9a-f]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  return fallback;
+}
+
+function hexToRgb(hex) {
+  const h = normalizeHexColor(hex, '#808080').slice(1);
+  return [
+    parseInt(h.slice(0, 2), 16),
+    parseInt(h.slice(2, 4), 16),
+    parseInt(h.slice(4, 6), 16),
+  ];
+}
+
+function rgbToHex(r, g, b) {
+  const c = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${c(r)}${c(g)}${c(b)}`;
+}
+
+function mixRgb(rgbA, rgbB, weightB) {
+  const t = Math.max(0, Math.min(1, weightB));
+  return [
+    rgbA[0] + (rgbB[0] - rgbA[0]) * t,
+    rgbA[1] + (rgbB[1] - rgbA[1]) * t,
+    rgbA[2] + (rgbB[2] - rgbA[2]) * t,
+  ];
+}
+
+function rgbToHsl(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h;
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+  else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+  else h = ((rn - gn) / d + 4) / 6;
+  return [h, s, l];
+}
+
+function hslToRgb(h, s, l) {
+  if (s === 0) {
+    const v = l * 255;
+    return [v, v, v];
+  }
+  const hue2rgb = (p, q, t) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [
+    hue2rgb(p, q, h + 1 / 3) * 255,
+    hue2rgb(p, q, h) * 255,
+    hue2rgb(p, q, h - 1 / 3) * 255,
+  ];
+}
+
+function relativeLuminance(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  const lin = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function wcagContrastRatio(hexA, hexB) {
+  const la = relativeLuminance(hexA);
+  const lb = relativeLuminance(hexB);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+}
+
+function clampColorForContrast(baseHex, surfaces, { darken = true, minRatio = 4.65 } = {}) {
+  const [h, s, origL] = rgbToHsl(...hexToRgb(baseHex));
+  const sat = Math.min(0.88, Math.max(0.08, s));
+  const worstRatio = (hex) => Math.min(...surfaces.map((bg) => wcagContrastRatio(hex, bg)));
+  const startHex = rgbToHex(...hslToRgb(h, s, origL));
+  if (worstRatio(startHex) >= minRatio) return startHex;
+  let lo = darken ? 0.04 : origL;
+  let hi = darken ? origL : 0.96;
+  let best = darken ? '#111827' : '#f8fafc';
+  for (let i = 0; i < 18; i += 1) {
+    const mid = (lo + hi) / 2;
+    const cand = rgbToHex(...hslToRgb(h, sat, mid));
+    if (worstRatio(cand) >= minRatio) {
+      best = cand;
+      if (darken) lo = mid;
+      else hi = mid;
+    } else {
+      if (darken) hi = mid;
+      else lo = mid;
+    }
+  }
+  return best;
+}
+
+export function normalizePackSkin(raw = null) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const presetKey = typeof src.preset === 'string' && Object.hasOwn(SKIN_PRESETS, src.preset.trim().toLowerCase())
+    ? src.preset.trim().toLowerCase()
+    : 'default';
+  const preset = SKIN_PRESETS[presetKey];
+  const accentColor = normalizeHexColor(src.accentColor, preset.accentColor);
+  const hasExplicitTint = src.surfaceTint !== undefined;
+  const surfaceTint = hasExplicitTint
+    ? normalizeHexColor(src.surfaceTint, '')
+    : preset.surfaceTint;
+  const defaultTheme = SKIN_DEFAULT_THEMES.has(String(src.defaultTheme || '').trim().toLowerCase())
+    ? String(src.defaultTheme).trim().toLowerCase()
+    : preset.defaultTheme;
+  const radius = SKIN_RADII.has(String(src.radius || '').trim().toLowerCase())
+    ? String(src.radius).trim().toLowerCase()
+    : preset.radius;
+  const density = SKIN_DENSITIES.has(String(src.density || '').trim().toLowerCase())
+    ? String(src.density).trim().toLowerCase()
+    : preset.density;
+  const iconStyle = SKIN_ICON_STYLES.has(String(src.iconStyle || '').trim().toLowerCase())
+    ? String(src.iconStyle).trim().toLowerCase()
+    : preset.iconStyle;
+  const heroPattern = SKIN_HERO_PATTERNS.has(String(src.heroPattern || '').trim().toLowerCase())
+    ? String(src.heroPattern).trim().toLowerCase()
+    : preset.heroPattern;
+  return {
+    version: 1,
+    preset: presetKey,
+    accentColor,
+    surfaceTint,
+    defaultTheme,
+    radius,
+    density,
+    iconStyle,
+    heroPattern,
+  };
+}
+
+export function isDefaultPackSkin(raw = null) {
+  const s = normalizePackSkin(raw);
+  const d = SKIN_PRESETS.default;
+  return s.preset === 'default'
+    && s.accentColor === d.accentColor
+    && s.surfaceTint === d.surfaceTint
+    && s.defaultTheme === d.defaultTheme
+    && s.radius === d.radius
+    && s.density === d.density
+    && s.iconStyle === d.iconStyle
+    && s.heroPattern === d.heroPattern;
+}
+
+export function resolveAccessibleSkinPalette(raw = null) {
+  const skin = normalizePackSkin(raw);
+  const accentRgb = hexToRgb(skin.accentColor);
+  const tintRgb = skin.surfaceTint ? hexToRgb(skin.surfaceTint) : accentRgb;
+
+  const pageLight = rgbToHex(...mixRgb([252, 251, 249], tintRgb, skin.surfaceTint ? 0.14 : 0.05));
+  const paperLight = rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.05 : 0.02));
+  const softLight = rgbToHex(...mixRgb([244, 242, 239], tintRgb, skin.surfaceTint ? 0.24 : 0.11));
+  const lineLight = rgbToHex(...mixRgb([214, 209, 202], tintRgb, skin.surfaceTint ? 0.28 : 0.15));
+  const lineSoftLight = rgbToHex(...mixRgb([232, 228, 222], tintRgb, skin.surfaceTint ? 0.22 : 0.11));
+
+  const pageDark = rgbToHex(...mixRgb([18, 23, 33], tintRgb, skin.surfaceTint ? 0.09 : 0.05));
+  const paperDark = rgbToHex(...mixRgb([25, 33, 47], tintRgb, skin.surfaceTint ? 0.10 : 0.06));
+  const softDark = rgbToHex(...mixRgb([36, 46, 63], tintRgb, skin.surfaceTint ? 0.13 : 0.08));
+  const lineDark = rgbToHex(...mixRgb([54, 67, 86], tintRgb, skin.surfaceTint ? 0.14 : 0.08));
+  const lineSoftDark = rgbToHex(...mixRgb([43, 55, 72], tintRgb, skin.surfaceTint ? 0.12 : 0.06));
+
+  const accentTextLight = clampColorForContrast(skin.accentColor, [pageLight, paperLight, softLight], { darken: true, minRatio: 4.7 });
+  const accentTextDark = clampColorForContrast(skin.accentColor, [pageDark, paperDark, softDark], { darken: false, minRatio: 4.7 });
+  const accentTextLightRgb = hexToRgb(accentTextLight);
+  const accentTextDarkRgb = hexToRgb(accentTextDark);
+
+  const accentFillLight = skin.accentColor;
+  const accentOnFillLight = wcagContrastRatio('#ffffff', accentFillLight) >= wcagContrastRatio('#18181b', accentFillLight) ? '#ffffff' : '#18181b';
+  const accentFillDark = clampColorForContrast(skin.accentColor, [paperDark], { darken: false, minRatio: 4.5 });
+  const accentOnFillDark = wcagContrastRatio('#141923', accentFillDark) >= wcagContrastRatio('#ffffff', accentFillDark) ? '#141923' : '#ffffff';
+
+  const accentSoftLight = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.16));
+  const accentSoftDark = rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.24));
+
+  const heroLightStart = rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.34 : 0.18));
+  const heroLightMid = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.20));
+  const heroLightEnd = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.34));
+  const heroDarkStart = rgbToHex(...mixRgb([20, 28, 42], accentRgb, 0.18));
+  const heroDarkMid = rgbToHex(...mixRgb([28, 37, 54], tintRgb, 0.14));
+  const heroDarkEnd = rgbToHex(...mixRgb([18, 25, 38], accentRgb, 0.24));
+
+  const heroInkLight = wcagContrastRatio('#1f2329', heroLightMid) >= 4.5 ? '#1f2329' : '#111827';
+  const heroInkSoftLight = clampColorForContrast('#444b55', [heroLightStart, heroLightMid, heroLightEnd], { darken: true, minRatio: 4.6 });
+
+  const radiusMap = {
+    sharp: { card: '8px', chip: '5px', btn: '6px', hero: '12px' },
+    balanced: { card: '16px', chip: '8px', btn: '10px', hero: '24px' },
+    soft: { card: '20px', chip: '12px', btn: '12px', hero: '28px' },
+    bubble: { card: '26px', chip: '999px', btn: '999px', hero: '32px' },
+  };
+  const densityMap = {
+    compact: { gap: '8px', pad: '10px 12px', headH: '58px' },
+    comfortable: { gap: '12px', pad: '14px 16px', headH: '64px' },
+    airy: { gap: '16px', pad: '18px 22px', headH: '72px' },
+  };
+
+  return {
+    skin,
+    active: !isDefaultPackSkin(skin),
+    light: {
+      page: pageLight,
+      paper: paperLight,
+      soft: softLight,
+      line: lineLight,
+      lineSoft: lineSoftLight,
+      accentText: accentTextLight,
+      accentTextRgb: accentTextLightRgb.map(Math.round).join(', '),
+      accentFill: accentFillLight,
+      accentOnFill: accentOnFillLight,
+      accentSoft: accentSoftLight,
+      heroStart: heroLightStart,
+      heroMid: heroLightMid,
+      heroEnd: heroLightEnd,
+      heroInk: heroInkLight,
+      heroInkSoft: heroInkSoftLight,
+      themeColor: rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.28)),
+      contrast: {
+        paper: wcagContrastRatio(accentTextLight, paperLight),
+        soft: wcagContrastRatio(accentTextLight, softLight),
+        onFill: wcagContrastRatio(accentOnFillLight, accentFillLight),
+      },
+    },
+    dark: {
+      page: pageDark,
+      paper: paperDark,
+      soft: softDark,
+      line: lineDark,
+      lineSoft: lineSoftDark,
+      accentText: accentTextDark,
+      accentTextRgb: accentTextDarkRgb.map(Math.round).join(', '),
+      accentFill: accentFillDark,
+      accentOnFill: accentOnFillDark,
+      accentSoft: accentSoftDark,
+      heroStart: heroDarkStart,
+      heroMid: heroDarkMid,
+      heroEnd: heroDarkEnd,
+      heroInk: '#f5f7fb',
+      heroInkSoft: '#c8d2e1',
+      themeColor: pageDark,
+      contrast: {
+        paper: wcagContrastRatio(accentTextDark, paperDark),
+        soft: wcagContrastRatio(accentTextDark, softDark),
+        onFill: wcagContrastRatio(accentOnFillDark, accentFillDark),
+      },
+    },
+    radius: radiusMap[skin.radius] || radiusMap.balanced,
+    density: densityMap[skin.density] || densityMap.comfortable,
+  };
+}
+
+export function buildSkinTokensCss(raw = null) {
+  const palette = resolveAccessibleSkinPalette(raw);
+  if (!palette.active) {
+    return '/* Default DAYLINE skin: no overrides applied. */\n';
+  }
+  const { light, dark, radius, density, skin } = palette;
+  return `/* Generated declarative DAYLINE skin tokens (preset: ${skin.preset}) */
+:root[data-skin-active="true"] {
+  --dl-accent: ${light.accentText};
+  --dl-accent-rgb: ${light.accentTextRgb};
+  --dl-accent-fill: ${light.accentFill};
+  --dl-accent-on-fill: ${light.accentOnFill};
+  --dl-accent-soft: ${light.accentSoft};
+  --dl-page: ${light.page};
+  --dl-paper: ${light.paper};
+  --dl-soft: ${light.soft};
+  --dl-line: ${light.line};
+  --dl-line-soft: ${light.lineSoft};
+  --dl-hero-start: ${light.heroStart};
+  --dl-hero-mid: ${light.heroMid};
+  --dl-hero-end: ${light.heroEnd};
+  --dl-hero-ink: ${light.heroInk};
+  --dl-hero-ink-soft: ${light.heroInkSoft};
+  --dl-radius-card: ${radius.card};
+  --dl-radius-chip: ${radius.chip};
+  --dl-radius-btn: ${radius.btn};
+  --dl-radius-hero: ${radius.hero};
+  --dl-gap: ${density.gap};
+  --dl-card-pad: ${density.pad};
+  --dl-head-h: ${density.headH};
+}
+:root[data-skin-active="true"][data-theme="dark"] {
+  --dl-accent: ${dark.accentText};
+  --dl-accent-rgb: ${dark.accentTextRgb};
+  --dl-accent-fill: ${dark.accentFill};
+  --dl-accent-on-fill: ${dark.accentOnFill};
+  --dl-accent-soft: ${dark.accentSoft};
+  --dl-page: ${dark.page};
+  --dl-paper: ${dark.paper};
+  --dl-soft: ${dark.soft};
+  --dl-line: ${dark.line};
+  --dl-line-soft: ${dark.lineSoft};
+  --dl-hero-start: ${dark.heroStart};
+  --dl-hero-mid: ${dark.heroMid};
+  --dl-hero-end: ${dark.heroEnd};
+  --dl-hero-ink: ${dark.heroInk};
+  --dl-hero-ink-soft: ${dark.heroInkSoft};
+}
+/* 1-2. Calendar (/) & Cafe Gate (/cafe.html) */
+:root[data-skin-active="true"] body.home,
+:root[data-skin-active="true"] body.cafe {
+  --page: var(--dl-page);
+  --paper: var(--dl-paper);
+  --tint: var(--dl-soft);
+  --border: var(--dl-line);
+  --accent: var(--dl-accent);
+  --warm: var(--dl-accent-soft);
+  --yellow: var(--dl-accent-soft);
+  --cham-orange: var(--dl-accent-fill);
+  --cham-accent-text: var(--dl-accent);
+  --canvas: var(--dl-page);
+  --surface: var(--dl-paper);
+  --surface-soft: var(--dl-soft);
+  --line: var(--dl-line);
+  --grid-line: var(--dl-line-soft);
+}
+:root[data-skin-active="true"] .mast header { min-height: var(--dl-head-h); }
+:root[data-skin-active="true"] .mast .brand b { color: var(--dl-accent); }
+:root[data-skin-active="true"] .mast .icon,
+:root[data-skin-active="true"] .mast .small { border-radius: var(--dl-radius-btn); }
+:root[data-skin-active="true"] .mast .wday,
+:root[data-skin-active="true"] .calendar-stage .sheet,
+:root[data-skin-active="true"] .calendar-stage .archive-result { border-radius: var(--dl-radius-card); }
+:root[data-skin-active="true"] .mast .wday { padding: var(--dl-card-pad); }
+:root[data-skin-active="true"] #week-grid { gap: var(--dl-gap); }
+:root[data-skin-active="true"] .calendar-stage .archive-search-submit,
+:root[data-skin-active="true"] .calendar-stage .archive-options-apply {
+  background: var(--dl-accent-fill);
+  color: var(--dl-accent-on-fill);
+  border-color: var(--dl-accent);
+}
+:root[data-skin-active="true"] .poster.is-default-skin {
+  background: linear-gradient(118deg, var(--dl-hero-start) 0%, var(--dl-hero-mid) 52%, var(--dl-hero-end) 100%);
+  border-radius: var(--dl-radius-hero);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .hero-heading { color: var(--dl-hero-ink); }
+:root[data-skin-active="true"] .poster.is-default-skin .hero-heading span,
+:root[data-skin-active="true"] .poster.is-default-skin .hero-desc { color: var(--dl-hero-ink-soft); }
+:root[data-skin-active="true"][data-skin-hero="minimal"] .poster.is-default-skin .sky { opacity: 0; }
+:root[data-skin-active="true"][data-skin-hero="sparkles"] .poster.is-default-skin .sun { opacity: 0; }
+:root[data-skin-active="true"][data-skin-hero="sparkles"] .poster.is-default-skin .waves { opacity: 0.25; }
+:root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .sky {
+  background-image: linear-gradient(to right, rgba(var(--dl-accent-rgb), 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(var(--dl-accent-rgb), 0.12) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+:root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .sun,
+:root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .clouds,
+:root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .waves,
+:root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .spark,
+:root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .sky i { opacity: 0; }
+:root[data-skin-active="true"][data-skin-icon="soft-chip"] .mast .icon,
+:root[data-skin-active="true"][data-skin-icon="soft-chip"] .icon-button,
+:root[data-skin-active="true"][data-skin-icon="soft-chip"] .mt-icon-btn {
+  background: var(--dl-accent-soft);
+  color: var(--dl-accent);
+  border-color: transparent;
+  border-radius: var(--dl-radius-chip);
+}
+:root[data-skin-active="true"][data-skin-icon="line"] .mast .icon,
+:root[data-skin-active="true"][data-skin-icon="line"] .icon-button,
+:root[data-skin-active="true"][data-skin-icon="line"] .mt-icon-btn {
+  background: transparent;
+  border-color: var(--dl-line);
+}
+/* 3. Period Explorer (/period/) */
+:root[data-skin-active="true"] body:has(#report) {
+  --bg: var(--dl-page);
+  --paper: var(--dl-paper);
+  --surface: var(--dl-paper);
+  --soft: var(--dl-soft);
+  --line: var(--dl-line);
+  --line-soft: var(--dl-line-soft);
+  --accent: var(--dl-accent);
+  --accent-soft: var(--dl-accent-soft);
+  --amber: var(--dl-accent-fill);
+  --focus: var(--dl-accent);
+}
+:root[data-skin-active="true"] body:has(#report) .header-inner { min-height: var(--dl-head-h); }
+:root[data-skin-active="true"] body:has(#report) .brand > strong > b { color: var(--dl-accent); }
+:root[data-skin-active="true"] body:has(#report) .header-nav-link.is-current {
+  background: var(--dl-accent-soft);
+  border-color: var(--dl-accent);
+  color: var(--dl-accent);
+}
+:root[data-skin-active="true"] body:has(#report) .recap-stage-banner,
+:root[data-skin-active="true"] body:has(#report) .explorer-hub,
+:root[data-skin-active="true"] body:has(#report) .atlas-spotlight { border-radius: var(--dl-radius-card); }
+/* 4. Timeline (/timeline/) */
+:root[data-skin-active="true"] body:has(#mt-app) {
+  --bg: var(--dl-page);
+  --stage-bg: var(--dl-soft);
+  --surface: var(--dl-paper);
+  --surface-soft: var(--dl-soft);
+  --surface-elev: var(--dl-paper);
+  --cream: var(--dl-soft);
+  --line: var(--dl-line);
+  --accent: var(--dl-accent);
+  --accent-rgb: var(--dl-accent-rgb);
+  --accent-soft: var(--dl-accent-soft);
+  --amber: var(--dl-accent-fill);
+  --review-peach: var(--dl-accent);
+}
+:root[data-skin-active="true"][data-theme="light"] .mt-header {
+  background: var(--dl-paper);
+  border-bottom-color: var(--dl-line);
+}
+:root[data-skin-active="true"] .mt-brand b { color: var(--dl-accent); }
+:root[data-skin-active="true"] .mt-nav-tab.is-current {
+  background: var(--dl-accent-soft);
+  border-color: var(--dl-accent);
+  color: var(--dl-accent);
+}
+/* 5. Collab Meet (/meet/) */
+:root[data-skin-active="true"] body:has(#meet-main) {
+  --m-bg: var(--dl-page);
+  --m-card: var(--dl-paper);
+  --m-card-soft: var(--dl-soft);
+  --m-line: var(--dl-line);
+  --m-text: ${light.heroInk};
+  --m-muted: ${light.heroInkSoft};
+  --m-accent: var(--dl-accent-fill);
+  background: var(--dl-page);
+  color: ${light.heroInk};
+}
+:root[data-skin-active="true"][data-theme="dark"] body:has(#meet-main) {
+  --m-text: ${dark.heroInk};
+  --m-muted: #a6b7ce;
+  color: ${dark.heroInk};
+}
+:root[data-skin-active="true"] body:has(#meet-main) .meet-card { border-radius: var(--dl-radius-card); }
+:root[data-skin-active="true"] body:has(#meet-main) .meet-pill {
+  color: var(--dl-accent);
+  background: var(--dl-accent-soft);
+  border-color: var(--dl-accent);
+}
+:root[data-skin-active="true"] body:has(#meet-main) .meet-btn:not(.secondary) {
+  background: var(--dl-accent-fill);
+  color: var(--dl-accent-on-fill);
+  border-color: var(--dl-accent);
+}
+:root[data-skin-active="true"] body:has(#meet-main) .meet-btn.secondary,
+:root[data-skin-active="true"] body:has(#meet-main) .meet-tab,
+:root[data-skin-active="true"] body:has(#meet-main) input,
+:root[data-skin-active="true"] body:has(#meet-main) select,
+:root[data-skin-active="true"] body:has(#meet-main) textarea {
+  background: var(--dl-soft);
+  color: var(--m-text);
+  border-color: var(--dl-line);
+}
+:root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid-wrap,
+:root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid td.slot { background: var(--dl-paper); }
+:root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid th,
+:root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid td.hr { background: var(--dl-soft); color: var(--m-text); }
+:root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid th,
+:root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid td { border-color: var(--dl-line); }
+:root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-import-box summary { color: var(--m-text); }
+:root[data-skin-active="true"] body:has(#meet-main) .meet-btn { border-radius: var(--dl-radius-btn); }
+`;
+}
+
 const SCORING_PROFILE_BOUNDS = {
   tauHours: [6, 72],
   shortTauHours: [6, 72],
@@ -58,15 +627,16 @@ export function createEmptyChannelPack(overrides = {}) {
   const taxonomyIn = overrides?.taxonomy || {};
   const curationIn = overrides?.curation || {};
   const scoringProfileIn = overrides?.scoringProfile ?? streamerIn?.scoringProfile ?? null;
+  const skinIn = overrides?.skin ?? streamerIn?.skin ?? null;
   const slug = String(streamerIn.slug || 'streamer').trim() || 'streamer';
   const basePath = String(streamerIn.basePath || '/').trim() || '/';
   return {
     schemaVersion: 1,
     ...(scoringProfileIn ? { scoringProfile: normalizePackScoringProfile(scoringProfileIn) } : {}),
+    ...(skinIn && !isDefaultPackSkin(skinIn) ? { skin: normalizePackSkin(skinIn) } : {}),
     streamer: {
       schemaVersion: 1,
       slug,
-      ...(typeof streamerIn.includeShorts === 'boolean' ? { includeShorts: streamerIn.includeShorts } : {}),
       channelId: String(streamerIn.channelId || '').trim(),
       youtubeChannelId: String(streamerIn.youtubeChannelId || '').trim(),
       youtubeVodChannelId: String(streamerIn.youtubeVodChannelId || '').trim(),
@@ -78,7 +648,6 @@ export function createEmptyChannelPack(overrides = {}) {
       channelPrefixPatterns: Array.isArray(streamerIn.channelPrefixPatterns) ? [...streamerIn.channelPrefixPatterns] : [],
       replayChannelTitlePatterns: Array.isArray(streamerIn.replayChannelTitlePatterns) ? [...streamerIn.replayChannelTitlePatterns] : [],
       publicOrigin: String(streamerIn.publicOrigin || '').trim(),
-      ...(typeof streamerIn.meetServiceUrl === 'string' ? { meetServiceUrl: streamerIn.meetServiceUrl.trim() } : {}),
       cvaHomeUrl: String(streamerIn.cvaHomeUrl || 'https://ttaem.com').trim(),
       storyHubUrl: String(streamerIn.storyHubUrl || '').trim(),
       editScoringBounds: (streamerIn.editScoringBounds && typeof streamerIn.editScoringBounds === 'object')
@@ -97,33 +666,31 @@ export function createEmptyChannelPack(overrides = {}) {
       links: {
         chzzkUrl: String(streamerIn.links?.chzzkUrl || '').trim(),
         youtubeUrl: String(streamerIn.links?.youtubeUrl || '').trim(),
-        youtubeLabel: String(streamerIn.links?.youtubeLabel || 'YouTube').trim() || 'YouTube',
+        youtubeLabel: String(streamerIn.links?.youtubeLabel || '').trim(),
         replayUrl: String(streamerIn.links?.replayUrl || '').trim(),
-        replayLabel: String(streamerIn.links?.replayLabel || '다시보기').trim() || '다시보기',
+        replayLabel: String(streamerIn.links?.replayLabel || '').trim(),
         cafeUrl: String(streamerIn.links?.cafeUrl || '').trim(),
-        cafeLabel: String(streamerIn.links?.cafeLabel || '팬카페').trim() || '팬카페',
+        cafeLabel: String(streamerIn.links?.cafeLabel || '').trim(),
       },
       heroSkin: {
         variant: streamerIn.heroSkin?.variant === 'illustrated' ? 'illustrated' : 'default',
         titleImage: String(streamerIn.heroSkin?.titleImage || '').trim(),
         actors: Array.isArray(streamerIn.heroSkin?.actors)
           ? streamerIn.heroSkin.actors
-              .filter((a) => a && typeof a === 'object' && typeof a.src === 'string' && a.src.trim())
-              .slice(0, 6)
-              .map((a) => ({
-                src: String(a.src).trim(),
+              .filter(a => a && typeof a === 'object' && typeof a.src === 'string' && a.src.trim())
+              .map(a => ({
+                src: a.src.trim(),
                 className: String(a.className || '').trim(),
                 alt: String(a.alt || '').trim(),
               }))
           : [],
       },
       cafe: {
-        showGoods: Boolean(streamerIn.cafe?.showGoods),
         merchUrl: String(streamerIn.cafe?.merchUrl || '').trim(),
         videoTabLabels: {
-          edited: String(streamerIn.cafe?.videoTabLabels?.edited || '편집 영상').trim() || '편집 영상',
-          replays: String(streamerIn.cafe?.videoTabLabels?.replays || '풀 다시보기').trim() || '풀 다시보기',
-          chzzk: String(streamerIn.cafe?.videoTabLabels?.chzzk || '치지직').trim() || '치지직',
+          edited: String(streamerIn.cafe?.videoTabLabels?.edited || '').trim(),
+          replays: String(streamerIn.cafe?.videoTabLabels?.replays || '').trim(),
+          chzzk: String(streamerIn.cafe?.videoTabLabels?.chzzk || '').trim(),
         },
       },
       description: String(streamerIn.description || '방송 일정과 다시보기 탐색 뷰어.').trim(),
@@ -247,10 +814,9 @@ export const DEFAULT_CHANNEL_PACK = Object.freeze(normalizeChannelPack(RAW_CHANN
 
 export function publicChannelPack(pack = DEFAULT_CHANNEL_PACK) {
   const normalized = normalizeChannelPack(pack);
-  // The static exporter adds a validated HTTPS origin. Never expose local preview settings.
-  delete normalized.streamer.meetServiceUrl;
   return {
     schemaVersion: normalized.schemaVersion,
+    ...(normalized.skin && !isDefaultPackSkin(normalized.skin) ? { skin: normalized.skin } : {}),
     streamer: normalized.streamer,
     taxonomy: normalized.taxonomy,
     curation: {
