@@ -463,9 +463,16 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
     .replace(/<script\b[^>]*src="\/assets\/cva-analytics\.js[^"]*"[^>]*><\/script>\s*/gi, '')
     .replace(new RegExp(DEFAULT_TEMPLATE_NAME + '|' + DEFAULT_TEMPLATE_SHORT, 'g'),
       value => escapeHtml(value === DEFAULT_TEMPLATE_NAME ? name : shortName))
+    .replaceAll(DEFAULT_TEMPLATE_NAME, escapeHtml(name))
+    .replaceAll(DEFAULT_TEMPLATE_SHORT, escapeHtml(shortName))
     .replaceAll('cva-dayline-theme', escapeHtml(streamer.themeStorageKey || `${streamer.slug || 'creator'}-theme`))
     .replaceAll('cva-dayline-theme', escapeHtml(streamer.themeStorageKey || `${streamer.slug || 'creator'}-theme`))
-    .replaceAll('__DAYLINE_TEMPLATE_SLUG__', escapeHtml(streamer.slug || 'creator'));
+    .replaceAll('__DAYLINE_TEMPLATE_SLUG__', escapeHtml(streamer.slug || 'creator'))
+    .replaceAll('__DAYLINE_TEMPLATE_SLUG__', escapeHtml(streamer.slug || 'creator'))
+    .replace(/creator-(?:sticker|hero|app-\d+)\.png/gi, 'cva-logo.svg');
+  if (DEFAULT_TEMPLATE_ID) {
+    out = out.replaceAll(DEFAULT_TEMPLATE_ID, escapeHtml(chzzkChannelId || 'streamer-channel'));
+  }
   if (DEFAULT_TEMPLATE_ID) {
     out = out.replaceAll(DEFAULT_TEMPLATE_ID, escapeHtml(chzzkChannelId || 'streamer-channel'));
   }
@@ -483,6 +490,10 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
       .replace(/<title>[^<]*<\/title>/i, isCafePage
         ? `<title>카페 대문 · ${escapeHtml(name)} 방송 달력 · CVA DAYLINE</title>`
         : `<title>${escapeHtml(name)} 방송 달력 · CVA DAYLINE</title>`);
+    if (!streamer?.heroSkin?.titleImage) {
+      const neutralBill = `<div class="bill">\n            <div class="hero-copy"><p class="hero-eyebrow">CVA DAYLINE</p><h1 id="hero-title" class="hero-heading">${escapeHtml(name)}<span>방송 달력</span></h1><p class="hero-desc">${escapeHtml(description)}</p></div>\n          </div>\n          `;
+      out = out.replace(/<div class="bill">[\s\S]*?(?=<div class="ticket">)/i, () => neutralBill);
+    }
   }
 
   out = setOrInsertMetaTag(out, 'dayline-data-mode', dataMode);
@@ -558,7 +569,8 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll('cva-logo.svg', 'cva-logo.svg')
       .replaceAll('cva-logo.svg', 'cva-logo.svg')
       .replaceAll('creator-notification-test', `${slug}-notification-test`)
-      .replaceAll('__DAYLINE_STREAMER_NAME__', shortName);
+      .replaceAll('creator-notification-test', `${slug}-notification-test`)
+      .replaceAll('Creator', shortName);
   } else if (relPosix === 'viewer-shared.bundle.min.js' || relPosix === 'period/period.bundle.min.js' || relPosix === 'timeline/timeline.bundle.min.js') {
     out = out
       .replace(/if\([A-Za-z_$][\w$]*\.startsWith\(["']\/schedule\/__DAYLINE_TEMPLATE_SLUG__["']\)\)return["']\/schedule\/__DAYLINE_TEMPLATE_SLUG__["'];?/g, '')
@@ -568,7 +580,7 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('^【\\s*Creator', '^【\\s*[^】]+')
-      .replaceAll('__DAYLINE_STREAMER_NAME__', shortName);
+      .replaceAll('Creator', shortName);
   } else if (relPosix === 'period/app.js') {
     out = out
       .replace(
@@ -594,11 +606,17 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey))
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey));
   } else if (relPosix === 'style.css') {
-    out = out.replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg');
+    out = out
+      .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg')
+      .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg');
   } else if (relPosix === 'sw.js') {
     out = out
       .replaceAll("'./'", "'./'")
+      .replaceAll('./assets/', './assets/')
+      .replaceAll('cva-logo.svg', 'cva-logo.svg')
+      .replaceAll('cva-logo.svg', 'cva-logo.svg')
       .replaceAll(`https://chzzk.naver.com/live/${DEFAULT_TEMPLATE_ID}`, chzzkChannelId ? `https://chzzk.naver.com/live/${chzzkChannelId}` : 'https://chzzk.naver.com/')
+      .replaceAll('"Creator 일정"', JSON.stringify(`${shortName} 일정`))
       .replaceAll('"Creator 일정"', JSON.stringify(`${shortName} 일정`))
       .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg');
   } else if (relPosix === 'app.js') {
@@ -640,8 +658,8 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
 }
 
 async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath }, dstDir, pack, { basePath = '', dataMode = 'local-api' } = {}) {
-  const SKIP_DIRS = new Set(['admin', 'collab', 'channel-pack']);
-  const SKIP_FILES = new Set(['PretendardVariable.woff2']);
+  const SKIP_DIRS = new Set(['admin', 'collab', 'channel-pack', 'masks']);
+  const SKIP_FILES = new Set(['PretendardVariable.woff2', 'title.svg']);
 
   async function walk(curSrc) {
     const entries = await readdir(curSrc, { withFileTypes: true });
@@ -715,7 +733,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
     const st = await stat(p);
     sigParts.push(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
   }
-  const sig = sigParts.join('|');
+  const sig = `v2|${sigParts.join('|')}`;
   const sigPath = join(paths.webDir, '.dayline-template-sig');
   try {
     const curSig = (await readFile(sigPath, 'utf8')).trim();
@@ -739,8 +757,8 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   })();
   if (!packRaw) return { synced: false, reason: 'no_pack' };
   const pack = engine.channelPackLib.normalizeChannelPack(packRaw);
-  const preserveSkipDirs = new Set(['admin', 'collab', 'channel-pack', 'images', 'cafe-merch', 'data']);
-  const SKIP_FILES = new Set(['PretendardVariable.woff2']);
+  const preserveSkipDirs = new Set(['admin', 'collab', 'channel-pack', 'images', 'cafe-merch', 'data', 'masks']);
+  const SKIP_FILES = new Set(['PretendardVariable.woff2', 'title.svg']);
   const cvaLogoPath = engine.layout.cvaLogoPath;
   const copyInPlace = async (dir) => {
     const entries = await readdir(dir, { withFileTypes: true });

@@ -126,7 +126,7 @@ export function normalizeCaptionText(text) {
 }
 
 export const EXPLICIT_STANDALONE_TITLE_RE = /비방(?:송|용)?|브이로그|\bvlog\b|숙제\s*영상|단독\s*(?:촬영|녹화|제작|광고)|별도\s*(?:촬영|녹화)|티저|\bteaser\b|예고편|뮤직비디오|\b(?:m\/v|mv|official\s*mv)\b|\boriginal\s*song\b|오리지널\s*(?:곡|송)|커버\s*곡|노래\s*커버|\[\s*cover\s*\]|【\s*cover\s*】|\b(?:cover|covered\s+by)\b|\bband\s*ver\.?\b|\bacoustic\s*ver\.?\b|\bpiano\s*ver\.?\b|\bremix\b|\bbgm\b|歌ってみた|공지\s*영상|\bQ\s*&\s*A\b/i;
-const BROADCAST_LIVE_CLIP_GUARD_RE = /\blive\s*clip\b|라이브\s*클립|방송\s*클립|무대\s*클립|콘서트\s*클립|페스티벌\s*클립|합방|다시\s*보기|하이라이트|풀\s*버전|\bhighlight\b|\breplay\b/i;
+const BROADCAST_LIVE_CLIP_GUARD_RE = /\blive\s*clip\b|라이브\s*클립|방송\s*클립|무대\s*클립|콘서트\s*클립|페스티벌\s*클립|합방|다시\s*보기|하이라이트|풀\s*버전|\bhighlight\b|\breplay\b|이상형\s*월드컵|월드컵|토너먼트/i;
 const ACTIVITY_LIVE_COEXIST_RE = /\blive\b|라이브|클립|\bclip\b|무대|콘서트|공연|페스|서버|대회|합방|월드컵|내전|스크림/i;
 const AD_STANDALONE_RE = /\[\s*광고\s*\]|단독\s*광고|숙제\s*광고/i;
 const UNCERTAIN_MATCH_REASON_RE = /미확인|모호|불명|후보\s*없음|찾을\s*수\s*없|불확실/i;
@@ -4170,12 +4170,16 @@ export async function runVodMatchVtt(workspaceDir, {
       }
     }
 
+    const detectedYtDlp = audioYtDlp
+      || unwrapYtDlpPath(ytDlpBin)
+      || unwrapYtDlpPath(recapWindow?.runner)
+      || unwrapYtDlpPath(await installedYtDlp().catch(() => null));
     const vodmatchSummary = buildVodmatchHonestSummary(store, {
       from: minDate,
       end: recapWindow?.end || null,
       runnerBlocked,
       ffmpegAvailable,
-      ytDlpAvailable: Boolean(audioYtDlp || ytDlpBin),
+      ytDlpAvailable: Boolean(detectedYtDlp),
       includeShorts,
     });
 
