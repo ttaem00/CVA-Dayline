@@ -39,6 +39,7 @@
   }
   function imagePath(value) {
     if (typeof value !== "string") return null;
+    if (/^\.\.\/(?:images|assets)\/[\w.-]+\.(?:avif|gif|jpg|jpeg|png|webp|svg)$/i.test(value)) return value;
     return /^(?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.(?:avif|gif|jpg|jpeg|png|webp|svg)$/i.test(value) && !value.split("/").includes("..") ? value : null;
   }
   function eventRanges(event) {
