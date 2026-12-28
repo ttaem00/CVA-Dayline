@@ -1612,7 +1612,7 @@ function classifyMatchedSourceAttribution({
 // 4) Unique event / speech / cast / server / game clues
 // 5) Explicit title date / broadcast-vs-edit date proximity
 // 6) Category / recency fallback
-function captionCandidates(edit, replays, replayBroadcastMap, localOriginals, sourceList, {
+export function captionCandidates(edit, replays, replayBroadcastMap, localOriginals, sourceList, {
   replayBroadcastsMap = null,
   hostHint = null,
 } = {}) {
@@ -1755,8 +1755,14 @@ function captionCandidates(edit, replays, replayBroadcastMap, localOriginals, so
 
   const selectedSources = [];
   const seenSrc = new Set();
+  const lowPriorityCausalCap = edit.isShort ? 12 : 24;
+  const maxLowPriorityLagDays = edit.isShort ? 21 : 35;
   for (const s of sources) {
-    if (!s.isNominated && s.candidateRole !== 'comparison_control' && selectedSources.length >= CAPTION_PASSES && s.priority < 30) continue;
+    if (!s.isNominated && s.candidateRole !== 'comparison_control' && s.priority < 30) {
+      const lag = dateDiffDays(edit.publishedOn, s.date);
+      if (selectedSources.length >= lowPriorityCausalCap) continue;
+      if (lag != null && lag > maxLowPriorityLagDays) continue;
+    }
     if (s.isNominated && selectedSources.filter((x) => x.isNominated).length >= 12) continue;
     if (seenSrc.has(s.replay.videoId)) continue;
     seenSrc.add(s.replay.videoId);
@@ -1981,12 +1987,12 @@ export function resolvePerEditAudioDownloadCap({
 export async function runRecapCaptions(workspaceDir, {
   from, end, nowMs, rootDir, fetchFn, runner, toolsDir, resume = false, automatic = false, sweepStartedAt,
   includeReviewEdits = false, reviewedEditIds, hostHeldHintsByEditId = null, restrictedVideoIds = [], youtubeCacheDir,
-  enableAudio = true, maxAudioSources = undefined, audioCacheDir = '', noToolDownloads = false,
+  enableAudio = true, maxAudioSources = undefined, audioCacheDir = '', noToolDownloads = false, maxChzzkPrecacheMs = undefined,
 } = {}) {
   const effMaxAudio = maxAudioSources === undefined ? (automatic ? 8 : 16) : maxAudioSources;
   const result = await runVodMatchVtt(workspaceDir, {
-    rootDir, nowMs, fetch: fetchFn, enableAudio, maxAudioSources: effMaxAudio, audioCacheDir,
-    recapWindow: { from, end, resume, automatic, sweepStartedAt, runner, toolsDir, includeReviewEdits, reviewedEditIds, hostHeldHintsByEditId, restrictedVideoIds, youtubeCacheDir, noToolDownloads },
+    rootDir, nowMs, fetch: fetchFn, enableAudio, maxAudioSources: effMaxAudio, audioCacheDir, maxChzzkPrecacheMs,
+    recapWindow: { from, end, resume, automatic, sweepStartedAt, runner, toolsDir, includeReviewEdits, reviewedEditIds, hostHeldHintsByEditId, restrictedVideoIds, youtubeCacheDir, noToolDownloads, maxChzzkPrecacheMs },
     skipDownload: true, incremental: true,
   });
   const warnings = [];
@@ -2008,6 +2014,7 @@ export async function runVodMatchVtt(workspaceDir, {
   enableAudio = true,
   maxAudioSources = 12,
   audioCacheDir = '',
+  maxChzzkPrecacheMs = undefined,
   months = 12,
   rootDir = undefined,
   nowMs = Date.now(),
@@ -2967,11 +2974,12 @@ export async function runVodMatchVtt(workspaceDir, {
       const deadline = Date.now() + (fastYtDlpSweep ? 600_000 : (recapWindow.resume || runner || canReadPage ? 180_000 : 12_000));
       // A single video may need multiple requests. The automatic scheduler
       // spaces videos across batches, including the two halves of a match.
-      // When yt-dlp is available for a manual/one-touch sweep, raise the cap to cover the annual corpus.
+      // When yt-dlp is available for a manual/one-touch sweep, raise the cap to cover the annual corpus
+      // (for both initial and --fetch-captions resume sweeps).
       let limit = recapWindow.automatic
         ? 1
         : (fastYtDlpSweep
-            ? (Number.isFinite(recapWindow.maxFetches) ? recapWindow.maxFetches : (recapWindow.resume ? 96 : Math.min(480, Math.max(180, unmatchedEdits.length * 4))))
+            ? (Number.isFinite(recapWindow.maxFetches) ? recapWindow.maxFetches : Math.min(720, Math.max(240, unmatchedEdits.length * 8)))
             : (recapWindow.resume ? 8 : 12));
       const canFetch = () => online && !runnerBlocked && publicAttempts < limit && Date.now() < deadline;
       const tried = new Set();
@@ -3097,16 +3105,21 @@ export async function runVodMatchVtt(workspaceDir, {
         if (hasEdit && anySrcPending) return 1;
         return 0;
       };
+      // Prioritize longform youtube_edit before youtube_short so Shorts never starve main edits,
+      // then edits with cached VTTs and uncompared nominated replay candidates.
       jobs.sort((a, b) =>
+        (Number(Boolean(a.edit.isShort)) - Number(Boolean(b.edit.isShort))) ||
         (jobScheduleScore(b) - jobScheduleScore(a)) ||
         (Number(b.sources.some(s => s.isNominated)) - Number(a.sources.some(s => s.isNominated))) ||
-        ((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)),
+        ((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)) ||
+        String(b.edit.publishedOn || '').localeCompare(String(a.edit.publishedOn || '')),
       );
-      if (fastYtDlpSweep && !recapWindow.resume && !Number.isFinite(recapWindow.maxFetches)) {
-        limit = Math.min(480, Math.max(180, jobs.length * 4));
+      if (fastYtDlpSweep && !Number.isFinite(recapWindow.maxFetches)) {
+        limit = Math.min(720, Math.max(240, jobs.length * 8));
       }
       // First give each edit its highest-priority nominated or mechanical candidate, then alternatives.
-      const sweepPasses = fastYtDlpSweep ? 6 : CAPTION_PASSES;
+      const maxJobSources = jobs.reduce((m, j) => Math.max(m, j.sources.length), 0);
+      const sweepPasses = fastYtDlpSweep ? Math.min(24, Math.max(6, maxJobSources)) : CAPTION_PASSES;
       try {
         for (let pass = 0; pass < sweepPasses && canFetch(); pass++) {
           for (const {edit, sources, local} of jobs) {
@@ -3881,7 +3894,7 @@ export async function runVodMatchVtt(workspaceDir, {
       && maxAudioSources > 0
       && (recapWindow ? (typeof fetch === 'function' && !recapWindow.noToolDownloads) : !skipDownload);
     const noSourceVtt = !youtubeVodChannelId || (replaysWithVtt + chzzkCuesLoaded) === 0;
-    const effMaxAudioSources = resolveEffectiveMaxAudioSources({ maxAudioSources, recapWindow, runnerBlocked, noSourceVtt });
+    let effMaxAudioSources = resolveEffectiveMaxAudioSources({ maxAudioSources, recapWindow, runnerBlocked, noSourceVtt });
     const ffmpegAvailable = allowStage2Audio ? await probeFfmpegAvailable() : await probeFfmpegAvailable().catch(() => false);
     const unwrapYtDlpPath = (val) => {
       if (!val) return '';
@@ -3919,6 +3932,7 @@ export async function runVodMatchVtt(workspaceDir, {
         }
       }
       const chzzkOnlyMode = !youtubeVodChannelId || linkedPlayableYtReplayBks.size === 0;
+      const CHZZK_ONLY_PRECACHE_CAP = 48;
       const tokenizeForAudioRank = (text) => new Set(
         String(text || '')
           .normalize('NFKC')
@@ -3927,16 +3941,33 @@ export async function runVodMatchVtt(workspaceDir, {
           .split(/\s+/)
           .filter((t) => t.length >= 2),
       );
+      const effMaxChzzkPrecacheMs = Number.isFinite(maxChzzkPrecacheMs)
+        ? Math.max(0, Number(maxChzzkPrecacheMs))
+        : (Number.isFinite(recapWindow?.maxChzzkPrecacheMs)
+            ? Math.max(0, Number(recapWindow.maxChzzkPrecacheMs))
+            : (recapWindow?.automatic ? 60_000 : 240_000));
+      const rawPlayableChzzk = chzzkOnlyMode
+        ? eligibleBroadcasts
+            .filter((b) => b?.vodId && !b.adult && b.date)
+            .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+            .slice(0, CHZZK_ONLY_PRECACHE_CAP)
+        : [];
+      const minPlayableChzzkDate = rawPlayableChzzk.length
+        ? rawPlayableChzzk.map((b) => b.date).sort()[0]
+        : '';
+      if (chzzkOnlyMode && rawPlayableChzzk.length > 0 && effMaxAudioSources < rawPlayableChzzk.length + 8) {
+        effMaxAudioSources = rawPlayableChzzk.length + 8;
+      }
 
       let audioSourceDownloads = 0;
       let audioLongQueryDownloads = 0;
       let audioShortQueryDownloads = 0;
-      const maxAudioLongQueries = effMaxAudioSources * 2;
-      const maxAudioShortQueries = effMaxAudioSources * 4;
+      let maxAudioLongQueries = effMaxAudioSources * 2;
+      let maxAudioShortQueries = effMaxAudioSources * 4;
       const srcDescCache = new Map();
       const setBoundedSrcCache = (key, val) => {
         if (srcDescCache.has(key)) srcDescCache.delete(key);
-        else if (srcDescCache.size >= 20) srcDescCache.delete(srcDescCache.keys().next().value);
+        else if (srcDescCache.size >= (chzzkOnlyMode ? 64 : 20)) srcDescCache.delete(srcDescCache.keys().next().value);
         srcDescCache.set(key, val);
       };
       const getAudioSource = async (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session', { cacheOnly = false } = {}) => {
@@ -3993,9 +4024,126 @@ export async function runVodMatchVtt(workspaceDir, {
         && e.playbackStatus === 'playable'
         && !isStandaloneMusicOrOffstream(String(e.title || ''), { activityNames: activeActivityNames }),
       );
-      const sortAudioQueue = (a, b) =>
-        (Number(b.viewCount || 0) - Number(a.viewCount || 0))
-        || String(b.publishedOn || '').localeCompare(String(a.publishedOn || ''));
+      // Track B (Chzzk-only channels): rank playable non-adult Chzzk VODs by causal edit relevance
+      // (already-cached first, then title/category overlap + recent longform/'같이 보기' hits)
+      // and pre-cache within a bounded wall-clock budget so one-touch never hangs for 60+ minutes.
+      const broadcastTokenMap = new Map();
+      const getBroadcastTokens = (b) => {
+        const key = b.vodId || b.broadcastKey;
+        let toks = broadcastTokenMap.get(key);
+        if (!toks) {
+          toks = tokenizeForAudioRank(`${b.title || ''} ${(b.categories || []).join(' ')}`);
+          broadcastTokenMap.set(key, toks);
+        }
+        return toks;
+      };
+      const editTokenMap = new Map();
+      const getEditTokens = (e) => {
+        let toks = editTokenMap.get(e.videoId);
+        if (!toks) {
+          toks = tokenizeForAudioRank(e.title);
+          editTokenMap.set(e.videoId, toks);
+        }
+        return toks;
+      };
+      const countTokenOverlap = (aSet, bSet) => {
+        let n = 0;
+        for (const t of aSet) if (bSet.has(t)) n += 1;
+        return n;
+      };
+      const isLongWatchEdit = (e) => Number(e.durationSeconds || e.meta?.durationSeconds || 0) >= 1800
+        || /같이\s*보기|풀버전|full|스토리|이벤스/i.test(String(e.title || ''));
+      const playableChzzkBroadcasts = chzzkOnlyMode && rawPlayableChzzk.length > 0
+        ? rawPlayableChzzk
+            .map((b) => {
+              const cached = cachedSourceKeySet.has(`chzzk:${b.vodId}`);
+              const bToks = getBroadcastTokens(b);
+              let score = 0;
+              for (const e of remainingCandidates) {
+                if (!e.publishedOn) continue;
+                const lag = dateDiffDays(e.publishedOn, b.date);
+                if (lag == null || lag < 0 || lag > 14) continue;
+                const overlap = countTokenOverlap(getEditTokens(e), bToks);
+                if (overlap > 0) {
+                  score += 40;
+                  if (lag <= 3 && isLongWatchEdit(e)) score += 25;
+                } else if (lag <= 3) {
+                  score += 10;
+                }
+              }
+              if (Number(b.durationSeconds || 0) > 10 * 3600) score -= 5;
+              return { b, cached, score };
+            })
+            .sort((a, z) => (Number(z.cached) - Number(a.cached))
+              || (z.score - a.score)
+              || String(z.b.date || '').localeCompare(String(a.b.date || '')))
+            .map((x) => x.b)
+        : [];
+      if (chzzkOnlyMode && playableChzzkBroadcasts.length > 0) {
+        const precacheStartMs = Date.now();
+        let uncachedPrecachedCount = 0;
+        for (const b of playableChzzkBroadcasts) {
+          const isAlreadyCached = cachedSourceKeySet.has(`chzzk:${b.vodId}`);
+          if (!isAlreadyCached) {
+            if (audioSourceDownloads >= effMaxAudioSources) break;
+            if (uncachedPrecachedCount >= 1 && (Date.now() - precacheStartMs) >= effMaxChzzkPrecacheMs) break;
+          }
+          const entry = await getAudioSource('chzzk', b.vodId, b, 'verified_session', { cacheOnly: false });
+          if (!isAlreadyCached && entry && !entry._unavailableReason) {
+            uncachedPrecachedCount += 1;
+          }
+        }
+      }
+
+      const chzzkEditRankMap = new Map();
+      if (chzzkOnlyMode && playableChzzkBroadcasts.length > 0) {
+        for (const e of remainingCandidates) {
+          let cachedOverlapScore = 0;
+          let cachedAny = 0;
+          let playableOverlapScore = 0;
+          const eToks = getEditTokens(e);
+          const durSec = Number(e.durationSeconds || e.meta?.durationSeconds || 0);
+          for (const b of playableChzzkBroadcasts) {
+            if (!e.publishedOn) continue;
+            const lag = dateDiffDays(e.publishedOn, b.date);
+            if (lag == null || lag < 0 || lag > 21) continue;
+            const overlap = countTokenOverlap(eToks, getBroadcastTokens(b));
+            const isCached = cachedSourceKeySet.has(`chzzk:${b.vodId}`);
+            const pScore = overlap * 20 + (lag <= 3 ? 25 : 5) + (durSec >= 1800 ? 20 : 0);
+            if (pScore > playableOverlapScore) playableOverlapScore = pScore;
+            if (isCached) {
+              cachedAny = 1;
+              if (overlap > 0) {
+                const cScore = overlap * 20 + (lag <= 3 ? 30 : 10) + (durSec >= 1800 ? 25 : 0);
+                if (cScore > cachedOverlapScore) cachedOverlapScore = cScore;
+              }
+            }
+          }
+          const inRecent = Boolean(minPlayableChzzkDate && e.publishedOn && e.publishedOn >= minPlayableChzzkDate);
+          chzzkEditRankMap.set(e.videoId, { cachedOverlapScore, cachedAny, playableOverlapScore, inRecent });
+        }
+      }
+      const sortAudioQueue = (a, b) => {
+        if (chzzkOnlyMode && playableChzzkBroadcasts.length > 0) {
+          const ra = chzzkEditRankMap.get(a.videoId) || { cachedOverlapScore: 0, cachedAny: 0, playableOverlapScore: 0, inRecent: false };
+          const rb = chzzkEditRankMap.get(b.videoId) || { cachedOverlapScore: 0, cachedAny: 0, playableOverlapScore: 0, inRecent: false };
+          const aCachedHasOverlap = Number(ra.cachedOverlapScore > 0);
+          const bCachedHasOverlap = Number(rb.cachedOverlapScore > 0);
+          if (bCachedHasOverlap !== aCachedHasOverlap) return bCachedHasOverlap - aCachedHasOverlap;
+          if (rb.cachedOverlapScore !== ra.cachedOverlapScore) return rb.cachedOverlapScore - ra.cachedOverlapScore;
+          if (rb.cachedAny !== ra.cachedAny) return rb.cachedAny - ra.cachedAny;
+          if (rb.playableOverlapScore !== ra.playableOverlapScore) return rb.playableOverlapScore - ra.playableOverlapScore;
+          if (Number(rb.inRecent) !== Number(ra.inRecent)) return Number(rb.inRecent) - Number(ra.inRecent);
+        }
+        return (Number(b.viewCount || 0) - Number(a.viewCount || 0))
+          || String(b.publishedOn || '').localeCompare(String(a.publishedOn || ''));
+      };
+      if (chzzkOnlyMode && audioYtDlp && minPlayableChzzkDate) {
+        const recentWindowLongCount = remainingCandidates.filter((e) => !e.isShort && e.publishedOn && e.publishedOn >= minPlayableChzzkDate).length;
+        const recentWindowShortCount = remainingCandidates.filter((e) => e.isShort && e.publishedOn && e.publishedOn >= minPlayableChzzkDate).length;
+        maxAudioLongQueries = Math.max(maxAudioLongQueries, Math.min(120, recentWindowLongCount));
+        maxAudioShortQueries = Math.max(maxAudioShortQueries, Math.min(48, recentWindowShortCount));
+      }
       const hintLongEdits = remainingCandidates.filter((e) => !e.isShort && captionHintsByEdit.has(e.videoId)).sort(sortAudioQueue);
       const targetedLongEdits = remainingCandidates.filter((e) => !e.isShort && !captionHintsByEdit.has(e.videoId) && targetedEditDatesMap.has(e.videoId)).sort(sortAudioQueue);
       const hintShortEdits = remainingCandidates.filter((e) => e.isShort && captionHintsByEdit.has(e.videoId)).sort(sortAudioQueue);
@@ -4178,7 +4326,7 @@ export async function runVodMatchVtt(workspaceDir, {
           .map((h) => ({ sourceId: `${h.meta.sourcePlatform}:${h.meta.sourceVideoId}`, offsetSeconds: h.offsetSeconds }));
 
         let matched = srcEntries.length
-          ? searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort) })
+          ? searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort), isCompilation: isComp })
           : [];
 
         // Only spend remaining uncached download budget if the full cached sweep didn't already confirm a match.
@@ -4197,7 +4345,7 @@ export async function runVodMatchVtt(workspaceDir, {
             }
           }
           if (srcEntries.length > prevLen) {
-            matched = searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort) });
+            matched = searchAudioSources(qDesc, srcEntries, { mode: audioMode, captionHints: normHints, isShort: Boolean(edit.isShort), isCompilation: isComp });
           }
         }
         if (!matched.length) {

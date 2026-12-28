@@ -174,6 +174,104 @@ export function eventKind(event) {
   return event.kind ?? (/^(휴방|방송 쉬는 날)$/.test((event.title || '').trim()) ? 'off' : 'broadcast');
 }
 
+const GENERIC_TENTATIVE_TITLE_RE = /^(?:방송\s*미정|일정\s*미정|미정|방송\s*여부\s*미정)$/i;
+const GENERIC_BROADCAST_TITLE_RE = /^(?:방송|생방송|개인\s*방송|정규\s*방송|방송\s*예정)$/i;
+
+function mergeUniqueEventLinks(target, source) {
+  const srcLinks = Array.isArray(source?.links) ? source.links : [];
+  if (!srcLinks.length) return;
+  const existing = Array.isArray(target.links) ? [...target.links] : [];
+  const seen = new Set(existing.map((l) => `${l?.kind || ''}|${l?.url || ''}`));
+  let added = false;
+  for (const l of srcLinks) {
+    if (!l?.url) continue;
+    const key = `${l?.kind || ''}|${l.url}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    existing.push(l);
+    added = true;
+  }
+  if (added) target.links = existing;
+}
+
+// Suppress redundant same-day generic "방송 미정" / timeless generic "방송" rows
+// when a confirmed broadcast or specific-titled broadcast event already exists on that date.
+export function coalesceRedundantScheduleEvents(events = []) {
+  if (!Array.isArray(events) || events.length <= 1) return Array.isArray(events) ? [...events] : [];
+  const byDate = new Map();
+  const passthrough = [];
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    const dt = String(ev.date || '').trim();
+    if (!dt) {
+      passthrough.push(ev);
+      continue;
+    }
+    if (!byDate.has(dt)) byDate.set(dt, []);
+    byDate.get(dt).push({ ...ev });
+  }
+  const out = [...passthrough];
+  for (const dayList of byDate.values()) {
+    const offEvents = [];
+    const broadcastEvents = [];
+    for (const ev of dayList) {
+      if (eventKind(ev) === 'off') offEvents.push(ev);
+      else broadcastEvents.push(ev);
+    }
+    out.push(...offEvents);
+    if (broadcastEvents.length <= 1) {
+      out.push(...broadcastEvents);
+      continue;
+    }
+    const isGenericTentative = (ev) => ev.status === 'tentative' && GENERIC_TENTATIVE_TITLE_RE.test(String(ev.title || '').trim());
+    const isGenericBroadcast = (ev) => GENERIC_BROADCAST_TITLE_RE.test(String(ev.title || '').trim());
+    const isSpecificBroadcast = (ev) => !GENERIC_TENTATIVE_TITLE_RE.test(String(ev.title || '').trim()) && !isGenericBroadcast(ev);
+
+    const specific = broadcastEvents.filter(isSpecificBroadcast);
+    const confirmed = broadcastEvents.filter((ev) => ev.status === 'confirmed');
+    let kept = [];
+    if (specific.length > 0) {
+      const lead = specific.find((ev) => ev.status === 'confirmed' && ev.startAt)
+        || specific.find((ev) => ev.status === 'confirmed')
+        || specific[0];
+      for (const ev of broadcastEvents) {
+        if (isGenericTentative(ev) || (isGenericBroadcast(ev) && !ev.startAt)) {
+          mergeUniqueEventLinks(lead, ev);
+          continue;
+        }
+        kept.push(ev);
+      }
+    } else if (confirmed.length > 0) {
+      const lead = confirmed.find((ev) => ev.startAt) || confirmed[0];
+      const seenGenericTitle = new Set();
+      for (const ev of broadcastEvents) {
+        if (isGenericTentative(ev)) {
+          mergeUniqueEventLinks(lead, ev);
+          continue;
+        }
+        if (isGenericBroadcast(ev) && ev.status === 'confirmed') {
+          const k = `${String(ev.title || '').trim()}|${ev.startAt || ''}`;
+          if (seenGenericTitle.has(k)) {
+            mergeUniqueEventLinks(lead, ev);
+            continue;
+          }
+          seenGenericTitle.add(k);
+        }
+        kept.push(ev);
+      }
+    } else {
+      kept = broadcastEvents;
+    }
+    out.push(...kept);
+  }
+  out.sort((a, b) =>
+    String(a.date || '').localeCompare(String(b.date || ''))
+    || String(a.startAt || 'z').localeCompare(String(b.startAt || 'z'))
+    || String(a.id || '').localeCompare(String(b.id || '')),
+  );
+  return out;
+}
+
 export function outlookLabel(event) {
   if (event.outlook === 'likely_off') return '휴방 가능성 높음';
   if (event.outlook === 'possible_off') return '휴방 가능성';

@@ -5,6 +5,7 @@ import { dirname, basename, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { exportStaticSite } from './export-static.mjs';
+import { applyWorkspaceSkin } from './skin.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
 const execFile = promisify(nodeExecFile);
@@ -444,6 +445,16 @@ export async function seedHydrateWorkspace(workspaceDir, {
         counts.withdrawnHashes += 1;
       }
     });
+
+    const seedSkin = seed.channelPack?.skin || t.skin || null;
+    if (seedSkin && typeof seedSkin === 'object' && !existsSync(join(paths.channelPackDir, 'skin.json'))) {
+      try {
+        await applyWorkspaceSkin(workspaceDir, seedSkin, { rootDir });
+        counts.skinRestored = true;
+      } catch {
+        counts.skinRestored = false;
+      }
+    }
 
     return {
       ok: true,

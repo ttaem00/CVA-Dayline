@@ -292,16 +292,26 @@ export function resolveAccessibleSkinPalette(raw = null) {
   const heroInkLight = wcagContrastRatio('#1f2329', heroLightMid) >= 4.5 ? '#1f2329' : '#111827';
   const heroInkSoftLight = clampColorForContrast('#444b55', [heroLightStart, heroLightMid, heroLightEnd], { darken: true, minRatio: 4.6 });
 
+  const heroWaveLight = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.24));
+  const heroCloudLight = rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.18 : 0.08));
+  const heroWaveDark = rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.28));
+  const heroCloudDark = rgbToHex(...mixRgb(hexToRgb(softDark), tintRgb, 0.18));
+
+  const pageLightRgb = hexToRgb(pageLight);
+  const paperDarkRgb = hexToRgb(paperDark);
+  const heatLight = [0.18, 0.38, 0.64, 0.90].map((w) => rgbToHex(...mixRgb(pageLightRgb, hexToRgb(accentFillLight), w)));
+  const heatDark = [0.22, 0.42, 0.68, 0.92].map((w) => rgbToHex(...mixRgb(paperDarkRgb, hexToRgb(accentFillDark), w)));
+
   const radiusMap = {
-    sharp: { card: '8px', chip: '5px', btn: '6px', hero: '12px' },
-    balanced: { card: '16px', chip: '8px', btn: '10px', hero: '24px' },
-    soft: { card: '20px', chip: '12px', btn: '12px', hero: '28px' },
-    bubble: { card: '26px', chip: '999px', btn: '999px', hero: '32px' },
+    sharp: { card: '8px', chip: '4px', btn: '5px', hero: '10px', modal: '10px' },
+    balanced: { card: '16px', chip: '8px', btn: '10px', hero: '24px', modal: '20px' },
+    soft: { card: '22px', chip: '12px', btn: '12px', hero: '28px', modal: '24px' },
+    bubble: { card: '28px', chip: '999px', btn: '999px', hero: '34px', modal: '28px' },
   };
   const densityMap = {
-    compact: { gap: '8px', pad: '10px 12px', headH: '58px' },
-    comfortable: { gap: '12px', pad: '14px 16px', headH: '64px' },
-    airy: { gap: '16px', pad: '18px 22px', headH: '72px' },
+    compact: { gap: '7px', pad: '9px 11px', headH: '54px', sectionGap: '14px', wrapPad: '12px', chipPad: '3px 8px' },
+    comfortable: { gap: '12px', pad: '14px 16px', headH: '64px', sectionGap: '22px', wrapPad: '16px', chipPad: '5px 11px' },
+    airy: { gap: '18px', pad: '19px 23px', headH: '74px', sectionGap: '30px', wrapPad: '22px', chipPad: '7px 14px' },
   };
 
   return {
@@ -321,8 +331,11 @@ export function resolveAccessibleSkinPalette(raw = null) {
       heroStart: heroLightStart,
       heroMid: heroLightMid,
       heroEnd: heroLightEnd,
+      heroWave: heroWaveLight,
+      heroCloud: heroCloudLight,
       heroInk: heroInkLight,
       heroInkSoft: heroInkSoftLight,
+      heat: heatLight,
       themeColor: rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.28)),
       contrast: {
         paper: wcagContrastRatio(accentTextLight, paperLight),
@@ -344,8 +357,11 @@ export function resolveAccessibleSkinPalette(raw = null) {
       heroStart: heroDarkStart,
       heroMid: heroDarkMid,
       heroEnd: heroDarkEnd,
+      heroWave: heroWaveDark,
+      heroCloud: heroCloudDark,
       heroInk: '#f5f7fb',
       heroInkSoft: '#c8d2e1',
+      heat: heatDark,
       themeColor: pageDark,
       contrast: {
         paper: wcagContrastRatio(accentTextDark, paperDark),
@@ -379,15 +395,25 @@ export function buildSkinTokensCss(raw = null) {
   --dl-hero-start: ${light.heroStart};
   --dl-hero-mid: ${light.heroMid};
   --dl-hero-end: ${light.heroEnd};
+  --dl-hero-wave: ${light.heroWave};
+  --dl-hero-cloud: ${light.heroCloud};
   --dl-hero-ink: ${light.heroInk};
   --dl-hero-ink-soft: ${light.heroInkSoft};
+  --dl-heat-1: ${light.heat[0]};
+  --dl-heat-2: ${light.heat[1]};
+  --dl-heat-3: ${light.heat[2]};
+  --dl-heat-4: ${light.heat[3]};
   --dl-radius-card: ${radius.card};
   --dl-radius-chip: ${radius.chip};
   --dl-radius-btn: ${radius.btn};
   --dl-radius-hero: ${radius.hero};
+  --dl-radius-modal: ${radius.modal};
   --dl-gap: ${density.gap};
   --dl-card-pad: ${density.pad};
   --dl-head-h: ${density.headH};
+  --dl-section-gap: ${density.sectionGap};
+  --dl-wrap-pad: ${density.wrapPad};
+  --dl-chip-pad: ${density.chipPad};
 }
 :root[data-skin-active="true"][data-theme="dark"] {
   --dl-accent: ${dark.accentText};
@@ -403,8 +429,14 @@ export function buildSkinTokensCss(raw = null) {
   --dl-hero-start: ${dark.heroStart};
   --dl-hero-mid: ${dark.heroMid};
   --dl-hero-end: ${dark.heroEnd};
+  --dl-hero-wave: ${dark.heroWave};
+  --dl-hero-cloud: ${dark.heroCloud};
   --dl-hero-ink: ${dark.heroInk};
   --dl-hero-ink-soft: ${dark.heroInkSoft};
+  --dl-heat-1: ${dark.heat[0]};
+  --dl-heat-2: ${dark.heat[1]};
+  --dl-heat-3: ${dark.heat[2]};
+  --dl-heat-4: ${dark.heat[3]};
 }
 /* 1-2. Calendar (/) & Cafe Gate (/cafe.html) */
 :root[data-skin-active="true"] body.home,
@@ -424,24 +456,177 @@ export function buildSkinTokensCss(raw = null) {
   --line: var(--dl-line);
   --grid-line: var(--dl-line-soft);
 }
+:root[data-skin-active="true"] #header,
 :root[data-skin-active="true"] .mast header { min-height: var(--dl-head-h); }
-:root[data-skin-active="true"] .mast .brand b { color: var(--dl-accent); }
+:root[data-skin-active="true"] #header .brand span b,
+:root[data-skin-active="true"] .mast .brand b,
+:root[data-skin-active="true"][data-theme="dark"] #header .brand span b { color: var(--dl-accent); }
+:root[data-skin-active="true"] #header .nav {
+  background: var(--dl-soft);
+  border-color: var(--dl-line);
+  color: var(--dl-hero-ink-soft);
+  border-radius: var(--dl-radius-btn);
+}
+:root[data-skin-active="true"] #header .nav > * { border-radius: var(--dl-radius-chip); }
+:root[data-skin-active="true"] #header .nav > :hover {
+  background: color-mix(in srgb, var(--dl-paper) 75%, transparent);
+  color: var(--ink);
+}
+:root[data-skin-active="true"] #header .nav > .current {
+  background: var(--dl-paper);
+  color: var(--dl-accent);
+  border-color: var(--dl-accent);
+  box-shadow: 0 1px 3px rgba(var(--dl-accent-rgb), 0.16);
+}
+:root[data-skin-active="true"][data-theme="dark"] #header .nav > .current {
+  background: var(--dl-accent-soft);
+  color: var(--dl-accent);
+  border-color: var(--dl-accent);
+}
 :root[data-skin-active="true"] .mast .icon,
-:root[data-skin-active="true"] .mast .small { border-radius: var(--dl-radius-btn); }
+:root[data-skin-active="true"] .mast .small,
+:root[data-skin-active="true"] .cal-tools button,
+:root[data-skin-active="true"] .view-choice,
+:root[data-skin-active="true"] .view-choice button { border-radius: var(--dl-radius-btn); }
+:root[data-skin-active="true"] .cal-tools button:hover:not(:disabled) {
+  background: var(--dl-accent-soft);
+  border-color: var(--dl-accent);
+}
 :root[data-skin-active="true"] .mast .wday,
+:root[data-skin-active="true"] #calendar,
+:root[data-skin-active="true"] #app-install-entry,
+:root[data-skin-active="true"] .notification-panel,
 :root[data-skin-active="true"] .calendar-stage .sheet,
 :root[data-skin-active="true"] .calendar-stage .archive-result { border-radius: var(--dl-radius-card); }
+:root[data-skin-active="true"] #day-details-dialog,
+:root[data-skin-active="true"] #calendar-subscribe-dialog,
+:root[data-skin-active="true"] #app-install-dialog,
+:root[data-skin-active="true"] #notification-guide { border-radius: var(--dl-radius-modal); }
 :root[data-skin-active="true"] .mast .wday { padding: var(--dl-card-pad); }
+:root[data-skin-active="true"] #week { margin-top: var(--dl-section-gap); }
+:root[data-skin-active="true"] #calendar-section { margin-top: var(--dl-section-gap); padding-top: var(--dl-section-gap); }
 :root[data-skin-active="true"] #week-grid { gap: var(--dl-gap); }
+:root[data-skin-active="true"] .mast .wday.now {
+  background: linear-gradient(115deg, var(--dl-hero-mid), var(--dl-hero-end));
+  border-color: var(--dl-accent-fill);
+  box-shadow: 0 3px 0 rgba(var(--dl-accent-rgb), 0.22);
+}
+:root[data-skin-active="true"] .mast .wday.now,
+:root[data-skin-active="true"] .mast .wday.now .what,
+:root[data-skin-active="true"] .mast .wday.now .wdate,
+:root[data-skin-active="true"] .mast .wday.now .wdate :is(span, b) { color: var(--dl-hero-ink); }
+:root[data-skin-active="true"] .mast .wday.now em {
+  background: var(--dl-accent-fill);
+  color: var(--dl-accent-on-fill);
+  border-radius: var(--dl-radius-chip);
+}
+:root[data-skin-active="true"] .mast .wday:hover:not(:disabled) {
+  border-color: var(--dl-accent);
+  box-shadow: 0 4px 10px rgba(var(--dl-accent-rgb), 0.14);
+}
+:root[data-skin-active="true"] #week-label svg {
+  color: var(--dl-accent);
+  fill: var(--dl-accent-soft);
+}
+:root[data-skin-active="true"][data-theme="dark"] #week-label svg { fill: none; }
+:root[data-skin-active="true"] .alert-eyebrow svg { color: var(--dl-accent); }
+:root[data-skin-active="true"] [aria-checked="true"] .toggle-track { background: var(--dl-accent-fill); }
+:root[data-skin-active="true"] .primary,
+:root[data-skin-active="true"] .goto-official,
+:root[data-skin-active="true"] #app-install-open,
 :root[data-skin-active="true"] .calendar-stage .archive-search-submit,
 :root[data-skin-active="true"] .calendar-stage .archive-options-apply {
   background: var(--dl-accent-fill);
   color: var(--dl-accent-on-fill);
   border-color: var(--dl-accent);
+  border-radius: var(--dl-radius-btn);
+}
+:root[data-skin-active="true"] .primary:hover,
+:root[data-skin-active="true"] .goto-official:hover,
+:root[data-skin-active="true"] #app-install-open:hover {
+  background: var(--dl-accent-fill);
+  filter: brightness(1.06);
+}
+:root[data-skin-active="true"] .archive-discovery-filters .archive-filter-toggle[aria-pressed="true"] {
+  background: var(--dl-accent-fill);
+  color: var(--dl-accent-on-fill);
+  border-color: var(--dl-accent);
+  border-radius: var(--dl-radius-chip);
+}
+:root[data-skin-active="true"] #app-install-dialog .app-install-devices > button[aria-pressed="true"] {
+  background: var(--dl-accent-soft);
+  border-color: var(--dl-accent);
+  color: var(--dl-accent);
+}
+:root[data-skin-active="true"] .mast .event em,
+:root[data-skin-active="true"] .mast .wdate em,
+:root[data-skin-active="true"] .mast .calendar-date em {
+  background: var(--dl-accent-soft);
+  color: var(--dl-accent);
+  border-radius: var(--dl-radius-chip);
 }
 :root[data-skin-active="true"] .poster.is-default-skin {
   background: linear-gradient(118deg, var(--dl-hero-start) 0%, var(--dl-hero-mid) 52%, var(--dl-hero-end) 100%);
   border-radius: var(--dl-radius-hero);
+  box-shadow: 0 5px 0 rgba(var(--dl-accent-rgb), 0.08);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .sky {
+  background: radial-gradient(rgba(var(--dl-accent-rgb), 0.14) 1.35px, transparent 1.7px) 0 0 / 13px 13px;
+}
+:root[data-skin-active="true"] .poster.is-default-skin .sun {
+  background: repeating-conic-gradient(from 10deg at 46% 86%, rgba(255, 255, 255, 0.28) 0 9deg, transparent 9deg 19deg);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .waves {
+  background: var(--dl-hero-wave);
+  border-color: color-mix(in srgb, var(--dl-hero-wave) 60%, #ffffff);
+  box-shadow: 0 -8px rgba(var(--dl-accent-rgb), 0.18), 0 -11px rgba(255, 255, 255, 0.52);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .clouds {
+  background: var(--dl-hero-cloud);
+  box-shadow: 0 -6px 0 rgba(var(--dl-accent-rgb), 0.12), 0 -10px 0 rgba(255, 255, 255, 0.65);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .clouds::before,
+:root[data-skin-active="true"] .poster.is-default-skin .clouds::after { background: var(--dl-hero-cloud); }
+:root[data-skin-active="true"] .poster.is-default-skin .clouds::before {
+  box-shadow: 8cqw 4cqw 0 -1.6cqw var(--dl-hero-cloud), 16cqw 7cqw 0 -1.3cqw var(--dl-hero-cloud);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .clouds::after {
+  box-shadow: -8cqw 5cqw 0 -1cqw var(--dl-hero-cloud), -15cqw 6cqw 0 -2.2cqw var(--dl-hero-cloud);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .spark:nth-of-type(4) { color: var(--dl-accent-fill); }
+:root[data-skin-active="true"] .poster.is-default-skin .sky i {
+  color: var(--dl-accent);
+  text-shadow: 0 .15cqw rgba(var(--dl-accent-rgb), 0.22);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .ticket {
+  filter: drop-shadow(0 5px rgba(var(--dl-accent-rgb), 0.26)) drop-shadow(0 4px 8px rgba(var(--dl-accent-rgb), 0.12));
+}
+:root[data-skin-active="true"] .poster.is-default-skin #today {
+  background: linear-gradient(to bottom, var(--dl-accent-soft) 55px, var(--dl-paper) 55px);
+  color: var(--dl-hero-ink);
+  border-radius: var(--dl-radius-card);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--dl-paper) 80%, #ffffff);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .ticket-head { border-bottom-color: var(--dl-line); }
+:root[data-skin-active="true"] .poster.is-default-skin .ticket-head b { color: var(--dl-accent); }
+:root[data-skin-active="true"] .poster.is-default-skin .ticket-head time,
+:root[data-skin-active="true"] .poster.is-default-skin .event-time,
+:root[data-skin-active="true"] .poster.is-default-skin .note { color: var(--dl-hero-ink-soft); }
+:root[data-skin-active="true"] .poster.is-default-skin .event-time svg,
+:root[data-skin-active="true"] .poster.is-default-skin .event-time b { color: var(--dl-accent); }
+:root[data-skin-active="true"] .poster.is-default-skin .pins::before,
+:root[data-skin-active="true"] .poster.is-default-skin .pins::after {
+  background: var(--dl-accent);
+  border-color: color-mix(in srgb, var(--dl-accent) 70%, #111827);
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.35), 0 3px 0 rgba(var(--dl-accent-rgb), 0.28);
+}
+:root[data-skin-active="true"] .poster.is-default-skin .ticket-arrow {
+  background: var(--dl-accent-soft);
+  color: var(--dl-accent);
+}
+:root[data-skin-active="true"] .poster.is-default-skin #today:hover .ticket-arrow {
+  background: var(--dl-accent-fill);
+  color: var(--dl-accent-on-fill);
 }
 :root[data-skin-active="true"] .poster.is-default-skin .hero-heading { color: var(--dl-hero-ink); }
 :root[data-skin-active="true"] .poster.is-default-skin .hero-heading span,
@@ -459,19 +644,23 @@ export function buildSkinTokensCss(raw = null) {
 :root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .waves,
 :root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .spark,
 :root[data-skin-active="true"][data-skin-hero="notebook"] .poster.is-default-skin .sky i { opacity: 0; }
-:root[data-skin-active="true"][data-skin-icon="soft-chip"] .mast .icon,
-:root[data-skin-active="true"][data-skin-icon="soft-chip"] .icon-button,
-:root[data-skin-active="true"][data-skin-icon="soft-chip"] .mt-icon-btn {
+/* Icon style across all 5 screens (never overrides official platform icons/logos) */
+:root[data-skin-active="true"][data-skin-icon="soft-chip"] :is(.mast .icon, .icon-button, .mt-icon-btn, .carousel-nav-btn, .meet-tab) {
   background: var(--dl-accent-soft);
   color: var(--dl-accent);
   border-color: transparent;
   border-radius: var(--dl-radius-chip);
 }
-:root[data-skin-active="true"][data-skin-icon="line"] .mast .icon,
-:root[data-skin-active="true"][data-skin-icon="line"] .icon-button,
-:root[data-skin-active="true"][data-skin-icon="line"] .mt-icon-btn {
+:root[data-skin-active="true"][data-skin-icon="line"] :is(.mast .icon, .icon-button, .mt-icon-btn, .carousel-nav-btn) {
   background: transparent;
-  border-color: var(--dl-line);
+  border: 1px solid var(--dl-line);
+  border-radius: var(--dl-radius-btn);
+}
+:root[data-skin-active="true"][data-skin-icon="line"] :is(.mast svg:not(.solid), .icon:not(.platform-icon):not(.solid)) {
+  fill: none;
+}
+:root[data-skin-active="true"][data-skin-icon="duotone"] :is(.mast .icon svg, #week-label svg, .icon:not(.platform-icon):not(.solid)) {
+  fill: rgba(var(--dl-accent-rgb), 0.16);
 }
 /* 3. Period Explorer (/period/) */
 :root[data-skin-active="true"] body:has(#report) {
@@ -485,17 +674,53 @@ export function buildSkinTokensCss(raw = null) {
   --accent-soft: var(--dl-accent-soft);
   --amber: var(--dl-accent-fill);
   --focus: var(--dl-accent);
+  --heat-1: var(--dl-heat-1);
+  --heat-2: var(--dl-heat-2);
+  --heat-3: var(--dl-heat-3);
+  --heat-4: var(--dl-heat-4);
+  --heat-missing: var(--dl-soft);
+  --green: var(--dl-accent);
+  --green-soft: var(--dl-accent-soft);
 }
 :root[data-skin-active="true"] body:has(#report) .header-inner { min-height: var(--dl-head-h); }
 :root[data-skin-active="true"] body:has(#report) .brand > strong > b { color: var(--dl-accent); }
-:root[data-skin-active="true"] body:has(#report) .header-nav-link.is-current {
+:root[data-skin-active="true"] body:has(#report) .header-nav { border-radius: var(--dl-radius-btn); }
+:root[data-skin-active="true"] body:has(#report) .header-nav-link { border-radius: var(--dl-radius-chip); }
+:root[data-skin-active="true"] body:has(#report) .header-nav-link.is-current,
+:root[data-skin-active="true"][data-theme="light"] body:has(#report) .header-nav-link.is-current {
   background: var(--dl-accent-soft);
   border-color: var(--dl-accent);
   color: var(--dl-accent);
 }
-:root[data-skin-active="true"] body:has(#report) .recap-stage-banner,
-:root[data-skin-active="true"] body:has(#report) .explorer-hub,
-:root[data-skin-active="true"] body:has(#report) .atlas-spotlight { border-radius: var(--dl-radius-card); }
+:root[data-skin-active="true"] body:has(#report) .primary-button:not(.is-yt-edit-btn):not(.is-chzzk-btn) {
+  background: var(--dl-accent-fill);
+  color: var(--dl-accent-on-fill);
+  border-radius: var(--dl-radius-btn);
+}
+:root[data-skin-active="true"] body:has(#report) :is(.recap-stage-banner, .explorer-hub, .atlas-spotlight, .atlas-surface, .quick-shelf, .broadcast-entry, .recap-awards-card, .paired-edit-card) {
+  border-radius: var(--dl-radius-card);
+}
+:root[data-skin-active="true"] body:has(#report) :is(.recap-awards-dialog, #info-dialog) {
+  border-radius: var(--dl-radius-modal);
+}
+:root[data-skin-active="true"] body:has(#report) :is(.filter-combo-trigger, .period-scope-btn, .collection-pill, .meta-chip, .row-tier-chip, .spotlight-btn, .scene-filter, .sort-switch button, .period-switch span, .map-key-btn, .recap-mode-pill, .section-jump-chip) {
+  border-radius: var(--dl-radius-chip);
+}
+:root[data-skin-active="true"] body:has(#report) :is(.recap-stage-banner, .explorer-hub, .atlas-surface) {
+  padding: var(--dl-wrap-pad);
+}
+:root[data-skin-active="true"] body:has(#report) :is(.time-atlas, .quick-discovery, .broadcast-section, .recap-stage-banner) {
+  margin-bottom: var(--dl-section-gap);
+}
+:root[data-skin-active="true"] body:has(#report) :is(.broadcast-list, .quick-strip, .collection-pills, .explorer-filters, .recap-kpi-grid) {
+  gap: var(--dl-gap);
+}
+:root[data-skin-active="true"] body:has(#report) .broadcast-row {
+  padding: var(--dl-card-pad);
+}
+:root[data-skin-active="true"] body:has(#report) :is(.collection-pill, .spotlight-btn, .scene-filter, .sort-switch button) {
+  padding: var(--dl-chip-pad);
+}
 /* 4. Timeline (/timeline/) */
 :root[data-skin-active="true"] body:has(#mt-app) {
   --bg: var(--dl-page);
@@ -511,16 +736,30 @@ export function buildSkinTokensCss(raw = null) {
   --amber: var(--dl-accent-fill);
   --review-peach: var(--dl-accent);
 }
+:root[data-skin-active="true"] .mt-header { min-height: var(--dl-head-h); }
 :root[data-skin-active="true"][data-theme="light"] .mt-header {
   background: var(--dl-paper);
   border-bottom-color: var(--dl-line);
 }
+:root[data-skin-active="true"] .mt-brand > strong > b,
 :root[data-skin-active="true"] .mt-brand b { color: var(--dl-accent); }
+:root[data-skin-active="true"] .mt-header-nav { border-radius: var(--dl-radius-btn); }
+:root[data-skin-active="true"] .mt-nav-tab { border-radius: var(--dl-radius-chip); }
 :root[data-skin-active="true"] .mt-nav-tab.is-current {
   background: var(--dl-accent-soft);
   border-color: var(--dl-accent);
   color: var(--dl-accent);
 }
+:root[data-skin-active="true"] body:has(#mt-app) :is(.mt-card, .mt-popover, .mt-inspector, .mt-lane-group) {
+  border-radius: var(--dl-radius-card);
+}
+:root[data-skin-active="true"] body:has(#mt-app) :is(.mt-btn, .mt-pill, .mt-chip, .mt-filter-btn, .mt-ctrl-btn) {
+  border-radius: var(--dl-radius-chip);
+}
+:root[data-skin-active="true"] body:has(#mt-app) :is(.mt-header-left, .mt-header-center, .mt-header-actions, .mt-lane-cards) {
+  gap: var(--dl-gap);
+}
+:root[data-skin-active="true"] body:has(#mt-app) .mt-card { padding: var(--dl-card-pad); }
 /* 5. Collab Meet (/meet/) */
 :root[data-skin-active="true"] body:has(#meet-main) {
   --m-bg: var(--dl-page);
@@ -538,11 +777,18 @@ export function buildSkinTokensCss(raw = null) {
   --m-muted: #a6b7ce;
   color: ${dark.heroInk};
 }
-:root[data-skin-active="true"] body:has(#meet-main) .meet-card { border-radius: var(--dl-radius-card); }
+:root[data-skin-active="true"] body:has(#meet-main) .meet-card {
+  border-radius: var(--dl-radius-card);
+  padding: var(--dl-card-pad);
+}
+:root[data-skin-active="true"] body:has(#meet-main) .meet-grid,
+:root[data-skin-active="true"] body:has(#meet-main) #meet-main { gap: var(--dl-gap); }
 :root[data-skin-active="true"] body:has(#meet-main) .meet-pill {
   color: var(--dl-accent);
   background: var(--dl-accent-soft);
   border-color: var(--dl-accent);
+  border-radius: var(--dl-radius-chip);
+  padding: var(--dl-chip-pad);
 }
 :root[data-skin-active="true"] body:has(#meet-main) .meet-btn:not(.secondary) {
   background: var(--dl-accent-fill);
@@ -557,6 +803,7 @@ export function buildSkinTokensCss(raw = null) {
   background: var(--dl-soft);
   color: var(--m-text);
   border-color: var(--dl-line);
+  border-radius: var(--dl-radius-btn);
 }
 :root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid-wrap,
 :root[data-skin-active="true"]:not([data-theme="dark"]) body:has(#meet-main) .meet-grid td.slot { background: var(--dl-paper); }

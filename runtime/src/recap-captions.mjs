@@ -120,7 +120,7 @@ export async function acquireKoreanCaption(video, { runner, cacheDir, signal, de
   } catch (error) {
     return { status: captionDenial([error.stderr, error.message].join(' ')) || 'unavailable' };
   } finally {
-    await rm(dir, { recursive: true, force: true, maxRetries: 2 });
+    await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }).catch(() => {});
   }
 }
 

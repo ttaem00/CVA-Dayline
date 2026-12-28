@@ -4210,3 +4210,71 @@ body.is-presenter-mode .recap-stage-banner::after { content:'단축키 · ←/�
   .recap-awards-body { padding:12px 14px 16px; }
   .recap-awards-grid { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Watchparty & unpreserved broadcast visual fallback cards */
+.row-thumb.is-visual-fallback,
+.atlas-spotlight-thumb.is-visual-fallback,
+.selection-visual-fallback {
+  display:flex;
+  align-items:stretch;
+  justify-content:stretch;
+  width:100%;
+  height:100%;
+  padding:0;
+  overflow:hidden;
+}
+.selection-visual-fallback {
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+}
+.unpreserved-visual-card {
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  width:100%;
+  height:100%;
+  padding:8px 6px;
+  text-align:center;
+  background:linear-gradient(145deg, color-mix(in srgb, var(--soft) 88%, var(--surface)), color-mix(in srgb, var(--line-soft) 65%, var(--surface)));
+  color:var(--muted);
+}
+.unpreserved-visual-card.is-watchparty-visual {
+  background:linear-gradient(145deg, color-mix(in srgb, var(--accent-soft) 72%, var(--surface)), color-mix(in srgb, #6366f1 14%, var(--surface)));
+  color:var(--accent);
+}
+:root[data-theme='dark'] .unpreserved-visual-card.is-watchparty-visual {
+  background:linear-gradient(145deg, color-mix(in srgb, var(--accent-soft) 82%, #141d2b), color-mix(in srgb, #4338ca 30%, #141d2b));
+  color:#f5ecda;
+}
+.unpreserved-visual-card .uv-icon {
+  width:22px;
+  height:22px;
+  flex:none;
+  opacity:0.9;
+}
+.unpreserved-visual-card.is-selection .uv-icon { width:34px; height:34px; }
+.unpreserved-visual-card.is-spotlight .uv-icon { width:26px; height:26px; }
+.unpreserved-visual-card .uv-badge {
+  font-size:10.5px;
+  font-weight:750;
+  line-height:1.25;
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.unpreserved-visual-card.is-selection .uv-badge { font-size:14px; }
+.unpreserved-visual-card.is-spotlight .uv-badge { font-size:12px; }
+.unpreserved-visual-card .uv-sub {
+  padding:2px 7px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--surface) 78%, transparent);
+  border:1px solid color-mix(in srgb, currentColor 24%, transparent);
+  font-size:10.5px;
+  font-weight:650;
+  line-height:1.2;
+}
+.unpreserved-visual-card.is-selection .uv-sub { font-size:12px; }

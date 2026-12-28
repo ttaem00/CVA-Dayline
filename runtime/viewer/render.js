@@ -1,7 +1,7 @@
 import { appendTimeline } from './flow.js';
 import { skinCalendar } from './cells.js';
 import { visualFor, recordContents, recordHistoryFor, recordOverview, recordSegmentVisual, usesGenericGameArtwork, setScheduleEventArtwork, enrichRecordWithDayPlan } from './content.js';
-import { kstDate, partitionPlans, dayPlanView, eventKind, isCompetition, observedOutlookIds, outlookLabel, projectDayOutcome } from './plan-view.js';
+import { kstDate, partitionPlans, dayPlanView, eventKind, isCompetition, observedOutlookIds, outlookLabel, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
 import { replayFor, enhanceVideoLink, groupRecordLinks, decorateDayPanel, requestCalendarDate, calendarArchiveLinks, appendPublicSummaries, archiveDayPreview, archiveUploadPreview, archiveRecordThumbnail, cancelCalendarDateOpening } from './dayline.js';
 import { setYouTubeThumbnailSources } from './archive-client.js';
 const dateFormat = new Intl.DateTimeFormat("ko-KR", {
@@ -271,6 +271,7 @@ export function closeDayPanel(restoreFocus=false) {
   }else finish();
 }
 export function openDay(date, events, records, links=[], origin=document.activeElement, outcome=null, searchSelection=null, observedOutlooks=null) {
+  events = coalesceRedundantScheduleEvents(events);
   ({records,links}=groupRecordLinks(records,links));
   if(document.querySelector('#day-details-dialog')?.dataset.closing)closeDayPanel();
   panelOrigin=origin;
@@ -457,7 +458,7 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
   if (!year || monthNumber < 1 || monthNumber > 12) return;
   const firstDay = new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay();
   const dayCount = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
-  const relevant = (schedule?.events || []).filter((event) => event.date.startsWith(month + "-"));
+  const relevant = coalesceRedundantScheduleEvents((schedule?.events || []).filter((event) => event.date.startsWith(month + "-")));
   const linksByDate=calendarArchiveLinks(schedule?.linksByDate || {},month);
   const today = kstDate();
   const observedFor=(date,events,dayRecords)=>date===today

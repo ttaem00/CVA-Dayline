@@ -180,7 +180,7 @@
 node runtime/bin/cva-dayline.mjs recap --workspace "../my-channel" --chzzk "치지직채널주소" --youtube "편집본채널주소" --auto-curate --review --serve --auto-resume
 ```
 
-- 채널 톤앤매너 스킨 적용 (CSS 직접 수정 금지 · 5개 화면 공통 + 라이트/다크 WCAG `>= 4.5:1` 자동 클램핑 + 업그레이드 보존): `node runtime/bin/cva-dayline.mjs skin --workspace "../my-channel" --preset ocean-breeze --accent "#0284c7" --radius soft --density comfortable --icon-style line --hero-pattern sparkles` (`--list-presets`로 7종 프리셋 확인, `--reset`으로 기본 복원)
+- 채널 톤앤매너 스킨 적용 (CSS 직접 수정 금지 · 5개 화면 공통 색상/라운드/여백/아이콘 + 라이트/다크 WCAG `>= 4.5:1` 자동 클램핑 + 공식 플랫폼 로고 색상 보존 + `public-seed.json.gz` 백업/복원 포함): `node runtime/bin/cva-dayline.mjs skin --workspace "../my-channel" --preset ocean-breeze --accent "#0284c7" --radius soft --density comfortable --icon-style line --hero-pattern sparkles` (`--list-presets`로 7종 프리셋 확인, `--reset`으로 기본 복원). 헤드리스 원터치(`auto-curate` / `curate-apply`)에서도 `channelPackPatch.skin` JSON 객체로 자동 반영됩니다.
 
 - 별도 다시보기 채널이 메인 유튜브에 추천 등록되어 있으면 `--youtube-vod`를 생략해도 자동으로 감지·연결됩니다(미등록 시에만 `--youtube-vod "다시보기채널주소"`를 추가하세요).
 - 기본값(`--youtube-mode auto`)은 저장된 API 키/동의가 있으면 **YouTube Data API v3**를 우선 사용하고, 미연결 시 터미널 프롬프트(`[1/2/3, Enter=1]`)를 안내한 뒤 불가·거부 시 자동으로 **`yt-dlp → 내장 스크립트 직접 수집 → 공개 RSS → LLM 직접 수집`**으로 폴백합니다.
