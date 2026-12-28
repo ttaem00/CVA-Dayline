@@ -562,11 +562,11 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     }
   }
   let runner;
-  if (fetchFn === globalThis.fetch && !scanYoutube &&
+  if (fetchFn === globalThis.fetch &&
       (streamer.youtubeChannelId || streamer.youtubeVodChannelId) &&
       (syncVideos || flags['fetch-captions'] || flags['match-captions'])) {
     const isApiProvider = options.provider === 'youtube_api';
-    const wantScanFallback = !pausedUntil && syncVideos && !isApiProvider;
+    const wantScanFallback = !scanYoutube && !pausedUntil && syncVideos && !isApiProvider;
     runner = await installedYtDlp();
     if (runner) sources.youtubeTool = 'installed';
     else if (!flags['no-tool-downloads']) {

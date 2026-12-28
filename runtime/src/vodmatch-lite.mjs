@@ -2246,6 +2246,79 @@ export async function runVodMatchLite(store, options = {}) {
         resolvedStatus = 'verified';
         resolvedRelation = 'broadcast_replay';
         resolvedProof = paired.explicitDate ? 'explicit_stated_date' : 'topic_duration_replay_pair';
+      } else {
+        const hasPartMark = /(?:^|[\s([【_])(?:[1-9]\s*부|상편|하편|전편|후편|part\s*\d+|ep\.?\s*\d+)(?:$|[\s)\]】_])/i.test(String(v.title || ''));
+        const isDedicatedReplayCh = Boolean(streamer?.youtubeVodChannelId && v.channelId === streamer.youtubeVodChannelId);
+        if (isDedicatedReplayCh && !hasPartMark && !isOffStreamReplayTitle(v.title) && vDur >= 600 && pubOnForWindow) {
+          const replayTitleNorm = String(v.title || '').normalize('NFKC').toLowerCase();
+          const claimedVerifiedByOtherReplay = new Set();
+          for (const rv of videos) {
+            if (rv.videoId === v.videoId || rv.videoKind !== 'youtube_full_replay') continue;
+            if (!['verified', 'verified_broadcast'].includes(rv.matchStatus)) continue;
+            for (const rel of (nonUploadRelsByVideo.get(rv.videoId) || [])) {
+              if (rel.relation !== 'broadcast_replay') continue;
+              for (const tm of String(rel.evidence || '').matchAll(/(?:^|\s)target:(\S+)/g)) {
+                if (tm[1]) claimedVerifiedByOtherReplay.add(tm[1]);
+              }
+            }
+          }
+          const inLagWindow = allBroadcasts.filter((b) => {
+            if (!b?.broadcastDate || !(b.durationSeconds >= 600)) return false;
+            if (claimedVerifiedByOtherReplay.has(b.targetKey)) return false;
+            if (touchesWithdrawal(b.broadcastDate) || !withinWindow(b.broadcastDate)) return false;
+            const lag = Math.round((Date.parse(`${pubOnForWindow}T00:00:00Z`) - Date.parse(`${b.broadcastDate}T00:00:00Z`)) / DAY_MS);
+            if (!Number.isFinite(lag) || lag < 0 || lag > 10) return false;
+            if (meta.publishedAt && b.startAt && publishedBeforeStart(meta.publishedAt, b.startAt)) return false;
+            // Reject obvious category conflict when replay title explicitly names a different game/category.
+            const bCats = getBroadcastCategoriesAll(b);
+            if (bCats.length > 0) {
+              const bMatchesTitle = bCats.some((c) => {
+                const cn = c.toLowerCase().replace(/\s+/gu, '');
+                return cn.length >= 2 && replayTitleNorm.replace(/\s+/gu, '').includes(cn);
+              });
+              if (!bMatchesTitle) {
+                const otherCats = [...new Set(allBroadcasts
+                  .filter((o) => o !== b && o.broadcastDate >= b.broadcastDate)
+                  .flatMap((o) => getBroadcastCategoriesAll(o)))];
+                const hitsOtherDistinctCat = otherCats.some((oc) => {
+                  const ocn = oc.toLowerCase().replace(/\s+/gu, '');
+                  return ocn.length >= 3 && !bCats.some((bc) => bc.toLowerCase().replace(/\s+/gu, '') === ocn)
+                    && replayTitleNorm.replace(/\s+/gu, '').includes(ocn);
+                });
+                if (hitsOtherDistinctCat) return false;
+              }
+            }
+            return true;
+          }).map((b) => {
+            const absDiff = Math.abs(Number(b.durationSeconds) - vDur);
+            const relDiff = absDiff / Math.max(Number(b.durationSeconds), vDur);
+            return { b, absDiff, relDiff };
+          });
+          const qualifying = inLagWindow.filter((c) => c.relDiff <= 0.03 || c.absDiff <= 300);
+          if (qualifying.length === 1) {
+            const winner = qualifying[0];
+            const winnerTargetKey = winner.b.targetKey || winner.b.tierBTargetKey || '';
+            const others = inLagWindow.filter((c) => c.b !== winner.b);
+            const wellSeparated = others.every((o) => o.relDiff >= 0.20 && (o.relDiff - winner.relDiff) >= 0.20);
+            const curLocked = winnerTargetKey && store.sqlite.prepare(
+              "SELECT 1 FROM dayline_curations WHERE broadcast_key=? AND (manager_locked OR withdrawn OR curation_source='manager')",
+            ).get(winnerTargetKey);
+            const canLinkTarget = Boolean(winnerTargetKey) && !winner.b.withdrawn && !winner.b.managerLocked && !curLocked && (
+              winner.b.source === 'chzzk_vod' || /^chzzk:[1-9]\d*$/.test(winnerTargetKey)
+                ? await replayIsAvailable(store, streamer.channelId, v.videoId, [winnerTargetKey])
+                : true
+            );
+            if (wellSeparated && canLinkTarget) {
+              resolvedBroadcast = winner.b;
+              resolvedDates.push(winner.b.broadcastDate);
+              targetsByDate.set(winner.b.broadcastDate, [winnerTargetKey]);
+              resolvedStatus = 'inferred';
+              resolvedRelation = 'broadcast_replay';
+              resolvedProof = 'session_replay_duration';
+              resolvedReason = null;
+            }
+          }
+        }
       }
     }
 

@@ -1079,7 +1079,7 @@ export async function applyCuratedActivities(workspaceDir, {
         id,
         title,
         semanticType,
-        dbType: (semanticType === 'story' || semanticType === 'watchparty') ? 'event' : semanticType,
+        dbType: semanticType === 'watchparty' ? 'event' : semanticType,
         aliases,
         officialRanges,
         summary: String(item.summary || `${dates[0]} ~ ${dates.at(-1)} (${dates.length}회)`),
