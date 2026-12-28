@@ -244,8 +244,8 @@
     },
     {
       "path": "runtime/engine/adaptive-scoring.mjs",
-      "sha256": "8cc298f85c35bf482aa60913f601e325048abf1177e76d0f6fb19bfbccb060f5",
-      "bytes": 59934
+      "sha256": "22478fde0781e06e12b921299c1abea435eb103c36eb00c3f92409a0de0a7eed",
+      "bytes": 61804
     },
     {
       "path": "runtime/engine/archive.mjs",
@@ -679,8 +679,8 @@
     },
     {
       "path": "runtime/tests/cold-realuse-fixes.test.mjs",
-      "sha256": "7db4c4644ffd9e45be584da87cba98b7508034e85fcfd1c90baac20d8a2f4796",
-      "bytes": 38940
+      "sha256": "f774a497314f8bb6f55b6cd156d9dd905e78c96545056d438bc4210660b42737",
+      "bytes": 42353
     },
     {
       "path": "runtime/tests/replay-thumb-and-automation.test.mjs",
@@ -1684,18 +1684,18 @@
     },
     {
       "path": "runtime/viewer/period/index.html",
-      "sha256": "da6366d915f1365225ff993a3173408de8c7c3713f0e81374cc1bee065e7749a",
+      "sha256": "5ff9170d263eaf12d752a90992464838d387b8c64bf5e2d5a569049c193b9bec",
       "bytes": 39548
     },
     {
       "path": "runtime/viewer/period/period.bundle.min.js",
-      "sha256": "f363fac992f46cb495b8f8d61de1e3baeb87ef626b09fc390de1ddee98a73ead",
+      "sha256": "352fb735b7953ead48c85e880dbd3b1848f310dad1e0a8181240eb35a0d5f15d",
       "bytes": 277180
     },
     {
       "path": "runtime/viewer/period/response-score.js",
-      "sha256": "9001c478aef0ade5da3cfdf929a474e8a577a9286e4c4989d788afbd67a70557",
-      "bytes": 96746
+      "sha256": "830e9617dc4f7e2d2d76a150c4a8942560e155d90cc4138a31dcad8682b9f463",
+      "bytes": 98616
     },
     {
       "path": "runtime/viewer/period/styles.css",
@@ -1804,12 +1804,12 @@
     },
     {
       "path": "runtime/viewer/timeline/index.html",
-      "sha256": "7756b9b61ff358391e9e42bec708f9d348f4a9a0df0ddce82941da6f1a9dc796",
+      "sha256": "eeb69ba87a92d2b68f5e75f84f37b5db7c2ba2f366209f19f84943532301006b",
       "bytes": 23991
     },
     {
       "path": "runtime/viewer/timeline/timeline.bundle.min.js",
-      "sha256": "c27e099ac7b74b7a3385d94296f3e18304b53aea8cc303d749c197ddf4449545",
+      "sha256": "da4c11a61b9523e139fb0746970697489fa62834c46f5d79357c955bb7f9f098",
       "bytes": 124434
     },
     {
@@ -1824,8 +1824,8 @@
     },
     {
       "path": "runtime/viewer/viewer-shared.bundle.min.js",
-      "sha256": "3d9c4bf5264769d73a20d59ea2e6186f87587f181a02a57cf36ad0b1cf51979a",
-      "bytes": 265353
+      "sha256": "2b69208ca46b8be38a070cf2445d360f036321c174decd94fa8827862c0756c3",
+      "bytes": 265901
     },
     {
       "path": "runtime/viewer/visual-props.LICENSE.txt",

@@ -728,3 +728,64 @@ test('Audit 2: 0-view / 0-like edits and shorts never invert above positive-view
     assert.ok(s0 < 30, `${label} 0v/0L (${s0}) must stay in bottom tier`);
   }
 });
+
+test('Immature VOD (<48h, maturityFactor < 0.65) avoids low-retention collapse and converges at 0.65', async () => {
+  const { scoreBroadcastOpenTailCohort } = await import('../engine/adaptive-scoring.mjs');
+  const mkB = (id, { vodViews, matureValue = vodViews, mf = 1.0, peak, isWatchparty = false }) => ({
+    id,
+    broadcastDate: '2026-12-20',
+    title: `Stream ${id}`,
+    isWatchparty,
+    metrics: {
+      peakViewers: { value: peak },
+      vodViews: { value: vodViews, matureValue, maturityFactor: mf },
+      chzzkVodViews: { value: vodViews, matureValue, maturityFactor: mf },
+    },
+    links: {
+      vod: { matchStatus: 'verified', playbackStatus: 'playable', url: `https://chzzk.naver.com/video/${id}` },
+      youtubeReplays: [],
+      edits: [],
+    },
+  });
+
+  // (a) Main-channel-like cohort (~7,500 mature VOD median) + fresh high-peak stream (7h old, mf=0.1212)
+  const mainCohort = [
+    ...Array.from({ length: 12 }, (_, i) => mkB(`m${i}`, {
+      vodViews: 5000 + i * 500,
+      peak: 6000 + i * 700,
+      mf: 1.0,
+    })),
+    mkB('freshHigh', { vodViews: 2594, matureValue: 3424, mf: 0.1212, peak: 15910 }),
+    mkB('matureLowRet', { vodViews: 800, matureValue: 800, mf: 1.0, peak: 15000 }),
+    mkB('freshLowPeak', { vodViews: 900, matureValue: 1188, mf: 0.12, peak: 4000 }),
+    mkB('freshAt65', { vodViews: 3424, matureValue: 3424, mf: 0.65, peak: 15910 }),
+    mkB('freshAt100', { vodViews: 3424, matureValue: 3424, mf: 1.0, peak: 15910 }),
+  ];
+  const mainRes = scoreBroadcastOpenTailCohort(mainCohort).results;
+  const freshHigh = mainRes.get(mainCohort.find((b) => b.id === 'freshHigh'));
+  const matureLowRet = mainRes.get(mainCohort.find((b) => b.id === 'matureLowRet'));
+  const freshLowPeak = mainRes.get(mainCohort.find((b) => b.id === 'freshLowPeak'));
+  const at65 = mainRes.get(mainCohort.find((b) => b.id === 'freshAt65'));
+  const at100 = mainRes.get(mainCohort.find((b) => b.id === 'freshAt100'));
+  assert.equal(freshHigh.isLowRetention, false, 'immature fresh high-peak stream must not be flagged low retention');
+  assert.ok(freshHigh.score >= 80, `fresh high-peak stream expected >= 80, got ${freshHigh.score}`);
+  assert.equal(matureLowRet.isLowRetention, true, 'mature low-retention stream must remain flagged');
+  assert.ok(matureLowRet.score <= 48, `mature low-retention stream expected <= 48, got ${matureLowRet.score}`);
+  assert.ok(freshLowPeak.score < 76, `low-peak immature stream must not be inflated into key tier, got ${freshLowPeak.score}`);
+  assert.equal(at65.score, at100.score, `maturityFactor=0.65 (${at65.score}) must converge to mature 1.0 (${at100.score})`);
+  assert.equal(at65.zVod, at100.zVod);
+
+  // (b) Low-view streamer simulation (VOD 80~165, peak 80~130; today top peak 180, 5h old VOD 22 views)
+  const smallCohort = [
+    ...Array.from({ length: 12 }, (_, i) => mkB(`s${i}`, {
+      vodViews: 80 + i * 7.5,
+      peak: 80 + i * 4.5,
+      mf: 1.0,
+    })),
+    mkB('smallFreshTop', { vodViews: 22, matureValue: 29, mf: 0.11, peak: 180 }),
+  ];
+  const smallRes = scoreBroadcastOpenTailCohort(smallCohort).results;
+  const smallFresh = smallRes.get(smallCohort.find((b) => b.id === 'smallFreshTop'));
+  assert.equal(smallFresh.isLowRetention, false, 'low-view immature stream must not trigger isLowRetention');
+  assert.ok(smallFresh.score >= 80, `low-view immature top-peak stream expected >= 80, got ${smallFresh.score}`);
+});

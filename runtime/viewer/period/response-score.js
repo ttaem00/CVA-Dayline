@@ -1263,35 +1263,64 @@ function scoreShortOpenTailCohort(shorts = [], { scoringProfile = null } = {}) {
 }
 
 function otExtractBroadcastReplayMetrics(b) {
-  const chzVals = [otMatureVal(b?.metrics?.chzzkVodViews), otMatureVal(b?.metrics?.vodViews)].filter((v) => v != null && v >= 0);
+  const readMf = (metric) => {
+    const raw = metric?.maturityFactor;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  const chzMetrics = [b?.metrics?.chzzkVodViews, b?.metrics?.vodViews]
+    .filter((m) => {
+      const mv = otMatureVal(m);
+      return mv != null && mv >= 0;
+    });
+  const chzVals = chzMetrics.map((m) => otMatureVal(m));
   const chzzkMatureViews = chzVals.length ? Math.max(...chzVals) : null;
+  const chzMfs = chzMetrics.map(readMf).filter((v) => v != null);
+  const chzzkMaturityFactor = chzMfs.length ? Math.max(...chzMfs) : null;
   const chzRawVals = [b?.metrics?.vodViews?.value, b?.metrics?.chzzkVodViews?.value]
     .filter((v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
     .map(Number);
   const chzzkRawViews = chzRawVals.length ? Math.max(...chzRawVals) : null;
 
-  const ytRepVals = (b?.links?.youtubeReplays || [])
-    .filter((r) => r && r.matchStatus !== 'held' && r.relationScope !== 'same_day_shared' && r.relationScope !== 'combined_day_broadcast' && r.attribution !== 'same-day-unattributed')
-    .map((r) => {
-      const mv = otMatureVal(r.metrics?.views);
-      if (mv == null || mv < 0) return null;
-      const splitDiv = Array.isArray(r.broadcastDates) && r.broadcastDates.length > 1 ? r.broadcastDates.length : 1;
-      return mv / splitDiv;
-    })
-    .filter((v) => v != null && v >= 0);
-  const ytReplayMatureViews = ytRepVals.length ? Math.max(...ytRepVals) : null;
-  const ytRawVals = (b?.links?.youtubeReplays || [])
-    .filter((r) => r && r.matchStatus !== 'held' && r.relationScope !== 'same_day_shared' && r.relationScope !== 'combined_day_broadcast' && r.attribution !== 'same-day-unattributed')
+  let ytReplayMatureViews = null;
+  let ytReplayMaturityFactor = null;
+  const eligibleYtReplays = (b?.links?.youtubeReplays || [])
+    .filter((r) => r && r.matchStatus !== 'held' && r.relationScope !== 'same_day_shared' && r.relationScope !== 'combined_day_broadcast' && r.attribution !== 'same-day-unattributed');
+  for (const r of eligibleYtReplays) {
+    const mv = otMatureVal(r.metrics?.views);
+    if (mv == null || mv < 0) continue;
+    const splitDiv = Array.isArray(r.broadcastDates) && r.broadcastDates.length > 1 ? r.broadcastDates.length : 1;
+    const adj = mv / splitDiv;
+    if (ytReplayMatureViews == null || adj > ytReplayMatureViews) {
+      ytReplayMatureViews = adj;
+      ytReplayMaturityFactor = readMf(r.metrics?.views);
+    }
+  }
+  const ytRawVals = eligibleYtReplays
     .map((r) => r.metrics?.views?.value)
     .filter((v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
     .map(Number);
   const ytReplayRawViews = ytRawVals.length ? Math.max(...ytRawVals) : null;
+  let vodMaturityFactor = null;
+  if (chzzkMatureViews != null && ytReplayMatureViews != null) {
+    vodMaturityFactor = (chzzkMaturityFactor == null || ytReplayMaturityFactor == null)
+      ? null
+      : Math.max(chzzkMaturityFactor, ytReplayMaturityFactor);
+  } else if (chzzkMatureViews != null) {
+    vodMaturityFactor = chzzkMaturityFactor;
+  } else if (ytReplayMatureViews != null) {
+    vodMaturityFactor = ytReplayMaturityFactor;
+  }
   const peak = Math.max(0, Number(b?.metrics?.peakViewers?.value) || 0, Number(b?.metrics?.concurrentPeak?.value) || 0);
   return {
     chzzkMatureViews,
     chzzkRawViews,
+    chzzkMaturityFactor,
     ytReplayMatureViews,
     ytReplayRawViews,
+    ytReplayMaturityFactor,
+    vodMaturityFactor,
     peakViewers: peak > 0 ? peak : null,
   };
 }
@@ -1361,10 +1390,14 @@ function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = null, sho
   const liveStats = otComputeLogStats(peaks, { sigmaMin: 0.30 });
   const otDampNegativeVodZ = (z) => (z == null ? null : (z < -1.6 ? -1.6 - 0.55 * Math.log1p(-1.6 - z) : z));
 
+  const isVodMature = (s) =>
+    (s.vodMaturityFactor == null || s.vodMaturityFactor >= 0.65)
+    && (s.chzzkMaturityFactor == null || s.chzzkMaturityFactor >= 0.65);
+
   const chzConvRatios = [];
   for (const b of playableItems) {
     const s = sigs.get(b);
-    if (s.chzzkMatureViews > 0 && s.peakViewers > 0) chzConvRatios.push(s.chzzkMatureViews / s.peakViewers);
+    if (isVodMature(s) && s.chzzkMatureViews > 0 && s.peakViewers > 0) chzConvRatios.push(s.chzzkMatureViews / s.peakViewers);
   }
   chzConvRatios.sort((a, b) => a - b);
   const medConvChzzk = chzConvRatios.length >= 4 ? otSortedQuantile(chzConvRatios, 0.5) : null;
@@ -1380,7 +1413,7 @@ function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = null, sho
     const s = sigs.get(b);
     const zChz = otDampNegativeVodZ(otEvalLogZ(s.chzzkMatureViews, chzzkStats));
     const zYt = otDampNegativeVodZ(otEvalLogZ(s.ytReplayMatureViews, ytStats));
-    const zVod = (zChz != null && zYt != null)
+    const zVodRaw = (zChz != null && zYt != null)
       ? Math.max(zChz, zYt - 0.12) + 0.10 * Math.max(0, Math.min(zChz, zYt))
       : (zChz ?? zYt);
     const zLiveRaw = otEvalLogZ(s.peakViewers, liveStats);
@@ -1449,15 +1482,33 @@ function scoreBroadcastOpenTailCohort(broadcasts = [], { editResults = null, sho
     const isBreakoutMixedOriginal = isWatchparty && isMultiSegment && bestBreakoutOriginalEditZ >= 0.85;
     const isWatchpartyDamped = isWatchparty && !isBreakoutMixedOriginal && bestDirectSingleEditZ < 0.90;
 
-    // Data-driven retention damping on zLive; all watchparties ignore external match peak boosts
+    // Data-driven retention damping on zLive; all watchparties ignore external match peak boosts.
+    // Only apply retention damping against mature VODs (maturityFactor >= 0.65 or legacy null).
     let zLiveEff = isWatchparty ? ((zLiveRaw != null && zLiveRaw < 0) ? zLiveRaw : null) : zLiveRaw;
     let isLowRetention = false;
-    if (!isWatchparty && zLiveRaw != null && medConvChzzk != null && s.chzzkMatureViews > 0 && s.peakViewers > 0) {
+    if (!isWatchparty && isVodMature(s) && zLiveRaw != null && medConvChzzk != null && s.chzzkMatureViews > 0 && s.peakViewers > 0) {
       const relConv = (s.chzzkMatureViews / s.peakViewers) / medConvChzzk;
       if (!hasPopularDirectEdit && relConv < 0.42) {
         const rho = Math.min(1.0, Math.max(0.18, (relConv - 0.12) / (0.42 - 0.12)));
         zLiveEff = zLiveRaw > 0 ? zLiveRaw * rho : zLiveRaw;
-        if (relConv < 0.25 && zVod != null && zVod < -0.1) isLowRetention = true;
+        if (relConv < 0.25 && zVodRaw != null && zVodRaw < -0.1) isLowRetention = true;
+      }
+    }
+    // For freshly ended immature VODs (maturityFactor < 0.65), blend zVodRaw toward a conservative
+    // live-peak expectation so early post-stream VOD lag does not crush high-peak broadcasts.
+    let zVod = zVodRaw;
+    if (
+      !isWatchparty
+      && zVodRaw != null
+      && s.vodMaturityFactor != null
+      && s.vodMaturityFactor < 0.65
+      && zLiveEff != null
+      && zVodRaw < zLiveEff
+    ) {
+      const zLiveExp = Math.min(zLiveEff * 0.75, 0.85);
+      if (zVodRaw < zLiveExp) {
+        const wMat = Math.min(1, Math.max(0.15, s.vodMaturityFactor / 0.65));
+        zVod = wMat * zVodRaw + (1 - wMat) * zLiveExp;
       }
     }
 
