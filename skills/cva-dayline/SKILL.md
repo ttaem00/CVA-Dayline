@@ -94,7 +94,7 @@ node "CLI" recap --workspace "W" --chzzk "<치지직주소>" --youtube "<본채�
 4. 필요 시 증분 묶음(`curate-export --incremental --max-broadcasts 25 --max-edits 30 --after ...`)으로 마무리하고 `recap --workspace "W" --existing`으로 재집계한다.
 
 ### 5단계: 채널 스킨(선택), 5개 화면 실확인 및 선택 안내
-- 스트리머 분위기에 맞춘 톤앤매너가 필요하면 `web/*.css`를 직접 수정하지 말고 선언형 스킨 CLI를 사용한다(라이트/다크 WCAG `>= 4.5:1` 명도 대비 자동 클램핑, 템플릿 업그레이드 후 보존):
+- 스트리머 분위기에 맞춘 톤앤매너가 필요하면 `web/*.css`를 직접 수정하지 말고 선언형 스킨 CLI(또는 헤드리스 `curate-apply`의 `channelPackPatch.skin`)를 사용한다(5개 화면 색상/라운드/여백/아이콘 치환, 라이트/다크 WCAG `>= 4.5:1` 명도 대비 자동 클램핑, 공식 플랫폼 로고 색상 보존, `public-seed.json.gz` 백업/복원 및 템플릿 업그레이드 후 보존):
   ```sh
   node "CLI" skin --workspace "W" --list-presets
   node "CLI" skin --workspace "W" --preset ocean-breeze --accent "#0284c7" --default-theme light --radius soft --density comfortable --icon-style line --hero-pattern sparkles

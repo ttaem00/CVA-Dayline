@@ -3,7 +3,7 @@ import './mast.js';
 import { renderSchedule, closeDayPanel, openDay } from "./render.js";
 import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.js';
 import { enrichRecordWithDayPlan, loadPublishedGameArtwork, setScheduleEventArtwork, visualFor } from './content.js';
-import { calendarLiveState, kstDate, partitionPlans, eventKind, nextBroadcast, observedDateRange, observedOutlookIds, outlookLabel, projectDayOutcome } from './plan-view.js';
+import { calendarLiveState, kstDate, partitionPlans, eventKind, nextBroadcast, observedDateRange, observedOutlookIds, outlookLabel, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
 import { initDayline, registerCalendarDateOpener, registerSearchDayOpener, calendarArchiveLinks, requestCalendarDate, loadCalendarArchive } from './dayline.js';
 import { createDesktopWidgetShell } from './widget-shell.js';
 import { attachLightDismiss } from './dialog-utils.js';
@@ -318,7 +318,7 @@ const archiveLink = evidenceOnly && document.querySelector('#calendar-period-lin
 const calendarRange = localEditing && globalThis.DaylineDataSource?.calendarWindow?.(location.search);
 let nextEvent=null,openingNext=false;
 function updateNextBroadcast(){
-  nextEvent=nextBroadcast(currentSchedule?.events || []);
+  nextEvent=nextBroadcast(coalesceRedundantScheduleEvents(currentSchedule?.events || []));
   if(!nextButton)return;
   nextButton.disabled=!nextEvent || openingNext;
   const meta=document.querySelector('#next-broadcast-meta'),title=document.querySelector('#next-broadcast-title');

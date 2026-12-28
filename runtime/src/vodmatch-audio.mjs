@@ -646,7 +646,7 @@ export async function streamHlsSegmentsToFfmpeg({
   maxStdoutBytes = 500 * 1024 * 1024,
   timeoutMs = 300_000,
   segmentTimeoutMs = 20_000,
-  concurrency = 16,
+  concurrency = 32,
   fetchFn = globalThis.fetch,
 } = {}) {
   if (!Array.isArray(segments) || !segments.length) {
@@ -782,7 +782,7 @@ export async function streamHlsSegmentsToFfmpeg({
       }
     }
 
-    const windowSize = Math.min(32, Math.max(4, concurrency * 2));
+    const windowSize = Math.min(64, Math.max(4, concurrency * 2));
     const ready = new Map();
     let nextFetchIdx = 0;
     let nextWriteIdx = 0;
@@ -1230,6 +1230,10 @@ export async function ensureAudioDescriptors({
 
   await mkdir(cacheDir, { recursive: true });
   if (platform === 'chzzk' && resolved.transport === 'hls') {
+    const hlsTimeoutMs = Math.min(
+      900_000,
+      Math.max(decodeTimeoutMs, downloadTimeoutMs, Math.ceil(Number(resolved.durationSec || 0) * 14)),
+    );
     const builder = new StreamingPcmDescriptorBuilder();
     const res = await streamHlsSegmentsToFfmpeg({
       initUrl: resolved.initUrl,
@@ -1238,7 +1242,7 @@ export async function ensureAudioDescriptors({
       captureStdout: false,
       onStdoutChunk: (chunk) => builder.pushChunk(chunk),
       outputArgs: ['-vn', '-ac', '1', '-ar', String(AUDIO_SAMPLE_RATE), '-f', 's16le', 'pipe:1'],
-      timeoutMs: Math.max(decodeTimeoutMs, downloadTimeoutMs),
+      timeoutMs: hlsTimeoutMs,
       fetchFn,
     });
     if (!res.ok) return { ok: false, cached: false, reason: res.reason };
@@ -2112,5 +2116,84 @@ export function searchAudioSources(queryDesc, sources, {
   if (mode === 'blind_short' || (mode === 'targeted' && !isCompilation)) {
     return dedupedByBroadcast.slice(0, 1);
   }
-  return dedupedByBroadcast.slice(0, maxMatches);
+  if (mode === 'targeted' && isCompilation) {
+    return dedupedByBroadcast.slice(0, maxMatches);
+  }
+  if (dedupedByBroadcast.length <= 1) {
+    return dedupedByBroadcast;
+  }
+
+  // Physical disjointness invariant: the same edit timestamp cannot originate from two
+  // different broadcasts. Suppress secondary matches whose hits overlap top1 (shared BGM bleed)
+  // or contribute <5% of a non-compilation single-stream edit.
+  const mergeRanges = (ranges) => {
+    if (!ranges.length) return [];
+    const sorted = ranges
+      .map(([s, e]) => [Number(s), Number(e)])
+      .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && e > s)
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (!sorted.length) return [];
+    const out = [sorted[0].slice()];
+    for (let i = 1; i < sorted.length; i += 1) {
+      const [s, e] = sorted[i];
+      const last = out.at(-1);
+      if (s <= last[1]) last[1] = Math.max(last[1], e);
+      else out.push([s, e]);
+    }
+    return out;
+  };
+  const overlapWithMerged = (s, e, merged) => {
+    let ov = 0;
+    for (const [ms, me] of merged) {
+      if (ms >= e) break;
+      if (me <= s) continue;
+      ov += Math.min(e, me) - Math.max(s, ms);
+    }
+    return ov;
+  };
+
+  const top1 = dedupedByBroadcast[0];
+  const accepted = [top1];
+  const claimed = top1.intervals.map((iv) => [iv.editStartSec, iv.editEndSec]);
+
+  for (const cand of dedupedByBroadcast.slice(1)) {
+    if (accepted.length >= maxMatches) break;
+    const mergedClaimed = mergeRanges(claimed);
+    const novelIntervals = cand.intervals.filter(
+      (iv) => overlapWithMerged(iv.editStartSec, iv.editEndSec, mergedClaimed) < 0.5 * Math.max(0.1, iv.editEndSec - iv.editStartSec),
+    );
+    if (!novelIntervals.length) continue;
+
+    const novelSpanSec = unionSpanSec(novelIntervals);
+    const novelWindowCount = novelIntervals.reduce((acc, iv) => acc + (iv.hits || 1), 0);
+    const novelScoreSum = Number(novelIntervals.reduce((acc, iv) => acc + (iv.hits || 1) * iv.meanScore, 0).toFixed(3));
+    const novelMeanScore = Number((novelScoreSum / Math.max(1, novelWindowCount)).toFixed(3));
+
+    const candHints = hintMap.get(cand.sourceId) || [];
+    const hasHybridHint = cand.mode === 'hybrid'
+      && candHints.length > 0
+      && novelIntervals.some((iv) => candHints.some((ho) => Math.abs((iv.sourceStartSec - iv.editStartSec) - ho) <= 12) && iv.meanScore >= 0.78);
+    const novelAnchors = novelIntervals.filter((iv) => (iv.hits || 1) >= 2 && iv.spanSec >= 7.5 && iv.meanScore >= 0.80);
+    const strongAnchor = novelAnchors.length >= 2 || novelAnchors.some((iv) => (iv.hits || 1) >= 3 && iv.spanSec >= 9.5 && iv.meanScore >= 0.83);
+    if (!hasHybridHint && !strongAnchor) continue;
+
+    if (!isCompilation) {
+      const minNovelSpan = Math.max(18, Math.min(90, top1.spanSec * 0.05));
+      if (novelSpanSec < minNovelSpan || novelScoreSum < top1.scoreSum * 0.05) continue;
+    }
+
+    accepted.push({
+      ...cand,
+      intervals: novelIntervals,
+      spanSec: novelSpanSec,
+      windowCount: novelWindowCount,
+      scoreSum: novelScoreSum,
+      meanScore: novelMeanScore,
+      indepWindows: novelAnchors.length || novelIntervals.length,
+    });
+    for (const iv of novelIntervals) {
+      claimed.push([iv.editStartSec, iv.editEndSec]);
+    }
+  }
+  return accepted;
 }

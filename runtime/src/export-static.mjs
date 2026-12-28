@@ -10,6 +10,7 @@ import { toKstDate } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { setOrInsertMetaTag, syncWorkspaceViewerAssets, writeChannelPackFiles } from './init.mjs';
 import { hashWithdrawnKey, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
+import { coalesceRedundantScheduleEvents } from '../viewer/plan-view.js';
 
 const HEAD_BOOT_CSP_HASH = "'sha256-qVPwHZhmnvu2C+6Lt0ckm+diNnOsGxhEFFc/zFDPU58='";
 const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none';`;
@@ -55,11 +56,11 @@ export function sanitizeScheduleLinks(schedObj, withdrawnKeys) {
   if (!schedObj || typeof schedObj !== 'object') return schedObj;
   const out = { ...schedObj };
   if (Array.isArray(out.events)) {
-    out.events = out.events.map((ev) => (
+    out.events = coalesceRedundantScheduleEvents(out.events.map((ev) => (
       ev && Array.isArray(ev.links)
         ? { ...ev, links: stripWithdrawnFromRecordLinks(ev.links, withdrawnKeys) }
         : ev
-    ));
+    )));
   }
   if (out.linksByDate && typeof out.linksByDate === 'object') {
     const cleanedByDate = {};
@@ -1030,10 +1031,17 @@ export async function exportStaticSite({
     for (const wk of withdrawnKeys) {
       withdrawnHashSet.add(hashWithdrawnKey(wk));
     }
+    const seedPackMeta = (channelPack?.skin || channelPack?.scoringProfile)
+      ? {
+          ...(channelPack?.skin ? { skin: channelPack.skin } : {}),
+          ...(channelPack?.scoringProfile ? { scoringProfile: channelPack.scoringProfile } : {}),
+        }
+      : null;
     const publicSeed = {
       schema: 'cva-dayline.public-seed.v1',
       generatedAt: new Date(nowMs).toISOString(),
       counts,
+      ...(seedPackMeta ? { channelPack: seedPackMeta } : {}),
       tables: {
         broadcastRecords: publicSeedRecords(seedRecords, withdrawnKeys, engine),
         archiveVideos: (seedVideos || [])
@@ -1224,6 +1232,16 @@ export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.
     const hashSet = new Set((seedWithdrawnHashes || []).map((r) => String(r.key_hash || '').trim()).filter(Boolean));
     for (const wk of withdrawnKeys) hashSet.add(hashWithdrawnKey(wk));
 
+    const skinPath = join(paths.channelPackDir, 'skin.json');
+    const scoringPath = join(paths.channelPackDir, 'scoring-profile.json');
+    let seedSkin = null;
+    let seedScoring = null;
+    if (existsSync(skinPath)) { try { seedSkin = JSON.parse(await readFile(skinPath, 'utf8')); } catch { seedSkin = null; } }
+    if (existsSync(scoringPath)) { try { seedScoring = JSON.parse(await readFile(scoringPath, 'utf8')); } catch { seedScoring = null; } }
+    const seedPackMeta = (seedSkin || seedScoring)
+      ? { ...(seedSkin ? { skin: seedSkin } : {}), ...(seedScoring ? { scoringProfile: seedScoring } : {}) }
+      : null;
+
     const filteredRecords = publicSeedRecords(seedRecords, withdrawnKeys, engine);
     const publicSeed = {
       schema: 'cva-dayline.public-seed.v1',
@@ -1233,6 +1251,7 @@ export async function refreshWorkspaceSeedSnapshot(workspaceDir, { nowMs = Date.
         edits: (seedVideos || []).filter((v) => v.video_kind === 'youtube_edit').length,
         activities: (seedActivities || []).length,
       },
+      ...(seedPackMeta ? { channelPack: seedPackMeta } : {}),
       tables: {
         broadcastRecords: filteredRecords,
         archiveVideos: (seedVideos || [])

@@ -1,6 +1,6 @@
 import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.js';
 import { setPublishedGameArtwork, setScheduleEventArtwork, visualFor, recordOverview } from './content.js';
-import { kstDate, eventKind, isCompetition, outlookLabel, observedDateRange, projectDayOutcome } from './plan-view.js';
+import { kstDate, eventKind, isCompetition, outlookLabel, observedDateRange, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
 import { calendarVideoRelations } from './archive-client.js';
 
 export { isCompetition };
@@ -208,6 +208,7 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   const failures = keys.filter((_, i) => replies[i].status === 'rejected');
   const data = Object.fromEntries(keys.map((key, i) => [key, replies[i].value]));
   const schedule = data.schedule || { events: [], linksByDate: {} };
+  const cleanScheduleEvents = coalesceRedundantScheduleEvents(schedule.events || []);
   const observations = data.observations || { days: [] };
   const records = data.records?.records || [];
   const items = data.archive?.items || [];
@@ -217,8 +218,8 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   const restReady = !!(data.schedule && data.records?.complete && !isStatic && data.observations &&
     data.archive && !data.archive.nextCursor);
   if (data.artwork?.length) setPublishedGameArtwork(data.artwork);
-  if (data.schedule) setScheduleEventArtwork(schedule.events);
-  const agenda = byDate(schedule.events.filter(event => event.date?.startsWith(month + '-')));
+  if (data.schedule) setScheduleEventArtwork(cleanScheduleEvents);
+  const agenda = byDate(cleanScheduleEvents.filter(event => event.date?.startsWith(month + '-')));
   const sessions = byDate(records);
   const replays = replayStarts(videos);
   const days = {};

@@ -834,8 +834,12 @@ export async function extractAndSaveActivities(store, {
     const hasCrossYearMonthCollision = mergedBursts.some((b, i) =>
       mergedBursts.some((other, j) => j > i && isCrossYearSameMonth(b[0], other[0])),
     );
+    const isSameCalendarYear = mergedBursts.length >= 2
+      && mergedBursts[0][0].slice(0, 4) === mergedBursts.at(-1).at(-1).slice(0, 4);
 
-    if ((qualified.length >= 2 && mergedBursts.length === 1) || (mergedBursts.length >= 3 && !hasCrossYearMonthCollision)) {
+    if ((qualified.length >= 2 && mergedBursts.length === 1)
+      || (mergedBursts.length >= 2 && !hasCrossYearMonthCollision && isSameCalendarYear)
+      || (mergedBursts.length >= 3 && !hasCrossYearMonthCollision)) {
       const uniqueKeys = [...new Set(allQualifiedBroadcasts.map((b) => b.broadcastKey))];
       const coveredCount = uniqueKeys.filter((bk) => existingSeriesCoveredKeys.has(bk)).length;
       if (uniqueKeys.length > 0 && coveredCount / uniqueKeys.length >= 0.5) continue;

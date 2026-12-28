@@ -1,3 +1,4 @@
+import { coalesceRedundantScheduleEvents } from '../viewer/plan-view.js';
 const VALID_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 86_400_000;
 
@@ -126,7 +127,7 @@ export async function buildPublicScheduleFeed(db, {
   ]);
 
   const published = schedRow?.published_json ? safeJsonParse(schedRow.published_json, null) : null;
-  const rawEvents = Array.isArray(published?.events) ? published.events : [];
+  const rawEvents = coalesceRedundantScheduleEvents(Array.isArray(published?.events) ? published.events : []);
   const events = rawEvents
     .filter((ev) => ev && VALID_DATE_RE.test(String(ev.date || '')) && ev.date >= minDate && ev.date <= maxDate)
     .map((ev) => {

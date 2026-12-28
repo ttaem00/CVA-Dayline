@@ -1,3 +1,4 @@
+import { coalesceRedundantScheduleEvents } from '../viewer/plan-view.js';
 export { normalizeSchedule } from '../viewer/schedule-model.js';
 export const BASE = "";
 
@@ -15,7 +16,12 @@ export async function contentHash(schedule) {
 }
 
 export function publicSchedule(row) {
-  return row?.published_json ? JSON.parse(row.published_json) : null;
+  if (!row?.published_json) return null;
+  const parsed = JSON.parse(row.published_json);
+  if (parsed && Array.isArray(parsed.events)) {
+    return { ...parsed, events: coalesceRedundantScheduleEvents(parsed.events) };
+  }
+  return parsed;
 }
 
 export function kstDate(now = new Date()) {

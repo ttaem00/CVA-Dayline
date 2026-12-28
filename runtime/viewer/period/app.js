@@ -29,6 +29,55 @@
   const seekSec = V.seekSec;
   const hasPlayableChzzkVod = V.hasPlayableChzzkVod;
   function icon(name, cls="") { const s=document.createElementNS("http://www.w3.org/2000/svg","svg"); s.setAttribute("class","icon "+cls); s.setAttribute("aria-hidden","true"); const u=document.createElementNS(s.namespaceURI,"use"); u.setAttribute("href","#i-"+name); s.append(u); return s; }
+  const WATCHPARTY_FALLBACK_RE = /같이\s*보기|중계|관전|시청|애니|김전일|페스페|월드컵|올림픽|\bLCK\b|월즈|영화|드라마/i;
+  function resolveUnpreservedBroadcastVisual(b) {
+    const rawCats = Array.isArray(b?.categories) ? b.categories : [];
+    const catLabels = rawCats.map(c => (typeof V?.categoryLabel === "function" ? V.categoryLabel(c) : String(c || ""))).filter(Boolean);
+    const nonTalkCat = catLabels.find(c => c && !/^(?:소통|talk|미분류|기타)$/i.test(c)) || "";
+    const titleStr = String(b?.title || "");
+    const hasWpEvent = Array.isArray(b?.eventIds) && b.eventIds.some(eid => {
+      const ev = typeof model !== "undefined" ? model?.eventMap?.get?.(eid) : null;
+      return ev && (ev.activityType === "watchparty" || ev.kind === "같이보기");
+    });
+    const isMediaCat = rawCats.some(c => /애니|영화|드라마|스포츠|같이보기|animation|movie|drama/i.test(String(c || "")));
+    const isWatchparty = Boolean(hasWpEvent || isMediaCat || WATCHPARTY_FALLBACK_RE.test(titleStr));
+    if (isWatchparty) {
+      return {
+        isWatchparty: true,
+        badge: nonTalkCat ? `${nonTalkCat} · 같이보기` : "같이보기",
+        sub: "다시보기 미보존",
+      };
+    }
+    return {
+      isWatchparty: false,
+      badge: nonTalkCat || "방송 기록",
+      sub: "다시보기 미보존",
+    };
+  }
+  function createFallbackThumbCard(b, variant = "row") {
+    const info = resolveUnpreservedBroadcastVisual(b);
+    const wrap = el("span", `unpreserved-visual-card is-${variant}` + (info.isWatchparty ? " is-watchparty-visual" : " is-record-visual"));
+    wrap.setAttribute("aria-hidden", "true");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "uv-icon");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", info.isWatchparty
+      ? "M3 5h18v12H3zM8 21h8M12 17v4M10 8.5l5 2.5-5 2.5z"
+      : "M4 5h16v14H4zM4 10h16M8 3v4M16 3v4M8 14h5");
+    svg.append(p);
+    wrap.append(svg);
+    wrap.append(el("span", "uv-badge", info.badge));
+    if (variant !== "row") {
+      wrap.append(el("span", "uv-sub", info.sub));
+    }
+    return wrap;
+  }
   function link(url,label,cls="") { const safe=D.externalUrl(typeof url === "object" ? url?.url : url); if (!safe) return null; const a=el("a",cls,label); a.href=safe; a.target="_blank"; a.rel="noopener noreferrer"; return a; }
   function crop(frame, thumbnail) {
     frame.classList.add("frame-crop");
@@ -4089,8 +4138,8 @@
           c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(image);
         }
       }else if(it.kindGroup==="replay"){
-        const box=el("span","row-thumb is-record-only");
-        box.append(el("span","row-thumb-placeholder","다시보기 미확보"));
+        const box=el("span","row-thumb is-record-only is-visual-fallback");
+        box.append(createFallbackThumbCard(it.broadcast, "row"));
         c.classList.add("has-thumb");li.classList.add("has-row-thumb");c.append(box);
       }else if(it.kindGroup==="edit"){
         const box=el("span","row-thumb is-record-only");
@@ -4809,7 +4858,13 @@
       $("selected-why").textContent=cleanWatchLead;$("selected-why").hidden=!cleanWatchLead;
       $("scene-context").hidden=true;
       $("selected-scene-title").textContent="";$("selected-scene-why").textContent="";
-      $("selection-media").hidden=!path;$("image-missing").hidden=!!path;$("selection-content").classList.toggle("without-artwork",!path);
+      const mediaEl=$("selection-media");
+      const oldFallback=mediaEl.querySelector(".selection-visual-fallback");
+      if(oldFallback)oldFallback.remove();
+      const showFallbackCard=!path && !ytThumbFallback;
+      mediaEl.hidden=!(path||showFallbackCard);
+      $("image-missing").hidden=true;
+      $("selection-content").classList.toggle("without-artwork",!(path||showFallbackCard));
       const verifiedVod=targetInfo.verifiedVod;
       const additionalVods=b.links?.additionalVods||[];
       const chzzkVods=[verifiedVod,...additionalVods].filter(hasPlayableChzzkVod)
@@ -4824,6 +4879,8 @@
       relationData(imageLink,[b.id],[],true,[]);relationData($("scene-context"),[b.id],[],true,[]);
       if(path&&imageTarget){imageLink.href=imageTarget;imageLink.setAttribute("aria-label",stripChannelPrefix(activeYtTarget?.title||copy.title)+" 재생 (새 탭)");imageLink.removeAttribute("tabindex");}else{imageLink.removeAttribute("href");imageLink.removeAttribute("aria-label");imageLink.tabIndex=-1;}
       imageLink.querySelector(".scene-image-play").hidden=!imageTarget;
+      imageLink.hidden=!path;
+      $("image-info").hidden=!path;
       if(path){
         const selImg = $("selected-image");
         selImg.referrerPolicy="no-referrer";
@@ -4831,12 +4888,12 @@
         selImg.removeAttribute("srcset"); selImg.removeAttribute("sizes");
         selImg.dataset.fallbackSrc=(selThumb.fallbackUrl&&selThumb.fallbackUrl!==path)?selThumb.fallbackUrl:"";
         if(ytThumbFallback){
-          crop($("selection-media"),null);$("selected-image-link").classList.remove("has-crop");
+          crop(mediaEl,null);$("selected-image-link").classList.remove("has-crop");
           selImg.alt=stripChannelPrefix(selThumb.ytVideo?.title||activeYtTarget?.title||copy.title);
           const ss = V.youtubeThumbSrcset ? V.youtubeThumbSrcset(path) : "";
           queueThumbnail(selImg, path, ss, "(max-width: 900px) 92vw, 420px", true);
         } else {
-          crop($("selection-media"),t);
+          crop(mediaEl,t);
           queueThumbnail(selImg, path, "", "", true);
           selImg.alt=`${t?.imageType==="synthetic-test-pattern"?"화면 확인용 예시 · ":""}${copy.title} · 방송 대표 썸네일`;
         }
@@ -4845,6 +4902,12 @@
         $("selected-image").dataset.fallbackSrc="";
         $("selected-image").removeAttribute("src");
         $("selected-image").removeAttribute("srcset");
+        if(showFallbackCard){
+          crop(mediaEl,null);
+          const fbWrap=el("div","selection-visual-fallback");
+          fbWrap.append(createFallbackThumbCard(b, "selection"));
+          mediaEl.append(fbWrap);
+        }
       }
       const evidenceAction=$("selection-evidence"),actions=$("selected-actions");actions.replaceChildren();
       const activeReplays=targetInfo.activeReplays;
@@ -5241,6 +5304,10 @@
         } else if (Number.isFinite(displayDur) && displayDur > 0) {
           tw.append(el("span", "atlas-spotlight-dur", compactSeconds(displayDur)));
         }
+        box.append(tw);
+      } else {
+        const tw = el("div", "atlas-spotlight-thumb is-visual-fallback");
+        tw.append(createFallbackThumbCard(b, "spotlight"));
         box.append(tw);
       }
       const body = el("div", "atlas-spotlight-body");

@@ -8,6 +8,7 @@ import {
   resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock,
 } from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
+import { applyWorkspaceSkin } from './skin.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, isStandaloneMusicOrOffstream, parseCompilationCalendarWindow, parseVttCues, verifyPinpointEditCandidates } from './vodmatch-vtt.mjs';
 import { extractYoutubeBroadcastClues } from './vodmatch-lite.mjs';
@@ -825,17 +826,36 @@ export async function exportCurationCorpus(workspaceDir, {
             });
           }
         }
+        let currentSkin = null;
+        const skinPath = join(paths.channelPackDir, 'skin.json');
+        if (existsSync(skinPath)) {
+          try { currentSkin = JSON.parse(await readFile(skinPath, 'utf8')); } catch { currentSkin = null; }
+        }
+        const topCategories = [...rawCatCounts.entries()]
+          .map(([category, count]) => ({ category, count }))
+          .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
         return {
           uncategorizedEdits: uncategorizedEdits.slice(0, 60),
           crypticOrMultiPartBroadcasts: crypticOrMultiPartBroadcasts.slice(0, 60),
-          observedRawCategories: [...rawCatCounts.entries()]
-            .map(([category, count]) => ({ category, count }))
-            .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category)),
+          observedRawCategories: topCategories,
           detectedTitlePrefixes: [...prefixCounts.entries()]
             .filter(([, count]) => count >= 2)
             .map(([prefix, count]) => ({ prefix, count }))
             .sort((a, b) => b.count - a.count || a.prefix.localeCompare(b.prefix))
             .slice(0, 40),
+          skinHints: {
+            activeSkin: currentSkin,
+            hasBrandAvatar: Boolean(wsCfg?.streamer?.brandAvatar),
+            topCategories: topCategories.slice(0, 8).map((c) => c.category),
+            allowed: {
+              preset: ['default', 'warm-amber', 'ocean-breeze', 'forest-mint', 'berry-rose', 'violet-night', 'monochrome-ink'],
+              defaultTheme: ['light', 'dark', 'system'],
+              radius: ['sharp', 'balanced', 'soft', 'bubble'],
+              density: ['compact', 'comfortable', 'airy'],
+              iconStyle: ['duotone', 'line', 'soft-chip'],
+              heroPattern: ['sunburst', 'sparkles', 'notebook', 'minimal'],
+            },
+          },
         };
       })(),
       broadcasts,
@@ -1605,6 +1625,19 @@ export async function applyCuratedActivities(workspaceDir, {
       rootDir,
     });
 
+    let skinUpdated = false;
+    if (channelPackPatch?.skin && typeof channelPackPatch.skin === 'object' && !Array.isArray(channelPackPatch.skin)) {
+      let skinLocked = false;
+      const skinFile = join(paths.channelPackDir, 'skin.json');
+      if (existsSync(skinFile)) {
+        try { skinLocked = JSON.parse(await readFile(skinFile, 'utf8'))?.managerLocked === true; } catch { skinLocked = false; }
+      }
+      if (!skinLocked) {
+        await applyWorkspaceSkin(workspaceDir, channelPackPatch.skin, { rootDir });
+        skinUpdated = true;
+      }
+    }
+
     const cardsExport = await exportDaylineContentCards(store, workspaceDir, { nowMs });
 
     return {
@@ -1616,7 +1649,8 @@ export async function applyCuratedActivities(workspaceDir, {
       gameEvidenceApplied,
       editCurationsApplied,
       taxonomyUpdated: Boolean(taxSync.updated),
-      packUpdated: Boolean(taxSync.updated),
+      packUpdated: Boolean(taxSync.updated || skinUpdated),
+      skinUpdated,
       exportedContentCards: cardsExport.count,
       byType: {
         tournament: normalized.filter((a) => a.semanticType === 'tournament').length,
