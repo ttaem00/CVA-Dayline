@@ -14,14 +14,16 @@
   const inferredBase = cleanBase(p.replace(/\/(?:period|timeline|admin|collab)(?:\/.*)?$/, "").replace(/\/index\.html$/, ""));
   const basePath = metaBase != null ? cleanBase(metaBase) : inferredBase;
   const apiUrl = new URL((basePath || "") + "/api/period", location.origin);
-  // from/to selects a viewport. Only forward a historical lower bound outside the rolling year.
+  // from/to selects a viewport. Only forward a historical lower bound outside the rolling year (370d cushion for leap/TZ).
   const from = q.get("from"), to = q.get("to"), qEnd = q.get("end");
-  const recentRange = from && to >= from && !qEnd && /^20\d{2}-\d{2}-\d{2}$/.test(to)
-    && Date.parse(from) >= Date.now() - 366 * 86_400_000;
+  const effEnd = qEnd || to;
+  const recentRange = from && effEnd && effEnd >= from && !qEnd && /^20\d{2}-\d{2}-\d{2}$/.test(effEnd)
+    && Date.parse(from) >= Date.now() - 370 * 86_400_000
+    && (Date.parse(effEnd) - Date.parse(from)) <= 370 * 86_400_000;
   const qFrom = recentRange ? null : from;
   const qBc = q.get("broadcast");
   if (qFrom && /^20\d{2}-\d{2}-\d{2}$/.test(qFrom)) apiUrl.searchParams.set("from", qFrom);
-  if (qEnd && /^20\d{2}-\d{2}-\d{2}$/.test(qEnd)) apiUrl.searchParams.set("end", qEnd);
+  if (!recentRange && effEnd && /^20\d{2}-\d{2}-\d{2}$/.test(effEnd)) apiUrl.searchParams.set("end", effEnd);
   if (qBc && /^(?:chzzk:[1-9]\d{0,19}|record:[a-z0-9_-]{1,32}:[A-Za-z0-9_-]{1,120})$/.test(qBc)) apiUrl.searchParams.set("broadcast", qBc);
   let reqMonths = null;
   if (isTimeline) {

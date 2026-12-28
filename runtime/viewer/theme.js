@@ -1,17 +1,17 @@
 // Run before styles paint; this preference contains only the selected appearance.
 (() => {
-  const key = document.documentElement.dataset.themeKey || 'cva-dayline-theme';
+  const rootEl = document.documentElement;
+  const key = rootEl.dataset.themeKey || 'cva-dayline-theme';
   const isWidget = typeof location !== 'undefined' && new URLSearchParams(location.search).get('widget') === '1';
-  const widgetAppearance = isWidget ? matchMedia('(prefers-color-scheme: light)') : null;
-  function preferredTheme() {
-    try {
-      const saved = localStorage.getItem(key);
-      if (saved === 'light' || saved === 'dark') return saved;
-    } catch {}
-    if (isWidget) return widgetAppearance?.matches ? 'light' : 'dark';
-    return 'light';
-  }
-  let theme = preferredTheme();
+  const rawDefault = (rootEl.dataset.defaultTheme || '').toLowerCase();
+  const initialDefault = rawDefault === 'dark'
+    ? 'dark'
+    : (rawDefault === 'system' && typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  let theme = isWidget ? 'dark' : initialDefault;
+  try {
+    const saved = !isWidget ? localStorage.getItem(key) : null;
+    if (saved === 'light' || saved === 'dark') theme = saved;
+  } catch {}
   if (isWidget) {
     document.documentElement.dataset.widget = '1';
   }
@@ -26,28 +26,19 @@
   const apply = () => {
     document.documentElement.dataset.theme = theme;
     document.querySelectorAll('[data-theme-toggle]').forEach(button => {
-      const isIconBtn = button.id === 'theme' || button.classList.contains('icon');
-      if (isIconBtn && typeof window !== 'undefined' && window.daylineIcon) {
+      if (typeof window !== 'undefined' && window.daylineIcon) {
         button.innerHTML = window.daylineIcon(theme === 'dark' ? 'sun' : 'moon');
-      } else if (!isIconBtn) {
+      } else {
         button.textContent = theme === 'dark' ? '라이트 모드' : '다크 모드';
       }
       button.setAttribute('aria-label', theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환');
       button.title = theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환';
     });
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#15181e' : '#ffb44b');
+    const metaLight = rootEl.dataset.themeColorLight || '#ffb44b';
+    const metaDark = rootEl.dataset.themeColorDark || '#15181e';
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? metaDark : metaLight);
   };
   apply();
-  if (widgetAppearance) {
-    const syncWidgetTheme = () => {
-      theme = preferredTheme();
-      apply();
-    };
-    widgetAppearance.addEventListener('change', syncWidgetTheme);
-    window.addEventListener('storage', event => {
-      if (event.key === key || event.key === null) syncWidgetTheme();
-    });
-  }
   if (document.currentScript?.hasAttribute('data-calendar-shell')) {
     const requestedMonth = new URLSearchParams(location.search).get('month');
     const kstMonth = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 7);
@@ -73,7 +64,7 @@
           transition = next;
           next.ready.catch(() => {});
           const settle = () => { if (transition === next) transition = null; };
-          next.finished.then(settle, settle);
+          next.finished.then(settle,settle);
         } catch { update(); }
       }
       try { localStorage.setItem(key, theme); } catch {}

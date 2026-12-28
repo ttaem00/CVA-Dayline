@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { extractAndSaveActivities } from './activity-extractor.mjs';
 import { applyCuratedActivities, exportCurationCorpus, isExplicitStandaloneEdit } from './curate.mjs';
+import { recoverPreHistoryDedicatedReplays } from './chzzk-sync.mjs';
 import { exportStaticSite } from './export-static.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { runSyncOnce } from './sync.mjs';
@@ -632,8 +633,16 @@ export async function runReconcile(workspaceDir, {
   }
 
   let liteResult = null;
+  let preHistoryResult = null;
   const liteStore = await openDaylineStore(paths.root, { rootDir });
   try {
+    const wsCfgPre = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
+    if (wsCfgPre?.streamer?.youtubeVodChannelId) {
+      preHistoryResult = await recoverPreHistoryDedicatedReplays(liteStore, {
+        youtubeVodChannelId: wsCfgPre.streamer.youtubeVodChannelId,
+        nowMs,
+      });
+    }
     liteResult = await runVodMatchLite(liteStore, { nowMs, rootDir });
   } finally {
     liteStore.close();
@@ -661,7 +670,8 @@ export async function runReconcile(workspaceDir, {
   const cleanLlm = String(llm || 'none').trim().toLowerCase();
   const changedByMatch = Number(vodmatchVtt?.alignedEdits || 0) > 0
     || Number(vodmatchVtt?.pairedReplays || 0) > 0
-    || Number(liteResult?.linkedCount || liteResult?.linked || 0) > 0;
+    || Number(liteResult?.linkedCount || liteResult?.linked || 0) > 0
+    || Number(preHistoryResult?.recoveredCount || 0) > 0;
 
   let curateResult = null;
   let corpusInfo = null;

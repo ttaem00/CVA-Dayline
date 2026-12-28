@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { computeAndSaveQuantitativeCurations, extractYoutubeBroadcastClues, runVodMatchLite } from './vodmatch-lite.mjs';
 import { extractAndSaveActivities } from './activity-extractor.mjs';
 import { runAutoCurate } from './auto-curate.mjs';
-import { parseExplicitOfficialReplayDates, recoverDeletedChzzkBroadcastsFromOfficialReplays, recoverPublicHistoryReplayLinks, toKstDate } from './chzzk-sync.mjs';
+import { parseExplicitOfficialReplayDates, recoverDeletedChzzkBroadcastsFromOfficialReplays, recoverPreHistoryDedicatedReplays, recoverPublicHistoryReplayLinks, toKstDate } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { initWorkspace, resolveChzzkChannelIdentity, resolveYoutubeChannelIdentity, syncWorkspaceViewerAssets } from './init.mjs';
 import { collectGameArtwork } from './game-artwork.mjs';
@@ -696,8 +696,13 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
       const restored = !syncVideos && await recoverDeletedChzzkBroadcastsFromOfficialReplays(catalog, {
         ...options, requireReplayClock: true,
       });
+      const preHistory = await recoverPreHistoryDedicatedReplays(catalog, options);
       const { inferredCount } = await recoverPublicHistoryReplayLinks(catalog, options);
-      sources.historyReplays = { restored: restored?.recoveredCount || sources.historyReplays?.restored || 0, inferred: inferredCount };
+      sources.historyReplays = {
+        restored: (restored?.recoveredCount || sources.historyReplays?.restored || 0) + (preHistory?.recoveredCount || 0),
+        inferred: inferredCount,
+        ...(preHistory?.inferredUploadDateCount ? { preHistoryUploadDateInferred: preHistory.inferredUploadDateCount } : {}),
+      };
     } finally {
       catalog.close();
     }

@@ -1104,7 +1104,7 @@ export function pairReplayToBroadcast(replayVideo, broadcastRecords) {
       ])].filter((d) => {
         if (!pubOn) return true;
         const dd = dateDiffDays(pubOn, d);
-        return dd != null && dd >= 0 && dd < 180;
+        return dd != null && dd >= 0 && dd <= 370;
       })
     : [];
   const explicitDates = new Set(explicitFullDates.length > 0 ? explicitFullDates : yearlessDates);
@@ -2963,10 +2963,16 @@ export async function runVodMatchVtt(workspaceDir, {
         : getPublicPlayerBlockedUntilMs(attemptLedger?._meta);
       const online = typeof fetch === 'function' && !runnerBlocked;
       let browser;
-      const deadline = Date.now() + (recapWindow.resume || runner || canReadPage ? 180_000 : 12_000);
+      const fastYtDlpSweep = Boolean(!recapWindow.automatic && runner);
+      const deadline = Date.now() + (fastYtDlpSweep ? 600_000 : (recapWindow.resume || runner || canReadPage ? 180_000 : 12_000));
       // A single video may need multiple requests. The automatic scheduler
       // spaces videos across batches, including the two halves of a match.
-      const limit = recapWindow.automatic ? 1 : recapWindow.resume ? 8 : 12;
+      // When yt-dlp is available for a manual/one-touch sweep, raise the cap to cover the annual corpus.
+      let limit = recapWindow.automatic
+        ? 1
+        : (fastYtDlpSweep
+            ? (Number.isFinite(recapWindow.maxFetches) ? recapWindow.maxFetches : (recapWindow.resume ? 96 : Math.min(480, Math.max(180, unmatchedEdits.length * 4))))
+            : (recapWindow.resume ? 8 : 12));
       const canFetch = () => online && !runnerBlocked && publicAttempts < limit && Date.now() < deadline;
       const tried = new Set();
       const pending = ({videoId, publishedOn, playbackStatus, meta}) => playbackStatus === 'playable' &&
@@ -2990,7 +2996,7 @@ export async function runVodMatchVtt(workspaceDir, {
           if (nominatedSourceTargetSet.has(`youtube:${videoId}`)) nominatedSourceRequestedSet.add(`youtube:${videoId}`);
         }
         if (fetch === globalThis.fetch && publicAttempts) {
-          await pause(6500);
+          await pause(captionRoute === 'yt-dlp' ? 150 : 6500);
           if (!canFetch()) return false;
         }
         publicAttempts++;
@@ -3096,9 +3102,13 @@ export async function runVodMatchVtt(workspaceDir, {
         (Number(b.sources.some(s => s.isNominated)) - Number(a.sources.some(s => s.isNominated))) ||
         ((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)),
       );
+      if (fastYtDlpSweep && !recapWindow.resume && !Number.isFinite(recapWindow.maxFetches)) {
+        limit = Math.min(480, Math.max(180, jobs.length * 4));
+      }
       // First give each edit its highest-priority nominated or mechanical candidate, then alternatives.
+      const sweepPasses = fastYtDlpSweep ? 6 : CAPTION_PASSES;
       try {
-        for (let pass = 0; pass < CAPTION_PASSES && canFetch(); pass++) {
+        for (let pass = 0; pass < sweepPasses && canFetch(); pass++) {
           for (const {edit, sources, local} of jobs) {
             if (!canFetch()) break;
             if (!await load(edit, 'edit')) continue;

@@ -3,7 +3,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { extractAndSaveActivities } from './activity-extractor.mjs';
-import { recoverDeletedChzzkBroadcastsFromOfficialReplays, syncChzzkChannel, toKstDate } from './chzzk-sync.mjs';
+import { recoverDeletedChzzkBroadcastsFromOfficialReplays, recoverPreHistoryDedicatedReplays, syncChzzkChannel, toKstDate } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
 import { saveReplayTitles } from './game-evidence.mjs';
 import { collectYoutubeArchive } from './youtube-archive.mjs';
@@ -3107,6 +3107,18 @@ async function isAwaitingContextFirstHostReview(stateDir) {
           nowMs,
           nowIso: new Date(nowMs).toISOString(),
         });
+    const preHistoryRecovery = (!deferReplayHeuristics && streamer.youtubeVodChannelId)
+      ? await recoverPreHistoryDedicatedReplays(store, {
+          youtubeVodChannelId: streamer.youtubeVodChannelId,
+          ...(options.fullBackfill && Number.isFinite(options.cutoffMs) ? { from: toKstDate(options.cutoffMs) } : {}),
+          nowMs,
+          nowIso: new Date(nowMs).toISOString(),
+        })
+      : { recoveredCount: 0, inferredUploadDateCount: 0, recoveredDates: [] };
+    if (preHistoryRecovery.recoveredCount > 0 && deletedRecovery && typeof deletedRecovery === 'object') {
+      deletedRecovery.preHistoryRecoveredCount = preHistoryRecovery.recoveredCount;
+      deletedRecovery.preHistoryInferredUploadDateCount = preHistoryRecovery.inferredUploadDateCount;
+    }
 
     const vodmatchMode = ['auto', 'llm_inferred', 'local_stt', 'skip'].includes(String(options.vodmatchMode || collectorCfg.vodmatchMode || 'auto').trim().toLowerCase())
       ? String(options.vodmatchMode || collectorCfg.vodmatchMode || 'auto').trim().toLowerCase()

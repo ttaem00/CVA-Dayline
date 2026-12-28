@@ -4,7 +4,10 @@ const dialog = document.getElementById('app-install-dialog');
 const closeButton = document.getElementById('app-install-close');
 const continueButton = document.getElementById('app-install-continue');
 
-if (typeof dialog.showModal === 'function' && !matchMedia('(display-mode: standalone)').matches && !navigator.standalone) {
+if (entry && openButton && dialog && closeButton && continueButton &&
+    typeof dialog.showModal === 'function' &&
+    !matchMedia('(display-mode: standalone)').matches &&
+    !navigator.standalone) {
   let installPrompt = null;
   entry.hidden = false;
 
@@ -27,37 +30,80 @@ if (typeof dialog.showModal === 'function' && !matchMedia('(display-mode: standa
     dialog.showModal();
   }
 
+  const status = document.getElementById('app-install-status');
+  let canInstall = typeof navigator.install === 'function' && window.isSecureContext;
+
+  function offerGuide() {
+    if (entry.hidden || dialog.open || !status) return;
+    status.textContent = '설치가 완료되지 않았어요. ';
+    const help = document.createElement('button');
+    help.type = 'button';
+    help.textContent = '설치 도움말';
+    help.setAttribute('aria-haspopup', 'dialog');
+    help.addEventListener('click', showGuide);
+    status.append(help);
+  }
+  let requesting = false;
+
   function syncInstallButtons() {
-    if (!installPrompt && document.activeElement === continueButton) closeButton.focus();
-    openButton.textContent = installPrompt ? '앱 설치' : '설치 방법 보기';
-    continueButton.hidden = !installPrompt;
+    const ready = canInstall || Boolean(installPrompt);
+    if (!ready && document.activeElement === continueButton) closeButton.focus();
+    continueButton.hidden = !ready;
+    openButton.disabled = continueButton.disabled = requesting;
+    openButton.dataset.installMode = canInstall ? 'native' : installPrompt ? 'prompt' : 'guide';
   }
 
   async function requestInstall() {
-    if (!installPrompt) {
+    if (entry.hidden || requesting) return;
+    if (!canInstall && !installPrompt) {
       showGuide();
       return;
     }
-    const prompt = installPrompt;
-    const startedInGuide = dialog.open;
-    installPrompt = null;
+    if (status) status.textContent = '브라우저에서 설치를 확인해 주세요.';
+    requesting = true;
+    const button = dialog.open ? continueButton : openButton;
     try {
-      const choicePromise = prompt.prompt();
+      // Start the browser flow synchronously within the click's user activation.
+      if (canInstall) {
+        const installation = navigator.install();
+        syncInstallButtons();
+        await installation;
+        if (status) status.textContent = '';
+        if (dialog.open) dialog.close();
+      } else {
+        const prompt = installPrompt;
+        installPrompt = null;
+        const choice = prompt.prompt();
+        syncInstallButtons();
+        const result = await choice ?? await prompt.userChoice;
+        if (status) status.textContent = '';
+        if (result?.outcome === 'accepted') {
+          if (dialog.open) dialog.close();
+        } else offerGuide();
+      }
+    } catch (error) {
+      if (status) status.textContent = '';
+      if (error?.name === 'AbortError') offerGuide();
+      else {
+        canInstall = false;
+        showGuide();
+      }
+    } finally {
+      requesting = false;
       syncInstallButtons();
-      const choice = await choicePromise;
-      if (choice?.outcome === 'accepted' && dialog.open) dialog.close();
-    } catch {
-      syncInstallButtons();
-      if (!startedInGuide) showGuide();
+      if (!entry.hidden && !dialog.open) openButton.focus({ preventScroll: true });
+      else if (dialog.open && !button.hidden) button.focus({ preventScroll: true });
     }
   }
 
+  syncInstallButtons();
   openButton.addEventListener('click', requestInstall);
   continueButton.addEventListener('click', requestInstall);
   closeButton.addEventListener('click', () => { dialog.close(); });
 
   window.addEventListener('beforeinstallprompt', (event) => {
     if (entry.hidden || typeof event.prompt !== 'function') return;
+    event.preventDefault();
     installPrompt = event;
     syncInstallButtons();
   });
@@ -68,9 +114,6 @@ if (typeof dialog.showModal === 'function' && !matchMedia('(display-mode: standa
     syncInstallButtons();
     entry.hidden = true;
     if (dialog.open) dialog.close();
-    if (restoreFocus) {
-      const target = document.getElementById('notification-title') || document.getElementById('calendar-subscribe-open');
-      target.focus({ preventScroll: true });
-    }
+    if (restoreFocus) document.getElementById('notification-title')?.focus({ preventScroll: true });
   });
 }

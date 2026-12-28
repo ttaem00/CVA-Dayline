@@ -87,7 +87,7 @@ const MIME_BY_EXT = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
 });
 
-const HEAD_BOOT_CSP_HASH = "'sha256-LigMDjtd2uamhIJwYzkXHEWOS4OnhKxiypU00wTcL50='";
+const HEAD_BOOT_CSP_HASH = "'sha256-qVPwHZhmnvu2C+6Lt0ckm+diNnOsGxhEFFc/zFDPU58='";
 
 export const LOCAL_SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -315,12 +315,17 @@ export async function readWorkspacePack(paths, engine) {
     const scoringProfile = existsSync(scoringPath)
       ? JSON.parse(await readFile(scoringPath, 'utf8'))
       : null;
+    const skinPath = join(paths.channelPackDir, 'skin.json');
+    const skin = existsSync(skinPath)
+      ? JSON.parse(await readFile(skinPath, 'utf8'))
+      : null;
     return engine.channelPackLib.normalizeChannelPack({
       schemaVersion: 1,
       streamer,
       taxonomy,
       curation,
       ...(scoringProfile ? { scoringProfile } : {}),
+      ...(skin ? { skin } : {}),
     });
   }
   return null;
@@ -954,18 +959,23 @@ export async function startDaylineServer({
                 },
               },
             });
-            await writeChannelPackFiles([paths.channelPackDir, join(paths.webDir, 'channel-pack')], nextPack);
+            await writeChannelPackFiles([paths.channelPackDir, join(paths.webDir, 'channel-pack')], nextPack, { channelPackLib: engine.channelPackLib });
             const nextCfg = { ...latestCfg, streamer: nextPack.streamer };
             await writeFile(paths.configPath, JSON.stringify(nextCfg, null, 2) + '\n', 'utf8');
             wsCfg = nextCfg;
+            const bSkinPalette = engine.channelPackLib.resolveAccessibleSkinPalette ? engine.channelPackLib.resolveAccessibleSkinPalette(nextPack.skin || null) : null;
+            const bSkinCssHash = engine.channelPackLib.buildSkinTokensCss ? createHash('sha256').update(engine.channelPackLib.buildSkinTokensCss(nextPack.skin || null)).digest('hex').slice(0, 10) : '';
             for (const [rel, opts] of [
               ['index.html', { isRootIndex: true }],
               ['cafe.html', { isCafePage: true }],
+              ['period/index.html', {}],
+              ['timeline/index.html', {}],
+              ['meet/index.html', {}],
             ]) {
               const tplHtml = join(engine.layout.viewerTemplateDir, rel);
               if (existsSync(tplHtml)) {
                 const rawHtml = await readFile(tplHtml, 'utf8');
-                await writeFile(join(paths.webDir, rel), rewriteViewerHtmlForPack(rawHtml, { pack: nextPack, dataMode: 'local-api', basePath: '', ...opts }), 'utf8');
+                await writeFile(join(paths.webDir, rel), rewriteViewerHtmlForPack(rawHtml, { pack: nextPack, dataMode: 'local-api', basePath: '', skinPalette: bSkinPalette, skinCssHash: bSkinCssHash, ...opts }), 'utf8');
               }
             }
             staticCache.clear();
@@ -1170,7 +1180,7 @@ export async function startDaylineServer({
         const rev = await readRevision();
         const rawReq = !isViewerSurfaceRequest && url.searchParams.get('raw') === '1';
         const qFrom = url.searchParams.has('from');
-        const qEnd = url.searchParams.has('end');
+        const qEnd = url.searchParams.has('end') || url.searchParams.has('to');
         const qBc = url.searchParams.get('broadcast') || '';
         const mRaw = url.searchParams.get('months');
         const targetMonths = (mRaw == null || mRaw === '') ? 12 : Number(mRaw);
@@ -1200,16 +1210,25 @@ export async function startDaylineServer({
         const channelPack = await loadChannelPack();
         const webImagesDir = join(paths.webDir, 'images');
         const tplImagesDir = join(engine.layout.viewerTemplateDir, 'images');
-        const payload = await engine.periodApi.publicPeriod(
-          store.DB,
-          url.searchParams,
-          Date.now(),
-          null,
-          {
-            ...(channelPack ? { channelPack } : {}),
-            hasImageFile: (imgId) => hasArtworkFileOnDisk(imgId, webImagesDir, tplImagesDir),
-          },
-        );
+        let payload;
+        try {
+          payload = await engine.periodApi.publicPeriod(
+            store.DB,
+            url.searchParams,
+            Date.now(),
+            null,
+            {
+              ...(channelPack ? { channelPack } : {}),
+              hasImageFile: (imgId) => hasArtworkFileOnDisk(imgId, webImagesDir, tplImagesDir),
+            },
+          );
+        } catch (err) {
+          const code = String(err?.message || '');
+          if (code.startsWith('INVALID_PERIOD_')) {
+            return sendJson(res, 400, { error: code }, {}, req);
+          }
+          throw err;
+        }
         const wirePayload = rawReq ? payload : engine.periodApi.compactPeriodPayload(payload);
         await attachPeriodVodmatchSummary(wirePayload, payload, url.searchParams, channelPack);
         const serialized = JSON.stringify(wirePayload);
@@ -1396,6 +1415,7 @@ export async function startDaylineServer({
             ...engine.archiveApi.sanitizePublicRecordDetails(details),
             links: stripWithdrawnFromRecordLinks(details.links || [], withdrawnKeys),
             clockKnown: details.clockKnown !== false,
+            ...(details.uploadDateInferred === true ? { uploadDateInferred: true } : {}),
             ...(details.recoveredFromDeletedChzzk || r.source === 'youtube_replay' ? { reconstructed: true } : {}),
             visual,
             ...gameLabel,

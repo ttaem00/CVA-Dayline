@@ -6,6 +6,7 @@ import { kstDate, observedDateRange, projectDayOutcome, calendarLiveState } from
 const pack = globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
 const isStaticMode = (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'static-json';
 
+// Both the weekly links and the month grid need the same archive, rest and live evidence.
 export async function cafeMonth(m, today) {
   const data = await boardMonth(m, { today });
   const { schedule, records, observations, items, failures } = data;

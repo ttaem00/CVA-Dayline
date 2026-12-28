@@ -440,7 +440,7 @@ export function setOrInsertMetaTag(html, name, content) {
   return html.replace(/<\/head>/i, `  ${tag}\n</head>`);
 }
 
-export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', basePath = '', isRootIndex = false, isCafePage = false } = {}) {
+export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', basePath = '', isRootIndex = false, isCafePage = false, skinPalette = null, skinCssHash = '' } = {}) {
   const streamer = pack?.streamer || {};
   const name = String(streamer.name || 'Creator');
   const shortName = String(streamer.shortName || name);
@@ -500,6 +500,26 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
   out = setOrInsertMetaTag(out, 'dayline-base-path', basePath);
   const packVer = createHash('sha256').update(JSON.stringify(pack || {})).digest('hex').slice(0, 10);
   out = out.replace(/browser-pack\.js(?:\?v=[0-9a-f]+)?/gi, `browser-pack.js?v=${packVer}`);
+  if (skinCssHash) {
+    out = out.replace(/skin-tokens\.css(?:\?v=[0-9a-f]+)?/gi, `skin-tokens.css?v=${skinCssHash}`);
+  } else {
+    out = out.replace(/skin-tokens\.css(?:\?v=[0-9a-f]+)?/gi, `skin-tokens.css?v=${packVer}`);
+  }
+  if (skinPalette?.active && skinPalette?.skin) {
+    const sk = skinPalette.skin;
+    const initTheme = sk.defaultTheme === 'dark' ? 'dark' : 'light';
+    const metaTheme = initTheme === 'dark' ? skinPalette.dark.themeColor : skinPalette.light.themeColor;
+    out = out.replace(/<html\b([^>]*)>/i, (_m, attrs) => {
+      let a = String(attrs || '')
+        .replace(/\sdata-skin-[a-z-]+="[^"]*"/gi, '')
+        .replace(/\sdata-default-theme="[^"]*"/gi, '')
+        .replace(/\sdata-theme-color-(?:light|dark)="[^"]*"/gi, '')
+        .replace(/\sdata-theme="[^"]*"/gi, '');
+      a += ` data-theme="${initTheme}" data-skin-active="true" data-default-theme="${escapeHtml(sk.defaultTheme)}" data-theme-color-light="${escapeHtml(skinPalette.light.themeColor)}" data-theme-color-dark="${escapeHtml(skinPalette.dark.themeColor)}" data-skin-radius="${escapeHtml(sk.radius)}" data-skin-density="${escapeHtml(sk.density)}" data-skin-icon="${escapeHtml(sk.iconStyle)}" data-skin-hero="${escapeHtml(sk.heroPattern)}"`;
+      return `<html${a}>`;
+    });
+    out = out.replace(/<meta\s+name=["']theme-color["'][^>]*>/i, `<meta name="theme-color" content="${escapeHtml(metaTheme)}">`);
+  }
   if (appTitle && !isRootIndex && !isCafePage) {
     out = out.replace(/<title>[^<]*<\/title>/i, (m) => m.replace(DEFAULT_TEMPLATE_NAME, escapeHtml(name)));
   }
@@ -657,9 +677,13 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
   return out;
 }
 
-async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath }, dstDir, pack, { basePath = '', dataMode = 'local-api' } = {}) {
+async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath, channelPackLib }, dstDir, pack, { basePath = '', dataMode = 'local-api' } = {}) {
   const SKIP_DIRS = new Set(['admin', 'collab', 'channel-pack', 'masks']);
   const SKIP_FILES = new Set(['PretendardVariable.woff2', 'title.svg']);
+  const skinPalette = channelPackLib?.resolveAccessibleSkinPalette ? channelPackLib.resolveAccessibleSkinPalette(pack?.skin || null) : null;
+  const skinCssHash = channelPackLib?.buildSkinTokensCss
+    ? createHash('sha256').update(channelPackLib.buildSkinTokensCss(pack?.skin || null)).digest('hex').slice(0, 10)
+    : '';
 
   async function walk(curSrc) {
     const entries = await readdir(curSrc, { withFileTypes: true });
@@ -686,6 +710,8 @@ async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath }
           basePath,
           isRootIndex: rel === 'index.html',
           isCafePage: rel === 'cafe.html',
+          skinPalette,
+          skinCssHash,
         });
         await writeFile(target, rewritten, 'utf8');
       } else if (
@@ -725,6 +751,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
     'index.html', 'cafe.html', 'skin.css', 'calendar.bundle.min.js', 'cafe.bundle.min.js', 'viewer-shared.bundle.min.js',
     'period/index.html', 'period/period.bundle.min.js', 'period/styles.css', 'period/watch-focus.css', 'period/atlas.css',
     'timeline/index.html', 'timeline/timeline.bundle.min.js', 'timeline/timeline.css',
+    'meet/index.html',
   ];
   const sigParts = [];
   for (const rel of sigFiles) {
@@ -738,7 +765,9 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   try {
     const curSig = (await readFile(sigPath, 'utf8')).trim();
     const rootHtmlPath = join(paths.webDir, 'index.html');
-    if (curSig === sig && existsSync(rootHtmlPath)) {
+    if (curSig === sig && existsSync(rootHtmlPath)
+        && existsSync(join(paths.webDir, 'channel-pack', 'skin-tokens.css'))
+        && existsSync(join(paths.channelPackDir, 'skin-tokens.css'))) {
       const rootHtml = await readFile(rootHtmlPath, 'utf8');
       if (rootHtml.includes('content="local-api"')) {
         return { synced: false, reason: 'up_to_date' };
@@ -751,12 +780,19 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
     const streamer = JSON.parse(await readFile(scPath, 'utf8'));
     const taxPath = join(paths.channelPackDir, 'taxonomy.json');
     const curPath = join(paths.channelPackDir, 'curation-overrides.json');
+    const spPath = join(paths.channelPackDir, 'scoring-profile.json');
+    const skPath = join(paths.channelPackDir, 'skin.json');
     const taxonomy = existsSync(taxPath) ? JSON.parse(await readFile(taxPath, 'utf8')) : { schemaVersion: 1 };
     const curation = existsSync(curPath) ? JSON.parse(await readFile(curPath, 'utf8')) : { schemaVersion: 1 };
-    return { schemaVersion: 1, streamer, taxonomy, curation };
+    const scoringProfile = existsSync(spPath) ? JSON.parse(await readFile(spPath, 'utf8')) : undefined;
+    const skin = existsSync(skPath) ? JSON.parse(await readFile(skPath, 'utf8')) : undefined;
+    return { schemaVersion: 1, streamer, taxonomy, curation, ...(scoringProfile ? { scoringProfile } : {}), ...(skin ? { skin } : {}) };
   })();
   if (!packRaw) return { synced: false, reason: 'no_pack' };
   const pack = engine.channelPackLib.normalizeChannelPack(packRaw);
+  const skinPalette = engine.channelPackLib.resolveAccessibleSkinPalette ? engine.channelPackLib.resolveAccessibleSkinPalette(pack.skin || null) : null;
+  const skinCss = engine.channelPackLib.buildSkinTokensCss ? engine.channelPackLib.buildSkinTokensCss(pack.skin || null) : '/* Default DAYLINE skin: no overrides applied. */\n';
+  const skinCssHash = createHash('sha256').update(skinCss).digest('hex').slice(0, 10);
   const preserveSkipDirs = new Set(['admin', 'collab', 'channel-pack', 'images', 'cafe-merch', 'data', 'masks']);
   const SKIP_FILES = new Set(['PretendardVariable.woff2', 'title.svg']);
   const cvaLogoPath = engine.layout.cvaLogoPath;
@@ -777,7 +813,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
         await copyFile(cvaLogoPath, target);
       } else if (entry.name.endsWith('.html')) {
         const html = await readFile(fullSrc, 'utf8');
-        await writeFile(target, rewriteViewerHtmlForPack(html, { pack, dataMode: 'local-api', basePath: '', isRootIndex: rel === 'index.html', isCafePage: rel === 'cafe.html' }), 'utf8');
+        await writeFile(target, rewriteViewerHtmlForPack(html, { pack, dataMode: 'local-api', basePath: '', isRootIndex: rel === 'index.html', isCafePage: rel === 'cafe.html', skinPalette, skinCssHash }), 'utf8');
       } else if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs') || entry.name.endsWith('.css') || entry.name === 'manifest.webmanifest') {
         const code = await readFile(fullSrc, 'utf8');
         await writeFile(target, rewriteViewerScriptForPack(rel, code, pack), 'utf8');
@@ -788,6 +824,11 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   };
   await mkdir(paths.webDir, { recursive: true });
   await copyInPlace(srcDir);
+  await writeChannelPackFiles(
+    [paths.channelPackDir, join(paths.webDir, 'channel-pack')],
+    pack,
+    { channelPackLib: engine.channelPackLib },
+  );
   if (existsSync(engine.layout.channelPackIndexPath)) {
     await mkdir(paths.channelPackDir, { recursive: true });
     await mkdir(join(paths.webDir, 'channel-pack'), { recursive: true });
@@ -798,19 +839,41 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   return { synced: true };
 }
 
-export async function writeChannelPackFiles(targetDirs, pack) {
-  const streamerJson = JSON.stringify(pack.streamer, null, 2) + '\n';
-  const taxonomyJson = JSON.stringify(pack.taxonomy, null, 2) + '\n';
-  const curationJson = JSON.stringify(pack.curation, null, 2) + '\n';
-  const scoringJson = pack.scoringProfile ? JSON.stringify(pack.scoringProfile, null, 2) + '\n' : '';
+export async function writeChannelPackFiles(targetDirs, pack, { channelPackLib = null, preserveExistingSkin = true } = {}) {
+  let cpLib = channelPackLib;
+  if (!cpLib) {
+    try { cpLib = (await loadSharedEngine()).channelPackLib; } catch {}
+  }
+  const hasExplicitSkin = Object.hasOwn(pack || {}, 'skin');
+  let resolvedSkin = hasExplicitSkin ? (pack.skin || null) : null;
+  if (!hasExplicitSkin && preserveExistingSkin) {
+    for (const dir of targetDirs) {
+      const skPath = join(dir, 'skin.json');
+      if (existsSync(skPath)) {
+        try { resolvedSkin = JSON.parse(await readFile(skPath, 'utf8')); break; } catch {}
+      }
+    }
+  }
+  const effectivePack = resolvedSkin && !hasExplicitSkin
+    ? (cpLib?.normalizeChannelPack ? cpLib.normalizeChannelPack({ ...pack, skin: resolvedSkin }) : { ...pack, skin: resolvedSkin })
+    : pack;
+  const streamerJson = JSON.stringify(effectivePack.streamer, null, 2) + '\n';
+  const taxonomyJson = JSON.stringify(effectivePack.taxonomy, null, 2) + '\n';
+  const curationJson = JSON.stringify(effectivePack.curation, null, 2) + '\n';
+  const scoringJson = effectivePack.scoringProfile ? JSON.stringify(effectivePack.scoringProfile, null, 2) + '\n' : '';
+  const skinActive = Boolean(effectivePack.skin && !(cpLib?.isDefaultPackSkin ? cpLib.isDefaultPackSkin(effectivePack.skin) : false));
+  const skinJson = skinActive ? JSON.stringify(effectivePack.skin, null, 2) + '\n' : '';
+  const skinCss = cpLib?.buildSkinTokensCss
+    ? cpLib.buildSkinTokensCss(effectivePack.skin || null)
+    : '/* Default DAYLINE skin: no overrides applied. */\n';
   const browserPackJs = `/* Generated by cva-dayline init */
 (function (root) {
-  const pack = ${JSON.stringify(pack)};
+  const pack = ${JSON.stringify(effectivePack)};
   root.DAYLINE_CHANNEL_PACK = pack;
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
   const packDataJs = `/* Generated by cva-dayline init */
-export const RAW_CHANNEL_PACK = ${JSON.stringify(pack, null, 2)};
+export const RAW_CHANNEL_PACK = ${JSON.stringify(effectivePack, null, 2)};
 export default RAW_CHANNEL_PACK;
 `;
 
@@ -821,6 +884,10 @@ export default RAW_CHANNEL_PACK;
       writeFile(join(dir, 'taxonomy.json'), taxonomyJson, 'utf8'),
       writeFile(join(dir, 'curation-overrides.json'), curationJson, 'utf8'),
       ...(scoringJson ? [writeFile(join(dir, 'scoring-profile.json'), scoringJson, 'utf8')] : []),
+      ...(skinJson
+        ? [writeFile(join(dir, 'skin.json'), skinJson, 'utf8')]
+        : [rm(join(dir, 'skin.json'), { force: true }).catch(() => {})]),
+      writeFile(join(dir, 'skin-tokens.css'), skinCss, 'utf8'),
       writeFile(join(dir, 'browser-pack.js'), browserPackJs, 'utf8'),
       writeFile(join(dir, 'pack-data.js'), packDataJs, 'utf8'),
     ]);
@@ -937,6 +1004,7 @@ export async function initWorkspace(workspaceDir, options = {}) {
   let existingTaxonomy = null;
   let existingCuration = null;
   let existingScoringProfile = null;
+  let existingSkin = null;
   try {
     if (existsSync(paths.configPath)) {
       const parsedCfg = JSON.parse(await readFile(paths.configPath, 'utf8'));
@@ -955,9 +1023,11 @@ export async function initWorkspace(workspaceDir, options = {}) {
           const taxPath = join(paths.channelPackDir, 'taxonomy.json');
           const curPath = join(paths.channelPackDir, 'curation-overrides.json');
           const spPath = join(paths.channelPackDir, 'scoring-profile.json');
+          const skPath = join(paths.channelPackDir, 'skin.json');
           if (existsSync(taxPath)) existingTaxonomy = JSON.parse(await readFile(taxPath, 'utf8'));
           if (existsSync(curPath)) existingCuration = JSON.parse(await readFile(curPath, 'utf8'));
           if (existsSync(spPath)) existingScoringProfile = JSON.parse(await readFile(spPath, 'utf8'));
+          if (existsSync(skPath)) existingSkin = JSON.parse(await readFile(skPath, 'utf8'));
         }
       }
     }
@@ -1057,16 +1127,20 @@ export async function initWorkspace(workspaceDir, options = {}) {
     ...(options.scoringProfile || existingScoringProfile
       ? { scoringProfile: options.scoringProfile || existingScoringProfile }
       : {}),
+    ...(options.skin || existingSkin
+      ? { skin: options.skin || existingSkin }
+      : {}),
   });
 
   await mkdir(paths.root, { recursive: true });
-  await copyFilteredViewerTree(engine.layout, paths.webDir, normalizedPack, {
+  await copyFilteredViewerTree({ ...engine.layout, channelPackLib: engine.channelPackLib }, paths.webDir, normalizedPack, {
     basePath: '',
     dataMode: 'local-api',
   });
   await writeChannelPackFiles(
     [paths.channelPackDir, join(paths.webDir, 'channel-pack')],
     normalizedPack,
+    { channelPackLib: engine.channelPackLib },
   );
   // Copy shared channel-pack/index.js alongside generated pack modules.
   if (existsSync(engine.layout.channelPackIndexPath)) {

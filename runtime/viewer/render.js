@@ -204,9 +204,12 @@ function recordCard(record, privateImages = false, dayEvents = []) {
   const visual=visualFor(record,privateImages),item=el('li','record-card tone-'+visual.tone),recTitle=effectiveRecordTitle(record,visual);
   item.dataset.recordId=record.id;
   if(record.source)item.dataset.recordSource=record.source;
+  const timeLabel = record.uploadDateInferred
+    ? '업로드일 추정'
+    : (record.clockKnown === false ? '시각 미확인' : recordRange(record));
   item.append(privateImages ? artworkImage(visual.image,'content-image') : representativeRecordImage([record],visual,'content-image'),
     el('div','record-card-body'));
-  item.lastChild.append(el('h4','record-content-title',visual.label),el('span','badge actual','완료'),el('time','record-time',recordRange(record)),
+  item.lastChild.append(el('h4','record-content-title',visual.label),el('span',record.uploadDateInferred ? 'badge tentative' : 'badge actual',record.uploadDateInferred ? '추정' : '완료'),el('time','record-time',timeLabel),
     el('span','content-label',recordHistoryFor(record).length ? '콘텐츠 '+new Set(recordContents(record).map(row=>row.key==='game'?row.key+':'+row.category:row.key)).size+'종' : visual.type));
   const history=recordHistoryFor(record);
   const historyShowsTitle=history.length>1 && history.some(row=>row.title===recTitle);
@@ -692,13 +695,18 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
       const recTitle = effectiveRecordTitle(displayRecord, visual);
       const link = el("a", "calendar-event actual tone-"+visual.tone+(first?'':' compact-record')); link.href = (overview?"#day-":"#records-") + date;
       link.dataset.recordId = record.id; link.dataset.recordSource = record.source;
-      link.title = "실제 방송 · " + recordRange(record) + " · " + recTitle;
+      const timeLabel = record.uploadDateInferred
+        ? '업로드일 추정'
+        : (record.clockKnown === false ? '시각 미확인' : recordRange(record));
+      const statusLabel = record.uploadDateInferred ? '추정' : '완료';
+      const statusClass = record.uploadDateInferred ? 'calendar-status status-chip tentative' : 'calendar-status status-chip actual';
+      link.title = "실제 방송 · " + timeLabel + " · " + recTitle;
       link.append(overview ? representativeRecordImage(dayRecords.map(r=>enrichRecordWithDayPlan(r, dayEvents)),visual,'content-image') : contentImage(displayRecord,privateImages));
       const count=overviewData?.contents.length||1;
       const headline=visual.displayName || (overview ? (visual.key==='lol'?'LoL':visual.label)+(count>1?' 외 '+(count-1)+'종':'') : recTitle);
       if(overview){if(dayRecords.length>1)link.append(el('span','calendar-content', '방송 '+dayRecords.length+'회'));}
-      else link.append(el('span','calendar-content',visual.label+' · '+visual.type),el('span','calendar-time',recordRange(record)));
-      link.append(el("span", "calendar-title", headline),el('span','calendar-status status-chip actual','완료'));
+      else link.append(el('span','calendar-content',visual.label+' · '+visual.type),el('span','calendar-time',timeLabel));
+      link.append(el("span", "calendar-title", headline),el('span',statusClass,statusLabel));
       cell.append(link);
     }
     const visibleTotal=calendarEvents.length+dayRecords.length;

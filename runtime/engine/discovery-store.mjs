@@ -276,17 +276,24 @@ export async function runDiscoveryOperation(db, input, { action = 'discovery-pre
     };
   });
 
-  // Refuse overwriting an existing positive view_count with an unconfirmed/parse-failed view_count = 0.
+  // Only missing or zero counts can be rejected based on existing positive views.
   const existingPositiveViewKeys = new Set();
-  const obsKeys = [...new Set(batch.videoObservations.map(o => `${o.platform}:${o.videoId}`))];
-  if (obsKeys.length) {
+  const uncertainViewKeys = new Map();
+  for (const row of batch.videoObservations) {
+    if (row.viewCount === null || row.viewCount === 0) {
+      uncertainViewKeys.set(`${row.platform}:${row.videoId}`, [row.platform, row.videoId]);
+    }
+  }
+  if (uncertainViewKeys.size) {
     const maxRows = await db.prepare(
-      `SELECT platform || ':' || video_id AS vkey, MAX(view_count) AS max_views
-       FROM dayline_video_observations
-       WHERE (platform || ':' || video_id) IN (SELECT value FROM json_each(?))
-         AND view_count > 0
-       GROUP BY platform, video_id`
-    ).bind(JSON.stringify(obsKeys)).all();
+      `SELECT json_extract(k.value, '$[0]') || ':' || json_extract(k.value, '$[1]') AS vkey,
+              (SELECT MAX(o.view_count)
+               FROM dayline_video_observations o
+               WHERE o.platform = json_extract(k.value, '$[0]')
+                 AND o.video_id = json_extract(k.value, '$[1]')
+                 AND o.view_count > 0) AS max_views
+       FROM json_each(?) k`
+    ).bind(JSON.stringify([...uncertainViewKeys.values()])).all();
     for (const r of maxRows.results || []) {
       if (Number(r.max_views || 0) > 0) existingPositiveViewKeys.add(r.vkey);
     }
