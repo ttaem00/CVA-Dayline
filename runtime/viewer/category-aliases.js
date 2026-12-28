@@ -227,24 +227,6 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
     }
   }
 
-  // Alias lists are fixed for this channel pack. Prepare them once for every title and chapter.
-  const categoryMatchers = [];
-  for (const [canonical, aliases] of canonicalGroupTerms) {
-    if (canonical === 'talk') continue;
-    const terms = [];
-    for (const alias of aliases) {
-      const text = String(alias || '').trim();
-      if (!text) continue;
-      if (IS_SHORT_ASCII_ALIAS_RE.test(text)) terms.push(buildAsciiWordAliasRegex(text));
-      else if (text.length <= 2) terms.push(buildShortAliasRegex(text));
-      else {
-        const key = normalizeCategoryKey(text);
-        if (key.length >= 2) terms.push(key);
-      }
-    }
-    categoryMatchers.push([canonical, terms]);
-  }
-
   const compileSafeRe = (p, flags = '') => {
     if (!p || typeof p !== 'string') return null;
     try { return new RegExp(p, flags); } catch { return null; }
@@ -363,16 +345,26 @@ export function createCategoryAliasEngine(rawPack = DEFAULT_CHANNEL_PACK) {
     const normForSoccer = normalizeCategoryKey(rawForSoccer);
     const lowerForSoccer = rawForSoccer.toLocaleLowerCase('ko-KR');
     const found = [];
-    for (const [canonical, terms] of categoryMatchers) {
+    for (const [canonical, aliases] of canonicalGroupTerms.entries()) {
+      if (canonical === 'talk') continue;
       const isSoccer = canonical === '축구';
       const isSc1 = canonical === '스타크래프트 : 리마스터';
       const targetRaw = isSc1 ? rawWithoutSc2 : (isSoccer ? rawForSoccer : rawWithoutFutureWait);
       const targetNorm = isSc1 ? normWithoutSc2 : (isSoccer ? normForSoccer : normWithoutFutureWait);
       const targetLower = isSc1 ? lowerWithoutSc2 : (isSoccer ? lowerForSoccer : lowerWithoutFutureWait);
       if (!targetRaw.trim()) continue;
-      const hit = terms.some(term =>
-        typeof term === 'string' ? targetNorm.includes(term) : term.test(targetLower)
-      );
+      const hit = aliases.some(alias => {
+        const a = String(alias || '').trim();
+        if (!a) return false;
+        if (IS_SHORT_ASCII_ALIAS_RE.test(a)) {
+          return buildAsciiWordAliasRegex(a).test(targetLower);
+        }
+        if (a.length <= 2) {
+          return buildShortAliasRegex(a).test(targetLower);
+        }
+        const key = normalizeCategoryKey(a);
+        return key.length >= 2 && targetNorm.includes(key);
+      });
       if (hit && !isAliasOnlyInDeferredWaitContext(targetRaw, expandCategoryAliases(canonical))) {
         found.push(canonical);
       }

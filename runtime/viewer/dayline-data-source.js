@@ -51,6 +51,42 @@
     return { mode, basePath, staticBase };
   }
 
+  function validDay(value) {
+    return ISO_DATE_RE.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+  }
+
+  function calendarWindow(search) {
+    if (resolveDataSourceConfig().mode !== "local-api") return null;
+    const params = new URLSearchParams(search);
+    const from = params.get("archiveFrom"), to = params.get("archiveEnd");
+    return validDay(from) && validDay(to) && from <= to ? { from, to } : null;
+  }
+
+  // The API window and the user's zoom inside it are independent. Keep both on reload.
+  function workspaceWindow(search, broadcasts) {
+    if (resolveDataSourceConfig().mode !== "local-api") return null;
+    const params = new URLSearchParams(search);
+    const from = params.get("from"), end = params.get("end");
+    if (!validDay(from) || !validDay(end) || from > end) return null;
+    const last = (broadcasts || []).reduce((day, row) =>
+      row.broadcastDate >= from && row.broadcastDate <= end && row.broadcastDate > day ? row.broadcastDate : day, "");
+    return {
+      calendar: "../?month=" + (last || end).slice(0, 7) + "&archiveFrom=" + from + "&archiveEnd=" + end,
+      preserve(target) {
+        target.set("from", from);
+        target.set("end", end);
+      },
+      search(target) {
+        target.set("view", "search");
+        if (!target.has("month")) target.set("month", (last || end).slice(0, 7));
+        target.set("archiveFrom", from);
+        target.set("archiveEnd", end);
+        if (!target.has("from")) target.set("from", from);
+        if (!target.has("to")) target.set("to", end);
+      }
+    };
+  }
+
   function buildPeriodQueryParams(searchStr = "", { isTimeline = false } = {}) {
     const q = new URLSearchParams(searchStr || "");
     const out = new URLSearchParams();
@@ -239,6 +275,11 @@
         videoId: vid,
         channelId: cand.channelId || defaultChannel,
         ...cand,
+        editRecommendationScore: cand.editRecommendationScore != null && Number.isFinite(Number(cand.editRecommendationScore)) ? Number(cand.editRecommendationScore) : null,
+        shortRecommendationScore: cand.shortRecommendationScore != null && Number.isFinite(Number(cand.shortRecommendationScore)) ? Number(cand.shortRecommendationScore) : null,
+        replayRecommendationScore: cand.replayRecommendationScore != null && Number.isFinite(Number(cand.replayRecommendationScore)) ? Number(cand.replayRecommendationScore) : null,
+        ...(cand.isContentKey ? { isContentKey: true } : {}),
+        ...(cand.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
         ...(pubDate !== undefined ? { publishedDate: pubDate } : {}),
         url: vidUrl,
         thumbnailUrl: thumbUrl,
@@ -247,7 +288,6 @@
         categories: cats,
         ownCategories: ownCats,
         topicActivityIds: Array.isArray(cand.topicActivityIds) ? cand.topicActivityIds : [],
-        ...(cand.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
         verifiedIntervals,
         relatedBroadcasts,
         ...(cand.metrics ? { metrics: hydrateVideoMetrics(cand.metrics, vid, vidUrl, tsList) } : {})
@@ -445,6 +485,7 @@
           ...(cand?.agentStandaloneLocked ? { agentStandaloneLocked: true } : {}),
           ...(cand?.editRecommendationScore != null ? { editRecommendationScore: cand.editRecommendationScore } : {}),
           ...(cand?.isKey ? { isKey: true } : {}),
+          ...(cand?.isContentKey ? { isContentKey: true } : {}),
           ...(cand?.metrics ? { metrics: cand.metrics } : {}),
           sourceIds: [editSourceId],
           verificationScope: ed.verificationScope || "published-relation",
@@ -542,10 +583,13 @@
         const cleanTitle = String(e.title || "").replace(/^【[^】]+】\s*[-–—]?\s*/, "").trim() || e.title || "YouTube 편집 연결 구간";
         for (const iv of e.verifiedIntervals || []) {
           const isChzzkIv = iv.sourcePlatform === "chzzk" && Boolean(defaultVodId) && iv.sourceVideoId === defaultVodId;
-          const isYoutubeIv = iv.sourcePlatform === "youtube" && Boolean(iv.sourceVideoId) && (iv.broadcastId === b.id || replayIdSet.has(iv.sourceVideoId));
+          const isYoutubeIv = iv.sourcePlatform === "youtube" && Boolean(iv.sourceVideoId) && (iv.broadcastId ? iv.broadcastId === b.id : replayIdSet.has(iv.sourceVideoId));
           if (!isChzzkIv && !isYoutubeIv) continue;
           if (existingSceneIds.has(iv.sceneId)) continue;
-          if (existingScenes.some(s => Math.abs((s.offsetSeconds ?? 0) - iv.sourceStart) <= 15)) continue;
+          if (existingScenes.some(s =>
+            (s.sourcePlatform || "chzzk") === iv.sourcePlatform &&
+            String(s.sourceVideoId || s.originalVodId || defaultVodId) === String(iv.sourceVideoId) &&
+            Math.abs(s.offsetSeconds - iv.sourceStart) <= 15)) continue;
           existingSceneIds.add(iv.sceneId);
           const editSourceId = `youtube-edit:${e.videoId}`;
           const srcRefId = isYoutubeIv ? `youtube-replay:${iv.sourceVideoId}` : `chzzk-vod:${defaultVodId}`;
@@ -595,13 +639,14 @@
       ].filter((v, idx, arr) => arr.indexOf(v) === idx);
 
       const thumbObj = typeof b.thumbnail === "string"
-        ? { rightsStatus: "public-cdn", originalVodId: String(defaultVodId || b.id), sourceUrl: b.thumbnail, sourceIds: [] }
+        ? { rightsStatus: "public-cdn", origin: "chzzk_original", originalVodId: String(defaultVodId || b.id), sourceUrl: b.thumbnail, sourceIds: [] }
         : b.thumbnail;
       const vodThumbObj = b.vodThumbnail === 1
         ? thumbObj
         : (typeof b.vodThumbnail === "string"
-            ? { rightsStatus: "public-cdn", originalVodId: String(defaultVodId || b.id), sourceUrl: b.vodThumbnail, sourceIds: [] }
+            ? { rightsStatus: "public-cdn", origin: "chzzk_original", originalVodId: String(defaultVodId || b.id), sourceUrl: b.vodThumbnail, sourceIds: [] }
             : b.vodThumbnail);
+      const thumbnailOrigin = b.thumbnailOrigin || thumbObj?.origin || (vodThumbObj ? "chzzk_original" : "none");
 
       const selectionReview = b.selectionReview === 1
         ? { status: "approved", sceneIds: scenes.map(s => s.id) }
@@ -609,6 +654,8 @@
 
       return {
         ...b,
+        recommendationScore: b.recommendationScore != null && Number.isFinite(Number(b.recommendationScore)) ? Number(b.recommendationScore) : null,
+        unifiedRecommendationScore: b.unifiedRecommendationScore != null && Number.isFinite(Number(b.unifiedRecommendationScore)) ? Number(b.unifiedRecommendationScore) : null,
         ...(recordKey !== undefined ? { recordKey } : {}),
         channelId: b.channelId || chMainId,
         displayTitle: b.displayTitle || b.title,
@@ -620,6 +667,7 @@
         ...(selectionReview !== undefined ? { selectionReview } : {}),
         ...(thumbObj !== undefined ? { thumbnail: thumbObj } : {}),
         ...(vodThumbObj !== undefined ? { vodThumbnail: vodThumbObj } : {}),
+        thumbnailOrigin,
         ...(contentChanges ? { contentChanges } : {}),
         ...(contentSegments ? { contentSegments } : {}),
         links: {
@@ -1114,6 +1162,11 @@
       const current = readStoredRevision();
       return Boolean(current && rev && current !== rev);
     };
+    // Revision IDs are opaque. A reply can only advance the version it started from.
+    const isOutdatedReply = (startedRev, rev) => {
+      const current = readStoredRevision();
+      return Boolean(current && current !== startedRev && current !== rev);
+    };
     const clientCacheWrite = async (urlOrHref, dataOrBody, rev = "", etag = "") => {
       const isStr = typeof dataOrBody === "string";
       const effectiveRev = rev || (!isStr ? dataOrBody?.corpusRevision : "") || "";
@@ -1188,7 +1241,7 @@
             if (res.status === 304 && cachedHit?.data) {
               const rev304 = res.headers?.get?.("X-Corpus-Revision") || cachedHit.cachedRev || "";
               const etag304 = res.headers?.get?.("ETag") || cachedHit.etag || "";
-              if (readStoredRevision() !== startedRev && superseded(rev304)) return cachedHit.data;
+              if (isOutdatedReply(startedRev, rev304)) return cachedHit.data;
               void clientCacheWrite(href, cachedHit.data, rev304, etag304);
               return cachedHit.data;
             }
@@ -1212,7 +1265,7 @@
               if (!isCompatiblePeriodPv(rawJson)) return rawJson;
             }
             const rev = revHeader || rawJson?.corpusRevision || "";
-            if (readStoredRevision() !== startedRev && superseded(rev)) return rawJson;
+            if (isOutdatedReply(startedRev, rev)) return rawJson;
             if (hasBrowserCacheStorage()) {
               void clientCacheWrite(href, rawText ?? rawJson, rev, etagHeader);
             } else if (rev) {
@@ -1296,19 +1349,19 @@
         if (cfg.mode === "static-json") {
           return loadStaticJson("schedule.json", signal, { schedule: { events: [], notice: "", linksByDate: {} }, version: 0 });
         }
+        const startedRev = readStoredRevision();
         const res = await fetcher(apiHref("/api/schedule"), { cache: "no-store", signal });
         if (!res.ok) throw new Error("SCHEDULE_UNAVAILABLE");
         const revHeader = res.headers?.get?.("X-Corpus-Revision") || "";
-        if (revHeader) writeStoredRevision(revHeader);
+        if (revHeader && !isOutdatedReply(startedRev, revHeader)) writeStoredRevision(revHeader);
         return res.json();
       },
       async fetchRecords(month, { signal = undefined } = {}) {
         if (cfg.mode === "static-json") {
           const manifest = await loadManifest(signal);
-          if (Array.isArray(manifest?.recordMonths) && !manifest.recordMonths.includes(String(month || ""))) {
-            return { month, records: [], complete: true };
-          }
-          return loadStaticJson(`records/${month}.json`, signal, { month, records: [] });
+          const empty = { month, records: [] };
+          if (Array.isArray(manifest?.recordMonths) && !manifest.recordMonths.includes(month)) return empty;
+          return loadStaticJson(`records/${month}.json`, signal, empty);
         }
         const res = await fetcher(apiHref("/api/records", { month }), { cache: "no-store", signal });
         if (!res.ok) throw new Error("RECORDS_UNAVAILABLE");
@@ -1484,10 +1537,11 @@
           if (signal?.aborted) {
             return Promise.reject(signal.reason || new DOMException("Aborted", "AbortError"));
           }
+          const startedRev = readStoredRevision();
           return Promise.resolve(fetcher(archiveHref, { cache: "no-store", signal })).then(async res => {
             if (!res.ok) throw new Error("ARCHIVE_UNAVAILABLE");
             const page = await res.json();
-            if (!params.cursor && hasBrowserCacheStorage()) {
+            if (!params.cursor && hasBrowserCacheStorage() && !isOutdatedReply(startedRev, page?.corpusRevision)) {
               void clientCacheWrite(archiveHref, page, page?.corpusRevision || "");
             }
             return page;
@@ -1500,10 +1554,7 @@
           const hit = await clientCacheRead(archiveHref, 120_000);
           if (hit) {
             if (hit.age > 60_000) {
-              void fetcher(archiveHref, { credentials: "same-origin", cache: "no-store" })
-                .then(r => (r.ok ? r.json() : null))
-                .then(d => { if (d) void clientCacheWrite(archiveHref, d, d.corpusRevision || ""); })
-                .catch(() => {});
+              void fetchArchiveNetwork().catch(() => {});
             }
             return hit.data;
           }
@@ -1585,7 +1636,7 @@
         if (!res.ok) return null;
         const revision = res.headers.get("X-Corpus-Revision") || (await res.json().catch(() => null))?.corpusRevision || null;
         // A reload from the update banner must revalidate even a newly cached period.
-        if (readStoredRevision() !== startedRev && superseded(revision)) return readStoredRevision();
+        if (isOutdatedReply(startedRev, revision)) return readStoredRevision();
         if (revision) writeStoredRevision(revision);
         return revision;
       }
@@ -1593,6 +1644,8 @@
   }
 
   return {
+    calendarWindow,
+    workspaceWindow,
     resolveDataSourceConfig,
     buildPeriodQueryParams,
     hydratePeriodPayload,
