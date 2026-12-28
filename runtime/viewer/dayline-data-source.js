@@ -1389,6 +1389,7 @@
           const playableOnly = params.playableOnly === "1" || params.playableOnly === true;
           const hasScenes = params.hasScenes === "1" || params.hasScenes === true;
           const keyOnly = params.keyOnly === "1" || params.keyOnly === true;
+          const excludeShort = params.excludeShort === "1" || params.excludeShort === true;
           const rawSort = String(params.sort || "newest").trim();
           const sortDir = rawSort === "oldest" ? "oldest" : (rawSort === "views" ? "views" : "newest");
 
@@ -1430,6 +1431,24 @@
             if (qTerms.length) {
               const hay = staticItemSearchText(it);
               if (!qTerms.every(term => hay.includes(term))) return false;
+            } else if (excludeShort) {
+              if (it.kind === "video") {
+                const vk = it.video?.videoKind || "";
+                const dur = Number(it.video?.durationSeconds);
+                if ((vk === "chzzk_vod" || vk === "youtube_full_replay") && Number.isFinite(dur) && dur > 0 && dur < 600) {
+                  return false;
+                }
+              } else if (it.kind === "record") {
+                const rStart = Date.parse(it.startAt || "");
+                const rEnd = Date.parse(it.endAt || "");
+                const rDur = (Number.isFinite(rStart) && Number.isFinite(rEnd) && rEnd > rStart) ? (rEnd - rStart) / 1000 : 0;
+                const repDurs = [
+                  ...(it.videos || []).filter(v => v?.platform === "chzzk" || v?.videoKind === "youtube_full_replay").map(v => Number(v.durationSeconds)),
+                  ...(it.broadcastReplays || []).map(r => Number(r?.durationSeconds))
+                ].filter(d => Number.isFinite(d) && d > 0);
+                const maxDur = Math.max(rDur, ...(repDurs.length ? repDurs : [0]));
+                if (maxDur > 0 && maxDur < 600) return false;
+              }
             }
             return true;
           });

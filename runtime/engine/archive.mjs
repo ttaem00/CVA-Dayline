@@ -1,7 +1,7 @@
 import { CHANNEL, digest } from '../viewer/operations.js';
 import { DEFAULT_CHANNEL_PACK, normalizeChannelPack } from '../viewer/channel-pack/index.js';
 import { normalizeLink } from '../viewer/links.js';
-import { projectBroadcastRecords } from '../viewer/records.js';
+import { coalesceRestartSplitRecords, projectBroadcastRecords } from '../viewer/records.js';
 import { createCategoryAliasEngine, isScheduleAnnouncementOnlyText, normalizeCategoryKey } from '../viewer/category-aliases.js';
 import { computeCorpusRevision, isAllowedPublicUrl } from './discovery-store.mjs';
 
@@ -761,7 +761,7 @@ export async function runArchiveOperation(db, input, { action = 'archive-preview
 
 const QUERY_PARAMS = new Set([
   'q', 'from', 'to', 'kind', 'sort', 'view', 'limit', 'cursor',
-  'category', 'activity', 'videoKind', 'keyOnly', 'hasScenes', 'playableOnly'
+  'category', 'activity', 'videoKind', 'keyOnly', 'hasScenes', 'playableOnly', 'excludeShort'
 ]);
 
 const PUBLIC_SUMMARY_ALLOWLIST = [
@@ -865,6 +865,7 @@ function queryOptions(params) {
   const keyOnly = flagParam(params, 'keyOnly');
   const hasScenes = flagParam(params, 'hasScenes');
   const playableOnly = flagParam(params, 'playableOnly');
+  const excludeShort = flagParam(params, 'excludeShort');
   if (q.length > 100 || /[\u0000-\u001f]/.test(q) ||
     !['all', 'record', 'video', 'summary'].includes(kind) ||
     !['newest', 'oldest', 'views'].includes(sort) ||
@@ -885,7 +886,7 @@ function queryOptions(params) {
     const validKeyShape = same(cursorKeys, ['date', 'key', 'query']) || (same(cursorKeys, ['date', 'key', 'query', 'views']) && typeof cursor.views === 'number' && Number.isFinite(cursor.views));
     if (!cursor || !validKeyShape || typeof cursor.key !== 'string' || cursor.key.length > 240 || !/^(?:record|video|summary):[^\u0000-\u0020\u007f]+$/.test(cursor.key) || cursor.date !== '' && date(cursor.date) !== cursor.date) invalid('CURSOR');
   }
-  return { q, kind, sort, view, from, to, limit: Number(rawLimit), cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly };
+  return { q, kind, sort, view, from, to, limit: Number(rawLimit), cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly, excludeShort };
 }
 
 function findMatchedTerm(value, queries) {
@@ -1360,8 +1361,8 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
     recordRowsByDate.get(r.date).push(r);
   }
   const projectedAll = recordRows.length
-    ? projectBroadcastRecords(recordRows.map(({ visualJson, detailsJson, ...record }) =>
-        ({ ...record, ...JSON.parse(detailsJson), visual: JSON.parse(visualJson) })))
+    ? coalesceRestartSplitRecords(projectBroadcastRecords(recordRows.map(({ visualJson, detailsJson, ...record }) =>
+        ({ ...record, ...JSON.parse(detailsJson), visual: JSON.parse(visualJson) }))))
     : [];
   const recordDateByChzzkVod = new Map();
   for (const r of projectedAll) {
@@ -1394,9 +1395,10 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
   }
   const claimedChzzkKeys = new Set();
   for (const record of projectedAll) {
-    const sMs = Date.parse(record.startAt);
-    for (const v of videosByStartMs.get(sMs) || []) {
-      if (v.platform === 'chzzk') claimedChzzkKeys.add(v.key);
+    for (const sMs of record.mergedStartMsList || [Date.parse(record.startAt)]) {
+      for (const v of videosByStartMs.get(sMs) || []) {
+        if (v.platform === 'chzzk') claimedChzzkKeys.add(v.key);
+      }
     }
     for (const link of record.links || []) {
       if (!link || link.relation === 'upload') continue;
@@ -1632,8 +1634,10 @@ function enrichRecordContext(record, ctx, { category, activity, videoKind, keyOn
   const activeLinks = filterActiveLinks(record.links || [], ctx);
   const linkedVideosMap = new Map();
   const startMs = Date.parse(record.startAt);
-  for (const video of ctx.videosByStartMs.get(startMs) || []) {
-    linkedVideosMap.set(video.key, video);
+  for (const ms of record.mergedStartMsList || [startMs]) {
+    for (const video of ctx.videosByStartMs.get(ms) || []) {
+      linkedVideosMap.set(video.key, video);
+    }
   }
   const minuteVod = ctx.minuteAlignedVodByRecord?.get(recordKey) || null;
   if (minuteVod && !linkedVideosMap.has(minuteVod.key)) {
@@ -1652,7 +1656,7 @@ function enrichRecordContext(record, ctx, { category, activity, videoKind, keyOn
     ])
   ];
   const linkedYoutubeIds = linkedVideos.filter(v => v.platform === 'youtube').map(v => v.videoId);
-  const candidateKeys = [...new Set([recordKey, record.broadcastId, ...chzzkVodIds.map(id => 'chzzk:' + id)].filter(Boolean))];
+  const candidateKeys = [...new Set([recordKey, record.broadcastId, ...(Array.isArray(record.mergedRecordKeys) ? record.mergedRecordKeys : []), ...chzzkVodIds.map(id => 'chzzk:' + id)].filter(Boolean))];
 
   const matchingCurations = candidateKeys.map(key => ctx.curationsByKey.get(key)).filter(Boolean);
   matchingCurations.sort((a, b) =>
@@ -2238,7 +2242,7 @@ function collectRecordFilterState(ctx, options, from, to) {
       projected.push({
         source: record.source, record_id: record.id, local_date: record.date, start_at: record.startAt, end_at: record.endAt,
         title: record.title, category: record.category, visual_json: JSON.stringify(record.visual || {}),
-        details_json: JSON.stringify({ changes: record.changes, links: filterActiveLinks(record.links, ctx), broadcastId: record.broadcastId, broadcastStartAt: record.broadcastStartAt }),
+        details_json: JSON.stringify({ changes: record.changes, links: filterActiveLinks(record.links, ctx), broadcastId: record.broadcastId, broadcastStartAt: record.broadcastStartAt, ...(record.primaryStartAt ? { primaryStartAt: record.primaryStartAt } : {}), ...(record.mergedStartMsList ? { mergedStartMsList: record.mergedStartMsList } : {}), ...(record.mergedRecordKeys ? { mergedRecordKeys: record.mergedRecordKeys } : {}), ...(record.fragmentStartMsList ? { fragmentStartMsList: record.fragmentStartMsList } : {}) }),
         near_vod_url: enrichment.minuteAlignedVodUrl || '',
         source_record_count: record.sourceRecordCount || 1,
         passes_filters: enrichment.passesFilters ? 1 : 0
@@ -2269,8 +2273,36 @@ function matchesSearchTerms(text, qTerms) {
   return qTerms.some(term => hay.includes(term.toLowerCase()));
 }
 
+function isShortArchiveEntry(row, ctx, qTerms) {
+  if (!row) return false;
+  if (row.kind === 'summary') return false;
+  if (qTerms.length > 0 && (matchesSearchTerms(row.searchText, qTerms) || Boolean(row.matchedVideo) || Boolean(row.matchedSummary))) {
+    return false;
+  }
+  if (row.kind === 'video') {
+    const v = ctx.videosByKey.get(`${row.platform}:${row.videoId}`);
+    const vk = v?.videoKind || '';
+    if (vk !== 'chzzk_vod' && vk !== 'youtube_full_replay') return false;
+    const dur = Number(v?.durationSeconds);
+    return Number.isFinite(dur) && dur > 0 && dur < 600;
+  }
+  if (row.kind === 'record') {
+    const recStart = Date.parse(row.startAt);
+    const recEnd = Date.parse(row.endAt);
+    const recDur = (Number.isFinite(recStart) && Number.isFinite(recEnd) && recEnd > recStart) ? (recEnd - recStart) / 1000 : 0;
+    const replayDurs = (row.videoRefs || [])
+      .map(vk => ctx.videosByKey.get(vk))
+      .filter(v => v && (v.platform === 'chzzk' || v.videoKind === 'youtube_full_replay'))
+      .map(v => Number(v.durationSeconds))
+      .filter(d => Number.isFinite(d) && d > 0);
+    const maxDur = Math.max(recDur, ...(replayDurs.length ? replayDurs : [0]));
+    return maxDur > 0 && maxDur < 600;
+  }
+  return false;
+}
+
 async function broadcastArchive(db, options, queryHash, now, packCtx = resolveArchivePackContext(), discoveryCtxMemo = null) {
-  const { q, kind, sort, from, to, limit, cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly, includeShorts = true } = options;
+  const { q, kind, sort, from, to, limit, cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly, excludeShort, includeShorts = true } = options;
   const qTerms = buildSearchTerms(q, packCtx);
   const direction = sort === 'oldest' ? 1 : -1;
   const cursorDate = cursor?.date || '';
@@ -2323,9 +2355,13 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
     const changes = Array.isArray(details.changes) ? details.changes : [];
     const rLinks = Array.isArray(details.links) ? details.links : [];
     const vLinksMap = new Map();
-    const rStartMs = r.start_at ? Date.parse(r.start_at) : NaN;
-    if (Number.isFinite(rStartMs)) {
-      for (const v of vidsByStartMsExact.get(rStartMs) || []) vLinksMap.set(v.key, v);
+    const rStartMsList = Array.isArray(details.mergedStartMsList) && details.mergedStartMsList.length
+      ? details.mergedStartMsList
+      : (r.start_at ? [Date.parse(r.start_at)] : []);
+    for (const rStartMs of rStartMsList) {
+      if (Number.isFinite(rStartMs)) {
+        for (const v of vidsByStartMsExact.get(rStartMs) || []) vLinksMap.set(v.key, v);
+      }
     }
     for (const l of rLinks) {
       if (!l || l.relation === 'upload' || !l.url) continue;
@@ -2470,6 +2506,7 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
     if (kind !== 'all' && row.kind !== kind) return false;
     if (row.date < from || row.date > to) return false;
     if (q && !matchesSearchTerms(row.searchText, qTerms) && !row.matchedVideo && !row.matchedSummary) return false;
+    if (excludeShort && isShortArchiveEntry(row, ctx, qTerms)) return false;
     return true;
   });
 
@@ -2647,7 +2684,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
   const packCtx = resolveArchivePackContext(opts?.channelPack);
   const includeShorts = resolveIncludeShorts(opts, packCtx);
   const options = queryOptions(params);
-  const { q, kind, sort, view, from, to, limit, cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly } = options;
+  const { q, kind, sort, view, from, to, limit, cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly, excludeShort } = options;
   // Keep already-issued newest cursors valid; oldest is a distinct query.
   const query = { q, kind, from, to };
   if (sort !== 'newest') query.sort = sort;
@@ -2658,6 +2695,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
   if (keyOnly) query.keyOnly = true;
   if (hasScenes) query.hasScenes = true;
   if (playableOnly) query.playableOnly = true;
+  if (excludeShort) query.excludeShort = true;
   const queryHash = await digest(query);
   if (cursor && cursor.query !== queryHash) invalid('CURSOR');
   if (!includeShorts && videoKind === 'youtube_short') {
@@ -2667,7 +2705,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
 
   // Fast SQL-scoped path for flat queries without full-text or record-enrichment filters:
   // avoids scanning all 1000+ videos, 2000+ relations, and all curations upfront.
-  if (!q && !category && !activity && !keyOnly && !hasScenes && view === 'flat') {
+  if (!q && !category && !activity && !keyOnly && !hasScenes && !excludeShort && view === 'flat') {
     const dateDirection = sort === 'oldest' ? 'ASC' : 'DESC', dateComparison = sort === 'oldest' ? '>' : '<';
     const cursorDate = cursor?.date || '';
     try {
@@ -3066,14 +3104,19 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
         AND ?=1 AND (?='' OR video_no IN (SELECT value FROM json_each(?)))
     )`;
   const flatWhereSql = `WHERE (?='all' OR kind=?) AND date>=? AND date<=?
-      AND (?='' OR EXISTS(SELECT 1 FROM json_each(?) qt WHERE instr(lower(searchText),lower(qt.value))>0))`;
+      AND (?='' OR EXISTS(SELECT 1 FROM json_each(?) qt WHERE instr(lower(searchText),lower(qt.value))>0))
+      AND (?=0 OR ?<>'' OR kind='summary'
+        OR (kind='video' AND COALESCE(json_extract(metadataJson,'$.videoKind'),'unknown') NOT IN ('chzzk_vod','youtube_full_replay'))
+        OR (kind='video' AND COALESCE(json_extract(metadataJson,'$.durationSeconds'),0)=0)
+        OR (kind='video' AND json_extract(metadataJson,'$.durationSeconds')>=600)
+        OR (kind='record' AND ((julianday(endAt)-julianday(startAt))*86400<=0 OR (julianday(endAt)-julianday(startAt))*86400>=600)))`;
   const flatBinds = [
     now, hasRecordFilters ? 1 : 0, JSON.stringify(allowedRecordKeys || []),
     from, to, from, to,
     nonRecordRestricted && activity && kind === 'record' ? 1 : 0, JSON.stringify([...allowedRecordVideoKeys]),
     videoKind, videoKind, includeShorts ? 1 : 0, playableOnly ? 1 : 0, hasScopedVideoFilter ? '1' : '', JSON.stringify(matchingCategoryVideos),
     includeStandaloneSummaries ? 1 : 0, category, JSON.stringify(matchingCategorySummaries),
-    kind, kind, from, to, q, qTermsJson
+    kind, kind, from, to, q, qTermsJson, excludeShort ? 1 : 0, q
   ];
   const rows = sort === 'views'
     ? await db.prepare(`${flatArchiveCte} SELECT * FROM archive ${flatWhereSql}
