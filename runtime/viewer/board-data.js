@@ -1,4 +1,4 @@
-import { projectBroadcastRecords } from './records.js';
+import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.js';
 import { setPublishedGameArtwork, setScheduleEventArtwork, visualFor, recordOverview } from './content.js';
 import { kstDate, eventKind, isCompetition, outlookLabel, observedDateRange, projectDayOutcome } from './plan-view.js';
 import { calendarVideoRelations } from './archive-client.js';
@@ -162,7 +162,7 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
         ds.fetchRecords(month).then(p => {
           const { records } = checkRows(p, 'records', month);
           return {
-            records: projectBroadcastRecords(records),
+            records: coalesceRestartSplitRecords(projectBroadcastRecords(records)),
             complete: records.length < 2000 && p.complete !== false && !p.truncated && !p.partial
           };
         }),
@@ -171,7 +171,7 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
     : resource('records' + query, forceCorpus, p => {
         const { records } = checkRows(p, 'records', month);
         return {
-          records: projectBroadcastRecords(records),
+          records: coalesceRestartSplitRecords(projectBroadcastRecords(records)),
           complete: records.length < 2000 && p.complete !== false && !p.truncated && !p.partial
         };
       }, CORPUS_TTL);

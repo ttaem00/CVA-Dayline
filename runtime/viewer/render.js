@@ -85,27 +85,40 @@ function viewerAssetUrl(file) {
   return prefix + file;
 }
 function appendLinks(target, links = [], {dateDetail=false} = {}) {
+  const buildLinkAnchor = (heading, link) => {
+    const source=({youtube:'YouTube',chzzk:'치지직',cafe:'네이버 카페'})[link.kind];
+    const name=link.label || ({youtube:'영상 보기',chzzk:'방송 다시보기',cafe:'일정 원문'})[link.kind];
+    const anchor=el('a','related-link related-link-'+link.kind);
+    const icon=el('img','related-link-icon');
+    icon.src=viewerAssetUrl(link.kind==='cafe'?'naver.svg':link.kind+'-icon.png');
+    icon.alt='';
+    icon.setAttribute('aria-hidden','true');
+    const publication=link.publishedOn?' · 업로드 '+link.publishedOn:'';
+    const copy=el('span','related-link-copy');copy.append(el('span','related-link-source',source+publication),el('strong','related-link-title',name));
+    const arrow=el('span','related-link-arrow','↗');arrow.setAttribute('aria-hidden','true');anchor.append(icon,copy,arrow);
+    anchor.href=link.url;anchor.dataset.relation=link.relation||'';anchor.target='_blank';anchor.rel='noopener noreferrer';
+    enhanceVideoLink(anchor,link);
+    const duration=anchor.querySelector('.related-link-duration')?.getAttribute('aria-label');
+    const title=anchor.querySelector('.related-link-title').textContent;
+    anchor.setAttribute('aria-label',[heading,source+publication,title,duration,'새 탭'].filter(Boolean).join(' · '));
+    anchor.addEventListener('click',event=>event.stopPropagation());
+    return anchor;
+  };
   for (const [groupHeading, selected] of relatedLinkGroups(links)) {
     const heading=dateDetail && groupHeading===replayGroupHeading ? '날짜에 연결된 다시보기' : groupHeading;
     const group=el('div','related-links'), label=el('strong','related-links-label',heading);
     group.append(label);
-    for(const link of selected) {
-      const source=({youtube:'YouTube',chzzk:'치지직',cafe:'네이버 카페'})[link.kind];
-      const name=link.label || ({youtube:'영상 보기',chzzk:'방송 다시보기',cafe:'일정 원문'})[link.kind];
-      const anchor=el('a','related-link related-link-'+link.kind);
-      const icon=el('img','related-link-icon');
-      icon.src=viewerAssetUrl(link.kind==='cafe'?'naver.svg':link.kind+'-icon.png');
-      icon.alt='';
-      icon.setAttribute('aria-hidden','true');
-      const publication=link.publishedOn?' · 업로드 '+link.publishedOn:'';
-      const copy=el('span','related-link-copy');copy.append(el('span','related-link-source',source+publication),el('strong','related-link-title',name));
-      const arrow=el('span','related-link-arrow','↗');arrow.setAttribute('aria-hidden','true');anchor.append(icon,copy,arrow);
-      anchor.href=link.url;anchor.dataset.relation=link.relation||'';anchor.target='_blank';anchor.rel='noopener noreferrer';
-      enhanceVideoLink(anchor,link);
-      const duration=anchor.querySelector('.related-link-duration')?.getAttribute('aria-label');
-      const title=anchor.querySelector('.related-link-title').textContent;
-      anchor.setAttribute('aria-label',[heading,source+publication,title,duration,'새 탭'].filter(Boolean).join(' · '));
-      anchor.addEventListener('click',event=>event.stopPropagation());group.append(anchor);
+    const isReplayGroup = groupHeading === replayGroupHeading;
+    const primaryLinks = isReplayGroup ? selected.filter(link => !link.isRestartFragment) : selected;
+    const fragmentLinks = isReplayGroup ? selected.filter(link => link.isRestartFragment) : [];
+    const mainList = (isReplayGroup && !primaryLinks.length) ? selected : primaryLinks;
+    const foldedList = (isReplayGroup && primaryLinks.length) ? fragmentLinks : [];
+    for (const link of mainList) group.append(buildLinkAnchor(heading, link));
+    if (foldedList.length) {
+      const details = el('details', 'related-links-fragments');
+      details.append(el('summary', '', `짧은 재시작 다시보기 ${foldedList.length}편 보기`));
+      for (const link of foldedList) details.append(buildLinkAnchor(heading, link));
+      group.append(details);
     }
     target.append(group);
   }

@@ -74,7 +74,11 @@ function activityLabel(event) {
 }
 
 function eventClock(event, vod) {
-  const seconds = event.offsetSeconds;
+  const vodStartMs = vod?.start ? Date.parse(vod.start) : NaN;
+  const eventAtMs = event?.at ? Date.parse(event.at) : NaN;
+  const seconds = (Number.isFinite(vodStartMs) && Number.isFinite(eventAtMs))
+    ? Math.floor((eventAtMs - vodStartMs) / 1000)
+    : event.offsetSeconds;
   const seek = vod && event.kind !== 'end' && Number.isInteger(seconds) &&
     seconds >= 0 && seconds < vod.durationSeconds;
   const clock = node(seek ? 'a' : 'span', 'timeline-clock dl-clock');

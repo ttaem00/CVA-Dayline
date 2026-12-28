@@ -1,7 +1,7 @@
 import './dayline-data-source.mjs';
 import './mast.js';
 import { renderSchedule, closeDayPanel, openDay } from "./render.js";
-import { projectBroadcastRecords } from './records.js';
+import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.js';
 import { enrichRecordWithDayPlan, loadPublishedGameArtwork, setScheduleEventArtwork, visualFor } from './content.js';
 import { calendarLiveState, kstDate, partitionPlans, eventKind, nextBroadcast, observedDateRange, observedOutlookIds, outlookLabel, projectDayOutcome } from './plan-view.js';
 import { initDayline, registerCalendarDateOpener, registerSearchDayOpener, calendarArchiveLinks, requestCalendarDate, loadCalendarArchive } from './dayline.js';
@@ -450,7 +450,7 @@ async function loadMonthRecords(month) {
     // The Worker returns at most 2,000 rows. A capped result cannot establish absence.
     const complete = result.records.length < 2000 && result.complete !== false &&
       result.partial !== true && result.truncated !== true;
-    return {records:projectBroadcastRecords(result.records),complete,days:result.days};
+    return {records:coalesceRestartSplitRecords(projectBroadcastRecords(result.records)),complete,days:result.days};
   })();
   const recordEntry = { promise, settledAt: null };
   monthRecordsCache.set(month, recordEntry);
@@ -925,6 +925,7 @@ registerSearchDayOpener(async (item, origin, isCurrent, exact)=>{
     if(!isCurrent())return null;
     const records=monthRecords.filter(record=>record.date===item.date);
     const matching=exact ? records.filter(record=>{
+      if(Array.isArray(record.mergedRecordKeys) && (record.mergedRecordKeys.includes(item.key) || (item.broadcastId && record.mergedRecordKeys.includes(item.broadcastId))))return true;
       if(record.source!==item.source)return false;
       if(item.broadcastId&&item.broadcastStartAt)return record.broadcastId===item.broadcastId &&
         Date.parse(record.broadcastStartAt)===Date.parse(item.broadcastStartAt);

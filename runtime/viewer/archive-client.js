@@ -108,7 +108,7 @@ export function createArchiveClient(options = {}){
     return response.json();
   }
   return {
-    search({q='',kind='all',from,to,sort='newest',view='flat',category='',activity='',videoKind='',keyOnly=false,hasScenes=false,playableOnly=false,cursor,signal}={}){
+    search({q='',kind='all',from,to,sort='newest',view='flat',category='',activity='',videoKind='',keyOnly=false,hasScenes=false,playableOnly=false,excludeShort=false,cursor,signal}={}){
       const params={q,kind,limit:'30'};
       if(sort!=='newest')params.sort=sort;
       if(view!=='flat')params.view=view;
@@ -119,6 +119,7 @@ export function createArchiveClient(options = {}){
       if(keyOnly)params.keyOnly='1';
       if(hasScenes)params.hasScenes='1';
       if(playableOnly)params.playableOnly='1';
+      if(excludeShort)params.excludeShort='1';
       if(cursor)params.cursor=cursor;
       if(ds)return ds.fetchArchive(params,signal);
       return read('/api/archive',params,signal);

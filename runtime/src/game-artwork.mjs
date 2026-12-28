@@ -273,7 +273,7 @@ export async function collectGameArtwork(store, {from, end, channelId, viewer, a
       AND v.video_id=b.record_id AND v.channel_id=?
     WHERE b.local_date BETWEEN ? AND ?
       AND (b.source='chzzk_vod' AND v.playback_status IN ('playable','restricted') OR
-           b.source='collector' AND b.record_id GLOB 'history_[0-9]*')
+           b.source='collector')
       AND NOT EXISTS (SELECT 1 FROM dayline_curations c WHERE (c.manager_locked OR c.withdrawn OR c.curation_source='manager')
         AND c.broadcast_key IN ('chzzk:'||b.record_id,'record:'||b.source||':'||b.record_id,json_extract(b.details_json,'$.broadcastId')))
       AND NOT EXISTS (SELECT 1 FROM cva_dayline_availability_state a WHERE a.availability_status='withdrawn'
@@ -296,11 +296,12 @@ export async function collectGameArtwork(store, {from, end, channelId, viewer, a
     // Only observed public category fields may supply a search term. Ignore local
     // CSV, Studio edits, titles, private notes and guesses, even with a plausible name.
     const publicHistory = details.historySource==='chhez' && /^\d{1,32}$/.test(details.historyStreamId || '');
-    const changes = (publicHistory || (rec.source==='chzzk_vod' && !details.historySource)) &&
+    const publicCollector = rec.source==='collector' && !details.historySource;
+    const changes = (publicHistory || publicCollector || (rec.source==='chzzk_vod' && !details.historySource)) &&
       Array.isArray(details.changes) ? details.changes : [];
     for (const point of [null,...changes]) {
       if (point && (point.visual || !(Date.parse(point.at)>=Date.parse(rec.start_at) && Date.parse(point.at)<rec.ended_ms))) continue;
-      const name = viewer.normalizeGameName(point ? point.category : meta.category);
+      const name = viewer.normalizeGameName(point ? point.category : (meta.category || rec.category));
       const key = viewer.gameArtworkKey(name);
       if (!key || existing.has(key) || nonGameCategories.has(key) || /(?:월드컵|아시안게임)$/u.test(key)) continue;
       const visual = viewer.visualFor({category:name});
@@ -311,7 +312,7 @@ export async function collectGameArtwork(store, {from, end, channelId, viewer, a
           rec.playback_status==='playable' && rec.match_status==='verified_broadcast' && !restrictedVideo(meta) &&
           meta.platform==='chzzk' && meta.videoId===id && meta.channelId===channelId &&
           meta.playbackStatus==='playable' && meta.matchStatus==='verified_broadcast') item.videoIds.push(id);
-      if (point && publicHistory && searchableCategory(name)) item.publicTransition = true;
+      if (point && (publicHistory || publicCollector || rec.source==='chzzk_vod') && searchableCategory(name)) item.publicTransition = true;
       item.days.add(rec.local_date);
       targets.set(key,item);
     }

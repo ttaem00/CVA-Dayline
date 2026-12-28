@@ -82,6 +82,191 @@ export function projectBroadcastRecords(records) {
   return single.sort((a,b)=>a.startAt.localeCompare(b.startAt));
 }
 
+function normalizeRestartSplitTitle(title) {
+  return String(title || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\s*(?:\(\s*\d+\s*\)|\[\s*\d+\s*\]|#\d+|\d+부|재접(?:속)?)\s*$/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+function stripChzzkAutoSplitPrefix(title) {
+  return String(title || '').replace(/^20\d{2}년\s*\d{1,2}월\s*\d{1,2}일\s*\d+\s*부\s+/, '').trim();
+}
+
+function isRestartPlaceholderTitle(title) {
+  const s = stripChzzkAutoSplitPrefix(title);
+  return !s || s.length < 4 || /^(?:초반\s*방송\s*내용\s*미확인|방송\s*정보|재접|테스트|안녕(?:하세요|하세기|하세욤)?|안뇽|ㅎㅇ|하이)[!~.\s]*$/i.test(s);
+}
+
+function chzzkVodUrlId(url) {
+  const m = typeof url === 'string' && /^https:\/\/chzzk\.naver\.com\/video\/([1-9]\d*)$/.exec(url);
+  return m ? m[1] : null;
+}
+
+function normalizeSimpleCategory(value) {
+  return String(value || '').normalize('NFKC').trim().toLowerCase().replace(/[\s_]+/gu, '');
+}
+
+/**
+ * Coalesces adjacent mid-stream crash/restart fragments (e.g., 12:56 1m58s -> 13:02 12h04m)
+ * into one canonical broadcast record for calendar/search views while keeping source DB rows intact.
+ * Preserves original KST (+09:00) startAt/endAt strings for direct slicing in renderers.
+ */
+export function coalesceRestartSplitRecords(records) {
+  const list = Array.isArray(records) ? records.slice() : [];
+  if (list.length <= 1) return list;
+  list.sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt) || String(a.id).localeCompare(String(b.id)));
+  const groups = [];
+  for (const curr of list) {
+    const prevGroup = groups.at(-1);
+    if (!prevGroup) {
+      groups.push([curr]);
+      continue;
+    }
+    const prevLast = prevGroup.at(-1);
+    const prevEndMs = Date.parse(prevLast.endAt);
+    const currStartMs = Date.parse(curr.startAt);
+    const gapSec = (Number.isFinite(prevEndMs) && Number.isFinite(currStartMs))
+      ? (currStartMs - prevEndMs) / 1000
+      : Infinity;
+    const sameMultiDayMarathonAcrossDates =
+      curr.date !== prevLast.date &&
+      Boolean(
+        (curr.sessionLiveOpenAt && (
+          curr.sessionLiveOpenAt === prevLast.sessionLiveOpenAt ||
+          curr.sessionLiveOpenAt === prevLast.startAt ||
+          curr.sessionLiveOpenAt === prevGroup[0].startAt
+        )) ||
+        (curr.sessionPrimaryVodId && (
+          curr.sessionPrimaryVodId === prevLast.sessionPrimaryVodId ||
+          curr.sessionPrimaryVodId === String(prevLast.id) ||
+          curr.sessionPrimaryVodId === String(prevGroup[0].id)
+        ))
+      );
+    let shouldMerge = false;
+    if (!sameMultiDayMarathonAcrossDates && gapSec >= -120 && gapSec <= 600) {
+      const normA = normalizeRestartSplitTitle(prevLast.title || prevGroup[0].title);
+      const normB = normalizeRestartSplitTitle(curr.title);
+      const minLen = Math.min(normA.length, normB.length);
+      const titleSimilar = Boolean(normA && normB && (
+        normA === normB ||
+        (minLen >= 4 && (normA.startsWith(normB) || normB.startsWith(normA)))
+      ));
+      const prevDurSec = (Date.parse(prevLast.endAt) - Date.parse(prevLast.startAt)) / 1000;
+      const currDurSec = (Date.parse(curr.endAt) - Date.parse(curr.startAt)) / 1000;
+      const catA = normalizeSimpleCategory(prevLast.category);
+      const catB = normalizeSimpleCategory(curr.category);
+      const shortSegmentRestart = gapSec <= 300 &&
+        curr.date === prevLast.date &&
+        ((Number.isFinite(prevDurSec) && prevDurSec >= 0 && prevDurSec <= 900) ||
+          (Number.isFinite(currDurSec) && currDurSec >= 0 && currDurSec <= 900)) &&
+        (titleSimilar ||
+          isRestartPlaceholderTitle(curr.title) ||
+          isRestartPlaceholderTitle(prevLast.title) ||
+          Boolean(catA && catA === catB));
+      shouldMerge = titleSimilar || shortSegmentRestart;
+    }
+    if (shouldMerge) prevGroup.push(curr);
+    else groups.push([curr]);
+  }
+  return groups.map(group => {
+    if (group.length === 1) return group[0];
+    const segDurSec = s => Math.max(0, (Date.parse(s.endAt) - Date.parse(s.startAt)) / 1000 || 0);
+    const maxGroupDurSec = Math.max(...group.map(segDurSec));
+    const isFragmentSeg = s => {
+      const dur = segDurSec(s);
+      return dur < 900 && maxGroupDurSec >= Math.max(900, dur * 3);
+    };
+    const scoreSegment = s => {
+      const dur = segDurSec(s);
+      const hasChzzk = Boolean((s.broadcastId && s.broadcastId.startsWith('chzzk:')) ||
+        (s.links || []).some(l => l && l.relation !== 'upload' && chzzkVodUrlId(l.url)));
+      return ((hasChzzk && !isFragmentSeg(s)) ? 1e9 : 0) + dur;
+    };
+    const primary = group.reduce((best, s) => (scoreSegment(s) > scoreSegment(best) ? s : best), group[0]);
+    const first = group[0];
+    const maxEndSeg = group.reduce((best, s) => (Date.parse(s.endAt) > Date.parse(best.endAt) ? s : best), primary);
+    const primaryLinkUrls = new Set((primary.links || []).map(l => l?.url).filter(Boolean));
+    const orderedSegs = [primary, ...group.filter(s => s !== primary)];
+    const linkSeen = new Map();
+    const mergedLinks = [];
+    for (const seg of orderedSegs) {
+      const fromFragment = seg !== primary && isFragmentSeg(seg);
+      for (const l of seg.links || []) {
+        if (!l || !l.url) continue;
+        const key = JSON.stringify([l.url, l.relation ?? null, l.publishedOn ?? null]);
+        if (linkSeen.has(key)) continue;
+        const tagged = (fromFragment && !primaryLinkUrls.has(l.url))
+          ? { ...l, isRestartFragment: true }
+          : l;
+        linkSeen.set(key, tagged);
+        mergedLinks.push(tagged);
+      }
+    }
+    const changeSeen = new Set();
+    const mergedChanges = [];
+    for (const seg of group) {
+      const rawChanges = Array.isArray(seg.changes) && seg.changes.length
+        ? seg.changes
+        : [{ at: seg.startAt, title: seg.title, category: seg.category, ...(seg.visual ? { visual: seg.visual } : {}) }];
+      for (const c of rawChanges) {
+        if (!c || !c.at) continue;
+        const ck = `${c.at}|${c.category || ''}|${c.title || ''}`;
+        if (changeSeen.has(ck)) continue;
+        changeSeen.add(ck);
+        mergedChanges.push(c);
+      }
+    }
+    mergedChanges.sort((a, b) => Date.parse(a.at || '') - Date.parse(b.at || ''));
+    const mergedRecordKeys = [...new Set(group.flatMap(s => [
+      `record:${s.source}:${s.id}`,
+      ...(Array.isArray(s.mergedRecordKeys) ? s.mergedRecordKeys : []),
+      s.broadcastId || null
+    ]).filter(Boolean))];
+    const mergedStartMsList = [...new Set([
+      Date.parse(primary.startAt),
+      ...group.flatMap(s => [
+        ...(Array.isArray(s.mergedStartMsList) ? s.mergedStartMsList : []),
+        Date.parse(s.startAt),
+        s.broadcastStartAt ? Date.parse(s.broadcastStartAt) : NaN
+      ])
+    ].filter(Number.isFinite))];
+    const fragmentStartMsList = [...new Set(
+      group.filter(s => s !== primary && isFragmentSeg(s))
+        .flatMap(s => [Date.parse(s.startAt), s.broadcastStartAt ? Date.parse(s.broadcastStartAt) : NaN])
+        .filter(Number.isFinite)
+    )];
+    const activityRecord = group.find(s => s.activityTitle);
+    const displayName = group.find(s => s.visual?.displayName)?.visual.displayName;
+    const pickTitle = () => {
+      const candidates = [primary.title, ...group.map(s => s.title), first.title]
+        .map(t => stripChzzkAutoSplitPrefix(t))
+        .filter(Boolean);
+      return candidates.find(t => !isRestartPlaceholderTitle(t)) || stripChzzkAutoSplitPrefix(primary.title || first.title);
+    };
+    const hasLinks = group.some(s => s.links !== undefined);
+    return {
+      ...primary,
+      date: first.date,
+      startAt: first.startAt,
+      endAt: maxEndSeg.endAt,
+      primaryStartAt: primary.startAt,
+      title: pickTitle(),
+      category: primary.category || first.category,
+      changes: mergedChanges,
+      sourceRecordCount: group.reduce((sum, s) => sum + (s.sourceRecordCount || 1), 0),
+      mergedRecordKeys,
+      mergedStartMsList,
+      ...(fragmentStartMsList.length ? { fragmentStartMsList } : {}),
+      ...(activityRecord ? { activityTitle: activityRecord.activityTitle, ...(activityRecord.activityType ? { activityType: activityRecord.activityType } : {}) } : {}),
+      ...(displayName ? { visual: { ...primary.visual, displayName } } : {}),
+      ...(hasLinks ? { links: mergedLinks } : {}),
+    };
+  });
+}
+
 function parseKst(value) {
   if (typeof value !== "string" || !/^20\d{2}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\+09:00$/.test(value)) {
     throw new Error("INVALID_RECORD_TIME");
