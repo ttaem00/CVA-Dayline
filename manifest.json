@@ -50,8 +50,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 13550,
-      "sha256": "2d431b927916254ffdd28e6e2d1dad5a7c21d1934e1bac45288fb012f8ee537c"
+      "bytes": 14255,
+      "sha256": "0f7473b36eaafe2355848a0fddb52d659345c147452ac58a13a518176e0ba544"
     },
     {
       "path": "dayline.ps1",
@@ -180,8 +180,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 53456,
-      "sha256": "54b1856419252680c99b8ac17b5cb24ce630ca8baeccd118bad4a3e8553019cb"
+      "bytes": 54842,
+      "sha256": "6efe7a5f3d67e905e320d9f84cf9091390ee0be955d63949669c41a977a705d0"
     },
     {
       "path": "rules/AGENTS.md",
@@ -195,8 +195,8 @@
     },
     {
       "path": "runtime/bin/cva-dayline.mjs",
-      "bytes": 42348,
-      "sha256": "174da0e074c21e845de1ab7132ea6fe556e80d2bda2173a21ea5644696b45518"
+      "bytes": 42361,
+      "sha256": "4e9586bc71848dd14008b6c0dbaa9f5b0c912deb14992d4b4d33e1d74b1935c4"
     },
     {
       "path": "runtime/desktop-widget/build-widget.ps1",
@@ -275,8 +275,8 @@
     },
     {
       "path": "runtime/engine/studio-api.mjs",
-      "bytes": 69032,
-      "sha256": "8bcb011ccefa80be12c7ba1d8c659780a7b15cb9ffe8d9324d7848b3e8ee0672"
+      "bytes": 69459,
+      "sha256": "eb9dbf65648410a04beaae747591d08236d06ca3e194057ef3b64c06f87e77ed"
     },
     {
       "path": "runtime/migrations/0001_schedule.sql",
@@ -420,18 +420,13 @@
     },
     {
       "path": "runtime/src/automation-templates.mjs",
-      "bytes": 32096,
-      "sha256": "52345ae4a96d30b20a73c9eccffb83343e44616a4a7100a11fc341b063aa6b33"
+      "bytes": 32272,
+      "sha256": "7d99bb6ffcc22b548b50734274f0e199f164cd0180c745537ae9ae19b72eaf20"
     },
     {
       "path": "runtime/src/cafe-notice-reader.mjs",
-      "bytes": 41606,
-      "sha256": "e23d6b06e81ae765697a0ed0be5ea079190e8ef08a5de551d7d0e532f040951a"
-    },
-    {
-      "path": "runtime/src/chhez_public.py",
-      "bytes": 2949,
-      "sha256": "e7a9143b11f143f1b56642ef195683e122261fbb7bbf33e5133e9bc1c31672c6"
+      "bytes": 34652,
+      "sha256": "983ccb5984fb0e909e5d249b614c8f1fe8a6611f1e2680884b10154cb5dae804"
     },
     {
       "path": "runtime/src/chhez-browser.mjs",
@@ -439,9 +434,14 @@
       "sha256": "8265cb2c1503896d45a68b82d3c7165e0beef8ba2b27851e89c69b306fa62052"
     },
     {
+      "path": "runtime/src/chhez_public.py",
+      "bytes": 2949,
+      "sha256": "e7a9143b11f143f1b56642ef195683e122261fbb7bbf33e5133e9bc1c31672c6"
+    },
+    {
       "path": "runtime/src/chzzk-sync.mjs",
-      "bytes": 90914,
-      "sha256": "8db1fc28b81eba42e50b5402ec1622046adf0feaed0f6c3ab331e8f3df88e3e9"
+      "bytes": 91086,
+      "sha256": "b7c287843afe76f4eccd00e6058f4e910ebd421236a55491cfbd82a0fafaa40d"
     },
     {
       "path": "runtime/src/cloud-poller-template.mjs",
@@ -470,8 +470,8 @@
     },
     {
       "path": "runtime/src/export-static.mjs",
-      "bytes": 66178,
-      "sha256": "7e19998c1b186d9d0074c7550055838d19c0781ec830de33a6e5579abef5b3db"
+      "bytes": 69538,
+      "sha256": "51545bf25e9cc8d55658ec0a009525daf44b51aeef0f4a154ca55d1f5535c898"
     },
     {
       "path": "runtime/src/free-slot-finder.mjs",
@@ -500,8 +500,8 @@
     },
     {
       "path": "runtime/src/init.mjs",
-      "bytes": 61952,
-      "sha256": "faba7b5bba17d27cf9ce8ae11e7e4f929e53f8150f90e3b87f4b07104846956b"
+      "bytes": 62019,
+      "sha256": "e0168cd87432d249d31fc042bf46cea9b8b873216c842ea082d7d657ad09e32f"
     },
     {
       "path": "runtime/src/live-stats-import.mjs",
@@ -525,8 +525,8 @@
     },
     {
       "path": "runtime/src/publish-pages.mjs",
-      "bytes": 23226,
-      "sha256": "53ed4db607dc2871d8a9f2dcd6ef305394d9d8f41bbc8187311b1bf39c8b58fa"
+      "bytes": 24895,
+      "sha256": "3d98af6ea72b891857f62940ef248bc4311c5ec54356eb289c60fd7304e17866"
     },
     {
       "path": "runtime/src/recap-captions.mjs",
@@ -555,8 +555,8 @@
     },
     {
       "path": "runtime/src/server.mjs",
-      "bytes": 92458,
-      "sha256": "f3137fe22dc593fa424d7dfc7f03c686614d6a1218e29f429f8d16f022509a1e"
+      "bytes": 92687,
+      "sha256": "ecb28c14b31f92862053a54434e055268010092d707f94baace32d29b830f19c"
     },
     {
       "path": "runtime/src/service-templates.mjs",
@@ -660,8 +660,8 @@
     },
     {
       "path": "runtime/studio/studio-local.js",
-      "bytes": 78132,
-      "sha256": "198d17b9efeaa33dec7653242cd1338c526aad536ad6e60da7424a463cc3cf8e"
+      "bytes": 81196,
+      "sha256": "d32d60612c7ea2f355bfcd228fc00a23d3e3bdaaaa2514598ea924b84b9de09d"
     },
     {
       "path": "runtime/studio/youtube-connect.css",
@@ -684,6 +684,21 @@
       "sha256": "a92e85242e3fc5255788590696d04245ec54e45a427055878db36049079e59af"
     },
     {
+      "path": "runtime/tests/cafe-parsing.test.mjs",
+      "bytes": 5053,
+      "sha256": "4d01cf72229945841fa6ac9ce02a00fd6f1c3b6a5c2f1691eccd0266c9f4e0ee"
+    },
+    {
+      "path": "runtime/tests/cafe-revision.test.mjs",
+      "bytes": 10002,
+      "sha256": "110f8afa07f43b128cf8886739d26be2978719d27114accce1f619a9717c556a"
+    },
+    {
+      "path": "runtime/tests/cafe-studio.test.mjs",
+      "bytes": 4055,
+      "sha256": "d587169d18c524b9037ea460b2f0c9850fe9a469dda5e777019601da7f673bff"
+    },
+    {
       "path": "runtime/tests/cold-realuse-fixes.test.mjs",
       "bytes": 42353,
       "sha256": "f774a497314f8bb6f55b6cd156d9dd905e78c96545056d438bc4210660b42737"
@@ -699,9 +714,14 @@
       "sha256": "2997ccfa27841324936e598391ebaf59aeafde918975c874b912b9a6ebf72c4d"
     },
     {
+      "path": "runtime/tests/pages-baseline.test.mjs",
+      "bytes": 10200,
+      "sha256": "71e3926ef112442049c4b7e89ef3dc78b11a449b5a6906b8063ecdc006214fba"
+    },
+    {
       "path": "runtime/tests/post8300-4items.test.mjs",
-      "bytes": 19029,
-      "sha256": "e78729096e216f44611bba386058198b9862ed3b27ff5976d79aebf4cb2c3c9c"
+      "bytes": 19031,
+      "sha256": "3d4ef6afbf8145d757f6804c4298b7041c6d40f0d28160b654864f7dbe464bbc"
     },
     {
       "path": "runtime/tests/post8310-4items.test.mjs",
@@ -1810,13 +1830,13 @@
     },
     {
       "path": "runtime/viewer/smart-schedule-parser.js",
-      "bytes": 9642,
-      "sha256": "8da00a35aac3f81d0ccf19b40051e408c40e0644c1dd6f8b815ce82fa41e1ca0"
+      "bytes": 11991,
+      "sha256": "923796c668994b3b8663dcc5964ca5583fa45aadc4bc2972b3294c468d713e0f"
     },
     {
       "path": "runtime/viewer/studio-client.js",
-      "bytes": 4629,
-      "sha256": "f76ffe8a7231053f14c27137538fc3b4cd0deb1268120ad7c8769a4acb0d6434"
+      "bytes": 4989,
+      "sha256": "8674f17abb046da467209fad3fa29a98e140bf8cbdc79f97d8e157d777b641e5"
     },
     {
       "path": "runtime/viewer/studio-curation-ui.js",
@@ -1914,5 +1934,5 @@
       "sha256": "bb4dae5d2b78a89cae59881018aab01159c5149f4746f585b7980ebaa4758fd7"
     }
   ],
-  "fileCount": 382
+  "fileCount": 386
 }

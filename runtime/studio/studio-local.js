@@ -840,12 +840,24 @@ function renderCafePendingBanner() {
       source.append(link);
     }
     if (source.childElementCount) content.append(source);
-    const sameDate = events.filter((event) => event.date === candidate.date);
-    if (sameDate.length) content.append(el('small', '', '이날 일정 · ' + sameDate.map((event) => event.title).join(', ')));
+    if (candidate.previousTitle || candidate.previousStatus) {
+      const previousStatus = candidate.previousStatus === 'tentative' ? '미정'
+        : candidate.previousStatus === 'confirmed' ? '확정' : '';
+      const previous = [candidate.previousTitle, previousStatus].filter(Boolean).join(' · ');
+      content.append(el('small', '', `변경 전 · ${previous}`));
+    } else {
+      const sameDate = events.filter((event) => event.date === candidate.date);
+      if (sameDate.length) content.append(el('small', '', '이날 일정 · ' + sameDate.map((event) => event.title).join(', ')));
+    }
+    if (candidate.blockedReason) {
+      const reason = toKoreanStudioError(candidate.blockedReason, '원문과 이날 일정을 확인해 주세요.');
+      content.append(el('small', 'studio-cafe-issue', reason));
+    }
     const actions = el('div', 'studio-cafe-actions');
     for (const [apply, label] of [[true, '달력에 반영'], [false, '제외']]) {
       const button = el('button', apply ? 'primary' : 'secondary', label);
       button.type = 'button';
+      button.disabled = apply && Boolean(candidate.blockedReason);
       button.setAttribute('aria-label', `${day} ${candidate.title} ${label}`);
       button.addEventListener('click', () => void resolveCafeReview(candidate.candidateId, apply));
       actions.append(button);
@@ -889,13 +901,14 @@ async function resolveCafeReview(id, apply) {
       catch { setStatus('반영 여부를 확인하려면 달력을 새로고침해 주세요.', true); }
     }
   } catch (error) {
+    await refreshCafeReview();
     setStatus(error.message, true);
   } finally {
     list.inert = false;
     list.removeAttribute('aria-busy');
     reviewingCafe = false;
     if (document.activeElement === document.body && studioTab === 'plans') {
-      (list.querySelector('button') || $('#smart-schedule-input')).focus();
+      (list.querySelector('button:not(:disabled)') || $('#smart-schedule-input')).focus();
     }
   }
 }
@@ -905,6 +918,31 @@ const automationClock = new Intl.DateTimeFormat('ko-KR', {
 });
 function automationDate(value) {
   return value && Number.isFinite(Date.parse(value)) ? automationClock.format(new Date(value)) : '기록 없음';
+}
+
+function cafeCheckSummary(watch, result) {
+  const scanned = result?.scannedArticles ?? watch.lastScannedArticles ?? 0;
+  const failed = result?.failedArticles ?? watch.failedArticles ?? 0;
+  const reason = result?.reason || watch.lastError || '';
+  const status = result?.lastStatus || (result?.blocked ? 'blocked'
+    : result?.ok === false || result?.skipped ? 'failed' : watch.lastStatus);
+  if (!status || status === 'idle') return { detail: '확인 기록 없음', issue: '' };
+  const checked = automationDate(result?.lastCheckedAt || watch.lastCheckedAt);
+  const counts = `${scanned}건 확인${failed ? ` · ${failed}건 실패` : ''}`;
+  if (status === 'ok' && !failed) return { detail: `마지막 정상 확인 ${checked} · ${counts}`, issue: '' };
+  const label = status === 'partial' ? '일부 확인' : status === 'blocked' ? '접근 제한' : '확인 실패';
+  const detail = `${label} ${checked} · ${counts} · 마지막 정상 확인 ${automationDate(watch.lastSuccessfulAt)}`;
+  let issue;
+  if (reason === 'MEMBER_ONLY_REQUIRES_LOCAL_BROWSER_PROFILE' || /^CAFE_HTTP_(401|403)$/.test(reason)) {
+    issue = '네이버 로그인 창에서 로그인과 카페 가입 상태를 확인한 뒤 다시 시도해 주세요.';
+  } else if (reason === 'CAFE_AUTHOR_UNVERIFIED') {
+    issue = '글 작성자를 확인하지 못했습니다. 로그인 상태와 작성자 설정을 확인해 주세요.';
+  } else if (reason === 'CAFE_PARTIAL_READ' || reason === 'CAFE_READ_FAILED' || /^CAFE_HTTP_\d{3}$/.test(reason)) {
+    issue = '읽지 못한 공지가 있습니다. 잠시 후 다시 확인해 주세요.';
+  } else {
+    issue = toKoreanStudioError(reason, '카페 게시판을 확인하지 못했습니다. 주소와 로그인을 확인해 주세요.');
+  }
+  return { detail, issue };
 }
 
 const aiToolNames = {
@@ -1010,11 +1048,9 @@ function renderAutomationPanel() {
 
 
   const cafeInterval = cafe.pollIntervalMinutes || 30;
-  const cafeLastCheck = (value) => value.lastCheckedAt
-    ? `마지막 확인 ${automationDate(value.lastCheckedAt)}` : '확인 기록 없음';
-  const cafeRow = section('카페 공지 확인', cafe.enabled ? '자동 확인 설정됨' : '자동 확인 꺼짐', cafeLastCheck(cafe));
-  const cafeIssue = el('p', 'studio-cafe-issue', cafe.lastStatus === 'blocked'
-    ? toKoreanStudioError(cafe.lastError, '마지막 카페 확인에 실패했습니다.') : '');
+  const cafeSummary = cafeCheckSummary(cafe);
+  const cafeRow = section('카페 공지 확인', cafe.enabled ? '자동 확인 설정됨' : '자동 확인 꺼짐', cafeSummary.detail);
+  const cafeIssue = el('p', 'studio-cafe-issue', cafeSummary.issue);
   cafeIssue.hidden = !cafeIssue.textContent;
   const reviewCafe = el('button', 'studio-review-link');
   reviewCafe.id = 'studio-review-cafe';
@@ -1087,13 +1123,14 @@ function renderAutomationPanel() {
     button.textContent = '확인 중…';
     cafeIssue.hidden = true;
     try {
-      const { actionResult } = await studioClient.mutate('automation/run-now', { target: 'cafe' });
-      if (!actionResult?.ok || actionResult.skipped) {
-        throw new Error(toKoreanStudioError(actionResult?.reason, '카페 게시판을 확인하지 못했습니다. 주소와 로그인을 확인해 주세요.'));
-      }
-      pendingCafeCandidates = actionResult.pendingCandidates || [];
+      const { actionResult, status } = await studioClient.mutate('automation/run-now', { target: 'cafe' });
+      if (!actionResult) throw new Error('카페 확인 결과를 받지 못했습니다. 다시 시도해 주세요.');
+      const current = status?.cafeWatch || cafe;
+      const summary = cafeCheckSummary(current, actionResult);
+      pendingCafeCandidates = actionResult.pendingCandidates || current.pendingCandidates || [];
       renderCafePendingBanner();
-      cafeRow.detail.textContent = cafeLastCheck(actionResult);
+      cafeRow.detail.textContent = summary.detail;
+      if (summary.issue) throw new Error(summary.issue);
       if (pendingCafeCandidates.length) showCafeProposals();
       setStatus(pendingCafeCandidates.length ? '카페 일정 제안을 불러왔습니다.' : '검토할 일정 후보가 없습니다.');
     } catch (error) {
@@ -1115,10 +1152,17 @@ function renderAutomationPanel() {
   cafeCheck.append(el('h4', '', '확인 방법'), cafeGuide, cafeActions);
 
   const applyMode = el('select');
-  applyMode.append(new Option('검토 후 반영', 'banner_confirm'), new Option('빈 날짜에 자동 반영', 'auto_apply'));
+  applyMode.append(new Option('검토 후 반영', 'banner_confirm'), new Option('빈 날짜에 자동 반영', 'auto_apply'),
+    new Option('빈 날짜 채우기 및 휴방 정정', 'auto_correct'));
   applyMode.value = cafe.applyMode || 'banner_confirm';
+  const correctionHint = el('p', 'quiet studio-cafe-hint', '같은 작성자가 원문을 수정해 휴방을 확정하면 자동 등록된 미정 일정만 바꿉니다. 직접 편집한 일정은 검토가 필요합니다.');
+  correctionHint.id = 'studio-cafe-correction-hint';
+  applyMode.setAttribute('aria-describedby', correctionHint.id);
+  const syncCorrectionHint = () => { correctionHint.hidden = applyMode.value !== 'auto_correct'; };
+  applyMode.addEventListener('input', syncCorrectionHint);
+  syncCorrectionHint();
   const cafeAuto = el('div', 'studio-cafe-group');
-  cafeAuto.append(el('h4', '', '자동 확인'), watch.field, wrap('자동 확인 결과 처리', applyMode));
+  cafeAuto.append(el('h4', '', '자동 확인'), watch.field, wrap('자동 확인 결과 처리', applyMode), correctionHint);
   cafeRow.controls.append(scopeFields, cafeCheck, cafeAuto);
   const registered = ai.osTasksRegistered || [];
   const configured = ai.configuredLlms || [];
@@ -1223,6 +1267,7 @@ function renderAutomationPanel() {
     const changed = defaults.filter(({ control, property, value }) => control[property] !== value);
     for (const { control, property, value } of changed) control[property] = value;
     syncCafeScope();
+    syncCorrectionHint();
     syncSaveBar();
     const firstVisible = changed.find(({ control }) => control.getClientRects().length);
     firstVisible?.control.focus();

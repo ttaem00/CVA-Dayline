@@ -125,7 +125,7 @@ function usage() {
   cva-dayline withdraw --workspace <dir> --type broadcast|video|activity --key <id> [--restore]
   cva-dayline artwork-set --workspace <dir> --game <name> (--file <imgPath> | --image-id <id> | --remove)
   cva-dayline cafe-scan --workspace <dir> --url <cafeUrl> [--cdp-port 9222] [--author <nick>] [--out <candidates.json>]
-  cva-dayline cafe-watch --workspace <dir> [--url <boardUrl>] [--author <nick>] [--apply-mode banner_confirm|auto_apply]
+  cva-dayline cafe-watch --workspace <dir> [--url <boardUrl>] [--author <nick>] [--apply-mode banner_confirm|auto_apply|auto_correct]
   cva-dayline cafe-apply --workspace <dir> [--input <candidates.json>] [--ids <id1,id2>] --confirm [--draft]
   cva-dayline collab-find [--workspace <dir>] [--peer <url-or-file> ...] [--from YYYY-MM-DD] [--days 14] [--min-minutes 120] [--window 18:00-24:00] [--no-tentative] [--out <slots.json>]
   cva-dayline widget --workspace <dir> [--port 18791] [--opacity 0.85] [--build] [--self-test] [--package-zip <zipPath>] [--startup enable|disable] [--no-launch]`);
