@@ -77,14 +77,14 @@ function usage() {
   cva-dayline discover-channels --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>]
   cva-dayline setup-youtube-key --workspace <dir> [--inspect] [--install-gcloud] [--project <gcp-project>] [--create-project] [--account-fingerprint <hash>] [--consent-actions <google_login,select_existing_project,create_new_project,enable_youtube_api,reuse_existing_key,create_restricted_key,force_create_restricted_key>] [--display-name <label>] [--skip-verify]
   cva-dayline set-api-key --workspace <dir> [--open-browser] [--skip-verify]
-  cva-dayline recap --workspace <dir> [--serve] [--auto-resume | --no-auto-resume] [--auto-curate | --no-auto-curate] [--llm auto|codex|claude|gemini] [--youtube-mode auto|login|api|public|fast|instant|trickle] [--install-gcloud] [--agent-review] [--no-youtube-prompt] [--no-llm-collect] [--include-shorts | --no-shorts] [--gcp-project <id>] [--create-gcp-project] [--consent-gcp-actions <csv>] (--chzzk <id|url> [--youtube <handle|url>] [--youtube-vod <handle|url>] [--history <chhez|off|csv-path|json-path>] [--name <streamer>] | --records <json> --name <streamer> | --existing [--history <chhez|csv-path|json-path>] [--match-captions | --fetch-captions] [--fetch-artwork]) [--year YYYY] [--no-tool-downloads] [--review]
+  cva-dayline recap --workspace <dir> [--serve] [--auto-resume | --no-auto-resume] [--auto-curate | --no-auto-curate] [--llm auto|codex|claude|gemini] [--youtube-mode auto|login|api|public|fast|instant|trickle] [--install-gcloud] [--agent-review] [--no-youtube-prompt] [--no-llm-collect] [--include-shorts | --no-shorts] [--skin auto|default|<preset>] [--gcp-project <id>] [--create-gcp-project] [--consent-gcp-actions <csv>] (--chzzk <id|url> [--youtube <handle|url>] [--youtube-vod <handle|url>] [--history <chhez|off|csv-path|json-path>] [--name <streamer>] | --records <json> --name <streamer> | --existing [--history <chhez|csv-path|json-path>] [--match-captions | --fetch-captions] [--fetch-artwork]) [--year YYYY] [--no-tool-downloads] [--review]
   cva-dayline youtube-missing-export --workspace <dir> [--limit 200] [--out <missing.json>]
   cva-dayline youtube-import --workspace <dir> --input <videos.json> [--skip-verify] [--no-recompute]
   cva-dayline youtube-llm-collect --workspace <dir> [--llm auto|codex|claude|gemini] [--max-items 60]
   cva-dayline recap --workspace <dir> --existing --fetch-youtube [--year YYYY] [--no-tool-downloads] [--review] [--serve]
   cva-dayline recap --workspace <dir> --existing --apply-review <json> [--year YYYY] [--serve]
   cva-dayline setup --workspace <dir> --chzzk <id|url> --youtube <handle|url|UC...> [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--auto-curate | --no-auto-curate] [--no-youtube-prompt] [--no-llm-collect] [--no-shorts] [--no-ytdlp-enrich] [--history <chhez|off|csv-path|json-path>] [--llm auto|codex|claude|gemini] [--api-key <key>] [--youtube-api-key-file <path>] [--no-serve] [--out <dist-dir>] [--base-path /repo]
-  cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--no-shorts] [--no-ytdlp-enrich] [--api-key <key>] [--youtube-api-key-file <path>]
+  cva-dayline init --workspace <dir> --chzzk <id|url> [--youtube <handle|url|UC...>] [--youtube-vod <handle|url|UC...>] [--name <streamer>] [--provider youtube_api|keyless|rss_public] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--skin auto|default|<preset>] [--no-shorts] [--no-ytdlp-enrich] [--api-key <key>] [--youtube-api-key-file <path>]
   cva-dayline sync --workspace <dir> [--loki-dir <dir>] [--vodmatch-mode auto|llm_inferred|local_stt|skip] [--youtube-api-key-file <path>] [--incremental-only] [--skip-live-stats]
   cva-dayline sync-live-stats --workspace <dir>
   cva-dayline seed-hydrate --workspace <dir> [--seed <public-seed.json.gz>] [--if-empty]
@@ -102,7 +102,7 @@ function usage() {
   cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
   cva-dayline score-export --workspace <dir> [--months 12] [--out <diagnostics.json>]
   cva-dayline score-apply --workspace <dir> --input <scoring-profile.json> [--no-recompute]
-  cva-dayline skin --workspace <dir> [--list-presets] [--preset <id>] [--accent <#RRGGBB>] [--surface-tint <#RRGGBB|none>] [--default-theme light|dark|system] [--radius sharp|balanced|soft|bubble] [--density compact|comfortable|airy] [--icon-style duotone|line|soft-chip] [--hero-pattern sunburst|sparkles|notebook|minimal] [--reset]
+  cva-dayline skin --workspace <dir> [--list-presets] [--auto] [--preset <id>] [--accent <#RRGGBB>] [--surface-tint <#RRGGBB|none>] [--intensity subtle|vivid] [--default-theme light|dark|system] [--radius sharp|balanced|soft|bubble] [--density compact|comfortable|airy] [--icon-style duotone|line|soft-chip] [--hero-pattern sunburst|sparkles|notebook|minimal] [--lock | --unlock] [--reset]
   cva-dayline vodmatch-vtt --workspace <dir> [--months 12] [--max-edits 80] [--max-replays 120] [--incremental] [--soft-fail]
   cva-dayline vodmatch-export --workspace <dir> [--months 12] [--fetch-subtitles] [--out <candidates.json>]
   cva-dayline vodmatch-apply --workspace <dir> --input <matches.json>
@@ -461,6 +461,7 @@ async function main() {
       autoCurate: !flags['no-auto-curate'],
       llm: flags.llm || 'auto',
       lokiReportsDir: flags['loki-dir'] || '',
+      ...(flags.skin ? { skin: flags.skin } : {}),
     });
     console.log(JSON.stringify(res, null, 2));
     return;
@@ -785,6 +786,7 @@ async function main() {
       return;
     }
     const patch = {
+      ...(flags.auto ? { auto: true } : {}),
       ...(flags.preset !== undefined ? { preset: flags.preset } : {}),
       ...(flags.accent !== undefined ? { accentColor: flags.accent } : {}),
       ...(flags['surface-tint'] !== undefined ? { surfaceTint: flags['surface-tint'] } : {}),
@@ -794,11 +796,12 @@ async function main() {
       ...(flags.density !== undefined ? { density: flags.density } : {}),
       ...(flags['icon-style'] !== undefined ? { iconStyle: flags['icon-style'] } : {}),
       ...(flags['hero-pattern'] !== undefined ? { heroPattern: flags['hero-pattern'] } : {}),
+      ...(flags.lock ? { managerLocked: true } : (flags.unlock ? { managerLocked: false } : {})),
       ...(flags.reset ? { reset: true } : {}),
     };
     const res = Object.keys(patch).length > 0
       ? await applyWorkspaceSkin(workspace, patch)
-      : await getWorkspaceSkin(workspace);
+      : await getWorkspaceSkin(workspace, { includeSignals: true });
     console.log(JSON.stringify(res, null, 2));
     return;
   }

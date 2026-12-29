@@ -2640,4 +2640,81 @@
   .dayline-studio .page-nav :is(.public-link, summary) { font-size: 12px; padding-inline: 3px; }
   .dayline-studio .studio-toolbar :is(.studio-menu > summary,#add-event) { padding-inline: 5px; font-size: 13px; }
 }
+.studio-skin-card {
+  display: grid;
+  gap: 12px;
+}
+.studio-skin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.studio-skin-head h3 {
+  margin: 0;
+}
+.studio-skin-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.studio-skin-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.studio-skin-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.studio-skin-color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.studio-skin-swatch-svg {
+  flex: none;
+  display: block;
+}
+.studio-skin-picker-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 0 6px;
+}
+.studio-skin-picker-label input[type="color"] {
+  width: 30px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.studio-skin-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+.studio-skin-preview[data-preview-radius="sharp"] { border-radius: 4px; }
+.studio-skin-preview[data-preview-radius="balanced"] { border-radius: 10px; }
+.studio-skin-preview[data-preview-radius="soft"] { border-radius: 16px; }
+.studio-skin-preview[data-preview-radius="bubble"] { border-radius: 24px; }
+.studio-skin-preview[data-preview-density="compact"] { padding: 8px 10px; gap: 6px; }
+.studio-skin-preview[data-preview-density="airy"] { padding: 16px 18px; gap: 14px; }
+@media (max-width: 640px) {
+  .studio-skin-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
 

@@ -288,18 +288,160 @@ async function readWorkspacePackRaw(paths) {
   };
 }
 
-export async function getWorkspaceSkin(workspaceDir, { rootDir } = {}) {
+function hexToRgbLocal(hex) {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return [155, 67, 21];
+  return [
+    parseInt(full.slice(0, 2), 16),
+    parseInt(full.slice(2, 4), 16),
+    parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function mixRgbLocal(a, b, weightB) {
+  const t = Math.max(0, Math.min(1, weightB));
+  return [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+}
+
+/**
+ * Derive a subtle, harmonious custom skin draft purely from extracted avatar palette
+ * colors and primary broadcast categories (no manual HEX input required).
+ */
+export function buildAutoSkinDraft({ avatarPalette = [], topCategories = [] } = {}) {
+  const validPalette = (Array.isArray(avatarPalette) ? avatarPalette : [])
+    .map((c) => String(c || '').trim().toLowerCase())
+    .filter((c) => /^#[0-9a-f]{6}$/.test(c));
+  const catsText = (Array.isArray(topCategories) ? topCategories : [])
+    .map((c) => (typeof c === 'string' ? c : (c?.category || c?.name || '')))
+    .join(' ');
+
+  let preset = 'warm-amber';
+  let accentColor = '';
+  let surfaceTint = '';
+  if (validPalette.length > 0) {
+    const primary = validPalette[0];
+    const secondary = validPalette[1] || primary;
+    const [r, g, b] = hexToRgbLocal(primary);
+    const [h, s] = rgbToHslLocal(r, g, b);
+    if (s < 0.16) preset = 'monochrome-ink';
+    else if (h >= 330 || h < 18) preset = 'berry-rose';
+    else if (h >= 18 && h < 65) preset = 'warm-amber';
+    else if (h >= 65 && h < 175) preset = 'forest-mint';
+    else if (h >= 175 && h < 245) preset = 'ocean-breeze';
+    else preset = 'violet-night';
+    accentColor = primary;
+    surfaceTint = toHex(...mixRgbLocal([255, 255, 255], hexToRgbLocal(secondary), 0.22));
+  } else if (/그림|아트|노래|음악|보컬|잡담|저챗|소통|라디오/i.test(catsText)) {
+    preset = 'berry-rose';
+  } else if (/마인크래프트|농사|스타듀|동물의\s*숲|힐링|인디|종합/i.test(catsText)) {
+    preset = 'forest-mint';
+  } else if (/발로란트|오버워치|배그|롤|리그\s*오브|이스포츠|전략|스타/i.test(catsText)) {
+    preset = 'ocean-breeze';
+  } else if (/공포|호러|소울|엘든|다크|스토리|명조|원신|붕괴/i.test(catsText)) {
+    preset = 'violet-night';
+  }
+
+  let radius = 'soft';
+  let density = 'comfortable';
+  let iconStyle = 'duotone';
+  let heroPattern = 'sparkles';
+  if (/그림|아트|노래|음악|보컬|저챗|소통|힐링/i.test(catsText)) {
+    radius = 'soft';
+    density = 'comfortable';
+    iconStyle = 'soft-chip';
+    heroPattern = 'sparkles';
+  } else if (/발로란트|오버워치|배그|롤|리그\s*오브|이스포츠|전략|스타/i.test(catsText)) {
+    radius = 'balanced';
+    density = 'compact';
+    iconStyle = 'line';
+    heroPattern = 'minimal';
+  } else if (/마인크래프트|농사|스타듀|동물의\s*숲/i.test(catsText)) {
+    radius = 'soft';
+    density = 'comfortable';
+    iconStyle = 'soft-chip';
+    heroPattern = 'notebook';
+  } else if (preset === 'monochrome-ink') {
+    radius = 'sharp';
+    density = 'compact';
+    iconStyle = 'line';
+    heroPattern = 'minimal';
+  } else if (preset === 'warm-amber') {
+    radius = 'balanced';
+    density = 'comfortable';
+    iconStyle = 'duotone';
+    heroPattern = 'sunburst';
+  }
+
+  return {
+    preset,
+    ...(accentColor ? { accentColor } : {}),
+    ...(surfaceTint ? { surfaceTint } : {}),
+    intensity: 'subtle',
+    defaultTheme: 'light',
+    radius,
+    density,
+    iconStyle,
+    heroPattern,
+  };
+}
+
+export async function resolveWorkspaceSkinSignals(workspaceDir, { rootDir, rawPack = null, allowAvatarFetch = false } = {}) {
+  const paths = resolveWorkspacePaths(workspaceDir);
+  const packRaw = rawPack || await readWorkspacePackRaw(paths).catch(() => ({ streamer: {} }));
+  const brandAvatar = String(packRaw?.streamer?.brandAvatar || '').trim();
+  let avatarPalette = [];
+  if (brandAvatar && /^\.\/(?:images|assets)\/[\w.-]+$/i.test(brandAvatar)) {
+    const localAvatarFile = join(paths.webDir, brandAvatar.slice(2));
+    if (existsSync(localAvatarFile)) {
+      avatarPalette = await extractAvatarPalette(localAvatarFile).catch(() => []);
+    }
+  }
+  if (!avatarPalette.length && allowAvatarFetch && /^https:\/\//i.test(brandAvatar)) {
+    avatarPalette = await extractAvatarPalette(brandAvatar).catch(() => []);
+  }
+  let topCategories = [];
+  if (existsSync(paths.dbPath)) {
+    try {
+      const { openDaylineStore } = await import('./store.mjs');
+      const store = await openDaylineStore(workspaceDir, { rootDir });
+      try {
+        const rows = store.sqlite.prepare(
+          `SELECT category, COUNT(*) AS cnt FROM broadcast_records
+           WHERE category IS NOT NULL AND trim(category) <> '' AND lower(trim(category)) NOT IN ('unknown','미분류')
+             AND NOT COALESCE(json_extract(details_json, '$.withdrawn'), 0)
+           GROUP BY category ORDER BY cnt DESC LIMIT 6`,
+        ).all();
+        topCategories = rows.map((r) => String(r.category || '').trim()).filter(Boolean);
+      } finally {
+        store.close();
+      }
+    } catch {
+      topCategories = [];
+    }
+  }
+  return { avatarPalette, topCategories };
+}
+
+export async function getWorkspaceSkin(workspaceDir, { rootDir, includeSignals = false } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
   if (!existsSync(paths.configPath)) throw new Error('WORKSPACE_CONFIG_NOT_FOUND');
   const engine = await loadSharedEngine(rootDir);
   const { normalizeChannelPack, resolveAccessibleSkinPalette } = engine.channelPackLib;
-  const pack = normalizeChannelPack(await readWorkspacePackRaw(paths));
+  const rawPack = await readWorkspacePackRaw(paths);
+  const pack = normalizeChannelPack(rawPack);
   const palette = resolveAccessibleSkinPalette(pack.skin || null);
+  const signals = includeSignals ? await resolveWorkspaceSkinSignals(workspaceDir, { rootDir, rawPack }) : null;
   return {
     ok: true,
     workspace: paths.root,
     active: palette.active,
     skin: palette.skin,
+    ...(signals ? { avatarPalette: signals.avatarPalette, topCategories: signals.topCategories } : {}),
     contrast: {
       light: palette.light.contrast,
       dark: palette.dark.contrast,
@@ -311,7 +453,7 @@ export async function getWorkspaceSkin(workspaceDir, { rootDir } = {}) {
   };
 }
 
-export async function applyWorkspaceSkin(workspaceDir, patch = {}, { rootDir } = {}) {
+export async function applyWorkspaceSkin(workspaceDir, patch = {}, { rootDir, respectLock = false } = {}) {
   const paths = resolveWorkspacePaths(workspaceDir);
   if (!existsSync(paths.configPath)) throw new Error('WORKSPACE_CONFIG_NOT_FOUND');
   const engine = await loadSharedEngine(rootDir);
@@ -325,12 +467,33 @@ export async function applyWorkspaceSkin(workspaceDir, patch = {}, { rootDir } =
 
   const rawPack = await readWorkspacePackRaw(paths);
   const wsCfg = JSON.parse(await readFile(paths.configPath, 'utf8'));
+  const existingSkinRaw = rawPack.skin || wsCfg.skin || null;
+  if (respectLock && existingSkinRaw?.managerLocked === true && !patch.force) {
+    const palette = resolveAccessibleSkinPalette(existingSkinRaw);
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'manager_locked',
+      workspace: paths.root,
+      active: palette.active,
+      skin: palette.skin,
+      contrast: { light: palette.light.contrast, dark: palette.dark.contrast },
+      themeColors: { light: palette.light.themeColor, dark: palette.dark.themeColor },
+      updatedHtml: [],
+      skinTokensPath: join(paths.webDir, 'channel-pack', 'skin-tokens.css'),
+    };
+  }
 
   let nextSkin;
+  let signals = null;
   if (patch.reset) {
     nextSkin = normalizePackSkin({ preset: 'default' });
   } else {
-    const base = normalizePackSkin(rawPack.skin || wsCfg.skin || null);
+    let base = normalizePackSkin(existingSkinRaw);
+    if (patch.auto === true) {
+      signals = await resolveWorkspaceSkinSignals(workspaceDir, { rootDir, rawPack });
+      base = normalizePackSkin(buildAutoSkinDraft(signals));
+    }
     const presetKey = patch.preset !== undefined ? String(patch.preset || '').trim().toLowerCase() : base.preset;
     if (patch.preset !== undefined && !Object.hasOwn(SKIN_PRESETS, presetKey)) {
       throw new Error(`INVALID_SKIN_PRESET:${presetKey}`);
@@ -356,6 +519,9 @@ export async function applyWorkspaceSkin(workspaceDir, patch = {}, { rootDir } =
         throw new Error(`INVALID_SKIN_INTENSITY:${it}`);
       }
     }
+    const nextManagerLocked = patch.managerLocked !== undefined
+      ? Boolean(patch.managerLocked)
+      : Boolean(existingSkinRaw?.managerLocked);
     nextSkin = normalizePackSkin({
       ...seed,
       ...(patch.accentColor !== undefined ? { accentColor: patch.accentColor } : {}),
@@ -366,6 +532,7 @@ export async function applyWorkspaceSkin(workspaceDir, patch = {}, { rootDir } =
       ...(patch.density !== undefined ? { density: patch.density } : {}),
       ...(patch.iconStyle !== undefined ? { iconStyle: patch.iconStyle } : {}),
       ...(patch.heroPattern !== undefined ? { heroPattern: patch.heroPattern } : {}),
+      ...(nextManagerLocked ? { managerLocked: true } : {}),
     });
   }
 

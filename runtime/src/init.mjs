@@ -1207,6 +1207,19 @@ export async function initWorkspace(workspaceDir, options = {}) {
     }
   }
 
+  let appliedSkin = null;
+  const skinOpt = typeof options.skin === 'string' ? options.skin.trim().toLowerCase() : '';
+  if (skinOpt) {
+    const { applyWorkspaceSkin } = await import('./skin.mjs');
+    if (skinOpt === 'default' || skinOpt === 'reset') {
+      appliedSkin = await applyWorkspaceSkin(paths.root, { reset: true }, { rootDir: options.rootDir });
+    } else if (skinOpt === 'auto') {
+      appliedSkin = await applyWorkspaceSkin(paths.root, { auto: true }, { rootDir: options.rootDir, respectLock: true });
+    } else {
+      appliedSkin = await applyWorkspaceSkin(paths.root, { preset: skinOpt, intensity: 'subtle' }, { rootDir: options.rootDir, respectLock: true });
+    }
+  }
+
   return {
     ok: true,
     workspace: paths.root,
@@ -1216,6 +1229,7 @@ export async function initWorkspace(workspaceDir, options = {}) {
       ...workspaceConfig.collector,
       ...(fallbackReason ? { fallbackReason } : {}),
     },
+    ...(appliedSkin ? { skin: appliedSkin.skin } : {}),
     skinHints: {
       avatarPalette,
       recommendedDefaultIntensity: 'subtle',
