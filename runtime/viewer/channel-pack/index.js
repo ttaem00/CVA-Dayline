@@ -248,6 +248,7 @@ export function normalizePackSkin(raw = null) {
     density,
     iconStyle,
     heroPattern,
+    ...(src.managerLocked === true ? { managerLocked: true } : {}),
   };
 }
 

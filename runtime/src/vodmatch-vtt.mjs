@@ -177,6 +177,110 @@ function isLockedNonStreamEdit(meta, title, activityNames = []) {
   return isStandaloneMusicOrOffstream(title, { activityNames });
 }
 
+/**
+ * Rank uncached Stage 2 candidate sources by multi-edit causal coverage so a finite
+ * source-download budget maximizes matched edits across the entire queue instead of
+ * letting early edits consume the budget on single-use replays.
+ */
+export function rankStage2UncachedSources(editCandidatePlans = []) {
+  const agg = new Map();
+  for (const plan of editCandidatePlans || []) {
+    const edit = plan?.edit;
+    const views = Number(edit?.viewCount || 0);
+    const seenForEdit = new Set();
+    for (const ref of (plan?.candRefs || [])) {
+      if (!ref || ref.cached || ref.unavailable) continue;
+      if (ref.srcPlatform === 'youtube' && !ref.canDownload) continue;
+      const key = ref.key || `${ref.srcPlatform}:${ref.srcVideoId}`;
+      if (!key || seenForEdit.has(key)) continue;
+      seenForEdit.add(key);
+      let entry = agg.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          srcPlatform: ref.srcPlatform,
+          srcVideoId: ref.srcVideoId,
+          broadcast: ref.broadcast,
+          replayTier: ref.replayTier || 'verified_session',
+          nominatedCount: 0,
+          highAffinityCount: 0,
+          totalEditCount: 0,
+          rankScores: [],
+          totalViews: 0,
+          topRank: 0,
+          coverageScore: 0,
+        };
+        agg.set(key, entry);
+      }
+      const rs = Number(ref.rankScore || 0);
+      entry.totalEditCount += 1;
+      if (ref.isDirectHint) entry.nominatedCount += 1;
+      if (rs >= 30) entry.highAffinityCount += 1;
+      entry.rankScores.push(rs);
+      entry.totalViews += views;
+      if (rs > entry.topRank) entry.topRank = rs;
+    }
+  }
+  const ranked = [...agg.values()].map((e) => {
+    const topRanks = e.rankScores.slice().sort((a, b) => b - a).slice(0, 4);
+    const topRankSum = topRanks.reduce((a, b) => a + b, 0);
+    const coverageScore = e.nominatedCount * 160
+      + e.highAffinityCount * 38
+      + Math.min(8, e.totalEditCount) * 14
+      + topRankSum * 0.6
+      + Math.min(28, Math.log1p(Math.max(0, e.totalViews)) * 1.8);
+    return {
+      key: e.key,
+      srcPlatform: e.srcPlatform,
+      srcVideoId: e.srcVideoId,
+      broadcast: e.broadcast,
+      replayTier: e.replayTier,
+      nominatedCount: e.nominatedCount,
+      highAffinityCount: e.highAffinityCount,
+      totalEditCount: e.totalEditCount,
+      topRank: e.topRank,
+      totalViews: e.totalViews,
+      coverageScore,
+    };
+  });
+  ranked.sort((a, b) =>
+    (b.coverageScore - a.coverageScore)
+    || (b.nominatedCount - a.nominatedCount)
+    || (b.highAffinityCount - a.highAffinityCount)
+    || (b.topRank - a.topRank)
+    || String(b.broadcast?.date || '').localeCompare(String(a.broadcast?.date || '')),
+  );
+  return ranked;
+}
+
+/**
+ * Guard Stage 2 query edit/Short audio downloads against budget inversion:
+ * once new source downloads are exhausted, skip downloading query audio for edits
+ * whose only cached causal sources are weak/unrelated while stronger uncached sources remain.
+ */
+export function shouldDownloadStage2QueryAudio({
+  queryCached = false,
+  canDownloadMoreSrc = false,
+  chzzkOnlyMode = false,
+  hasDirectHint = false,
+  cachedRefs = [],
+  uncachedRefs = [],
+} = {}) {
+  if (queryCached) return true;
+  if (!cachedRefs.length && (!canDownloadMoreSrc || !uncachedRefs.length)) return false;
+  if (canDownloadMoreSrc && uncachedRefs.length > 0) return true;
+  if (chzzkOnlyMode && cachedRefs.some((r) => r?.srcPlatform === 'chzzk')) return true;
+  if (uncachedRefs.length === 0) return cachedRefs.length > 0;
+  if (hasDirectHint && cachedRefs.some((r) => r?.isDirectHint)) return true;
+  const bestCachedScore = cachedRefs.length
+    ? Math.max(...cachedRefs.map((r) => Number(r?.rankScore || 0)))
+    : -Infinity;
+  const bestUncachedScore = uncachedRefs.length
+    ? Math.max(...uncachedRefs.map((r) => Number(r?.rankScore || 0)))
+    : -Infinity;
+  return bestCachedScore >= 38 && bestCachedScore >= bestUncachedScore - 18;
+}
+
 export function isScheduleOrFragmentBroadcast(b) {
   if (!b || typeof b !== 'object') return false;
   const dur = Number(b.durationSeconds || 0);
@@ -4208,7 +4312,12 @@ export async function runVodMatchVtt(workspaceDir, {
       const noVttLongEdits = remainingCandidates.filter((e) => !e.isShort && !captionHintsByEdit.has(e.videoId) && !targetedEditDatesMap.has(e.videoId)).sort(sortAudioQueue);
       const remainingShortEdits = remainingCandidates.filter((e) => e.isShort && !captionHintsByEdit.has(e.videoId)).sort(sortAudioQueue);
       const audioQueue = [...hintLongEdits, ...targetedLongEdits, ...hintShortEdits, ...noVttLongEdits, ...remainingShortEdits];
+      if (!chzzkOnlyMode) {
+        maxAudioLongQueries = Math.max(8, Math.round(effMaxAudioSources * 1.5));
+        maxAudioShortQueries = Math.max(6, effMaxAudioSources);
+      }
 
+      const editPlans = [];
       for (const edit of audioQueue) {
         const hints = captionHintsByEdit.get(edit.videoId) || [];
         const calWin = parseCompilationCalendarWindow(edit.title, edit.publishedOn);
@@ -4236,7 +4345,7 @@ export async function runVodMatchVtt(workspaceDir, {
         const candRefs = [];
         const seenRef = new Set();
         let sawAdultBlockedBroadcast = false;
-        const pushRef = (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session', baseScore = 0) => {
+        const pushRef = (srcPlatform, srcVideoId, broadcast, replayTier = 'verified_session', baseScore = 0, fromVttHint = false) => {
           if (!srcVideoId || !broadcast?.date) return;
           const k = `${srcPlatform}:${srcVideoId}`;
           if (seenRef.has(k)) return;
@@ -4259,18 +4368,29 @@ export async function runVodMatchVtt(workspaceDir, {
             vttPriorityAdj = hasCachedVtt(srcVideoId) ? -45 : 55;
           }
           const rankScore = baseScore + nomBoost + tgtBoost + (gameCatHit ? 35 : 0) + Math.min(30, overlap * 10) + lagBoost + tightLagBoost + vttPriorityAdj;
-          candRefs.push({ srcPlatform, srcVideoId, broadcast, replayTier, key: k, rankScore, cached: isCached });
+          const isDirectHint = Boolean(fromVttHint || nomBoost > 0 || tgtBoost > 0);
+          candRefs.push({
+            srcPlatform,
+            srcVideoId,
+            broadcast,
+            replayTier,
+            key: k,
+            rankScore,
+            cached: isCached,
+            isDirectHint,
+            canDownload: srcPlatform !== 'youtube' || Boolean(audioYtDlp),
+          });
         };
         for (const h of hints) {
           if (h.meta?.sourcePlatform && h.meta?.sourceVideoId && h.meta?.broadcast) {
-            pushRef(h.meta.sourcePlatform, h.meta.sourceVideoId, h.meta.broadcast, h.meta.replayAttributionTier || 'verified_session', 200);
+            pushRef(h.meta.sourcePlatform, h.meta.sourceVideoId, h.meta.broadcast, h.meta.replayAttributionTier || 'verified_session', 200, true);
           }
         }
         // Include all YouTube replay candidates in causal range (hinted/nominated first).
         for (const s of (editJob?.sources || [])) {
           const b = replayBroadcastMap.get(s.replay.videoId);
           if (b && inEditWindow(b)) {
-            pushRef('youtube', s.replay.videoId, b, replayAttributionTierMap.get(s.replay.videoId) || 'verified_session', Number(s.priority || 0));
+            pushRef('youtube', s.replay.videoId, b, replayAttributionTierMap.get(s.replay.videoId) || 'verified_session', Number(s.priority || 0), false);
           }
         }
         // Sweep ALL causal broadcasts with cached YouTube replays (even beyond editJob.sources cap).
@@ -4279,7 +4399,7 @@ export async function runVodMatchVtt(workspaceDir, {
           if (!cachedSourceKeySet.has(rk)) continue;
           const b = replayBroadcastMap.get(rep.videoId);
           if (b && inEditWindow(b)) {
-            pushRef('youtube', rep.videoId, b, replayAttributionTierMap.get(rep.videoId) || 'verified_session', 10);
+            pushRef('youtube', rep.videoId, b, replayAttributionTierMap.get(rep.videoId) || 'verified_session', 10, false);
           }
         }
         // Always include Chzzk 144p MP4 candidates whenever youtubeVodChannelId is absent,
@@ -4293,9 +4413,28 @@ export async function runVodMatchVtt(workspaceDir, {
             continue;
           }
           if (chzzkOnlyMode || !hasPlayableYt || cachedSourceKeySet.has(ck) || targetedDates?.has(b.date)) {
-            pushRef('chzzk', b.vodId, b, 'verified_session', chzzkOnlyMode || !hasPlayableYt ? 25 : 5);
+            pushRef('chzzk', b.vodId, b, 'verified_session', chzzkOnlyMode || !hasPlayableYt ? 25 : 5, false);
           }
         }
+        const hasDirectHint = hints.length > 0 || Boolean(targetedDates?.size) || nomBkSet.size > 0;
+        editPlans.push({ edit, hints, isComp, targetedDates, nomBkSet, hasDirectHint, candRefs, sawAdultBlockedBroadcast });
+      }
+
+      // In Track A, pre-warm uncached source replays ranked by multi-edit causal coverage
+      // (reserving ~25% of effMaxAudioSources for per-edit direct hints/fallbacks).
+      if (!chzzkOnlyMode && effMaxAudioSources > 0) {
+        const prewarmBudget = Math.min(effMaxAudioSources, Math.max(2, Math.floor(effMaxAudioSources * 0.75)));
+        const rankedSources = rankStage2UncachedSources(editPlans);
+        for (const sRef of rankedSources) {
+          if (audioSourceDownloads >= prewarmBudget) break;
+          if (cachedSourceKeySet.has(sRef.key)) continue;
+          await getAudioSource(sRef.srcPlatform, sRef.srcVideoId, sRef.broadcast, sRef.replayTier, { cacheOnly: false });
+        }
+      }
+
+      for (const plan of editPlans) {
+        const { edit, hints, isComp, targetedDates, hasDirectHint, candRefs } = plan;
+        let { sawAdultBlockedBroadcast } = plan;
         if (!candRefs.length) {
           if (sawAdultBlockedBroadcast) adultAudioUnavailableByEdit.set(edit.videoId, 'adult_vod_anonymous_audio_unavailable');
           continue;
@@ -4304,6 +4443,7 @@ export async function runVodMatchVtt(workspaceDir, {
         // Partition into ALL cached descriptors (zero download cost) + ranked viable uncached downloads (budgeted).
         const isKnownUnavailable = (sk) => Boolean(srcDescCache.has(sk) && srcDescCache.get(sk)?._unavailableReason);
         for (const r of candRefs) {
+          r.cached = cachedSourceKeySet.has(r.key);
           if (srcDescCache.get(r.key)?._unavailableReason === 'adult_vod_anonymous_audio_unavailable') {
             sawAdultBlockedBroadcast = true;
           }
@@ -4316,9 +4456,20 @@ export async function runVodMatchVtt(workspaceDir, {
         const canDownloadMoreQuery = edit.isShort
           ? (audioShortQueryDownloads < maxAudioShortQueries)
           : (audioLongQueryDownloads < maxAudioLongQueries);
-        const canProbeQuery = cachedSourceKeySet.has(`youtube:${edit.videoId}`) || (canDownloadMoreQuery && Boolean(audioYtDlp));
+        const queryCached = cachedSourceKeySet.has(`youtube:${edit.videoId}`);
+        const canProbeQuery = queryCached || (canDownloadMoreQuery && Boolean(audioYtDlp));
         if (!cachedRefs.length && (!canDownloadMoreSrc || !uncachedRefs.length)) {
           if (sawAdultBlockedBroadcast) adultAudioUnavailableByEdit.set(edit.videoId, 'adult_vod_anonymous_audio_unavailable');
+          continue;
+        }
+        if (!shouldDownloadStage2QueryAudio({
+          queryCached,
+          canDownloadMoreSrc,
+          chzzkOnlyMode,
+          hasDirectHint,
+          cachedRefs,
+          uncachedRefs,
+        })) {
           continue;
         }
         if (!canProbeQuery) continue;
@@ -4332,7 +4483,6 @@ export async function runVodMatchVtt(workspaceDir, {
 
         // If 0 cached sources are available, resolve candidate sources BEFORE downloading query audio
         // so we never waste edit/Short downloads when every candidate source fails metadata checks.
-        const hasDirectHint = hints.length > 0 || Boolean(targetedDates?.size) || nomBkSet.size > 0;
         const perEditDownloadCap = resolvePerEditAudioDownloadCap({
           isShort: Boolean(edit.isShort),
           hasDirectHint,

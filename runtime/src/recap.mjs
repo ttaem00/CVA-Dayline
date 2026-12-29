@@ -122,7 +122,7 @@ function nextYoutubeStep({ youtube, captions, videos }, flags, workspace, { save
 }
 
 export function validateRecapRequest(flags) {
-  const allowed = ['workspace', 'chzzk', 'name', 'youtube', 'youtube-vod', 'year', 'records', 'existing', 'history', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'youtube-mode', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'llm', 'gcp-project', 'create-gcp-project', 'consent-gcp-actions', 'no-youtube-prompt', 'no-llm-collect', 'agent-review', 'install-gcloud'];
+  const allowed = ['workspace', 'chzzk', 'name', 'youtube', 'youtube-vod', 'year', 'records', 'existing', 'history', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'youtube-mode', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'llm', 'gcp-project', 'create-gcp-project', 'consent-gcp-actions', 'no-youtube-prompt', 'no-llm-collect', 'agent-review', 'install-gcloud', 'skin'];
   for (const [key, value] of Object.entries(flags)) {
     if (!allowed.includes(key) || (['existing', 'no-tool-downloads', 'match-captions', 'fetch-captions', 'fetch-artwork', 'fetch-youtube', 'include-shorts', 'no-shorts', 'auto-curate', 'no-auto-curate', 'skip-vodmatch', 'create-gcp-project', 'no-youtube-prompt', 'no-llm-collect', 'agent-review', 'install-gcloud'].includes(key) ? value !== true : typeof value !== 'string' || !value.trim())) {
       throw new Error(`RECAP_INVALID_OPTION: --${key}`);
@@ -292,8 +292,23 @@ export async function runAnnualRecap(flags, { nowMs = Date.now(), fetchFn = glob
     const init = await initWorkspace(paths.root, {
       ...options, youtubeIdentity, onYoutubeBlocked, name: flags.name, chzzkUrl: flags.chzzk, youtubeUrl: flags.youtube,
       youtubeVodUrl: flags['youtube-vod'], recordsOnly: Boolean(records),
+      ...(flags.skin ? { skin: flags.skin } : {}),
     });
     streamer = init.streamer;
+  }
+
+  if (known && flags.skin) {
+    const skinOpt = String(flags.skin || '').trim().toLowerCase();
+    if (skinOpt) {
+      const { applyWorkspaceSkin } = await import('./skin.mjs');
+      if (skinOpt === 'default' || skinOpt === 'reset') {
+        await applyWorkspaceSkin(paths.root, { reset: true }, { rootDir });
+      } else if (skinOpt === 'auto') {
+        await applyWorkspaceSkin(paths.root, { auto: true }, { rootDir, respectLock: true });
+      } else {
+        await applyWorkspaceSkin(paths.root, { preset: skinOpt, intensity: 'subtle' }, { rootDir, respectLock: true });
+      }
+    }
   }
 
   let channelPack = await readWorkspacePack(paths, engine);

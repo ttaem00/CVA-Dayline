@@ -101,6 +101,8 @@ const curationUi = mountStudioCurationTabs({
   artworkContainer: $('#artwork-panel'),
   renderOnSelection: true,
   getOverview: (params) => studioFetch('studio/overview' + (params?.toString() ? '?' + params.toString() : '')),
+  getSkin: () => studioFetch('studio/skin'),
+  saveSkin: (body) => studioFetch('studio/skin', { method: 'POST', body: JSON.stringify(body) }),
   postAction: (route, body) => studioFetch(route, { method: 'POST', body: JSON.stringify(body) }),
   uploadImageFn: uploadLocalImage,
   maxArtworkBytes: 4_000_000,
@@ -1532,6 +1534,11 @@ $('#remove-event').addEventListener('click', (event) => {
       !window.confirm('이 일정을 삭제할까요?')) return;
   void saveEditor(form, 'plan/remove', { id: editingEventId, publish: true }, '일정을 삭제했습니다.',
     { button: event.currentTarget, pending: '삭제 중…' });
+});
+
+$('#open-skin-tuner')?.addEventListener('click', () => {
+  goToStudioTab('artwork');
+  curationUi.focusSkinTuner?.();
 });
 
 $('#edit-notice').addEventListener('click', () => {

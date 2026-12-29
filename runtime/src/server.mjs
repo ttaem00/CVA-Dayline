@@ -628,6 +628,14 @@ export async function startDaylineServer({
             const status = await getCafeWatchState(workspace);
             return sendJson(res, 200, { ok: true, ...status }, {}, req);
           }
+          if (url.pathname === '/api/studio/skin' && req.method === 'GET') {
+            const { getWorkspaceSkin, listSkinPresets } = await import('./skin.mjs');
+            const [skinRes, presets] = await Promise.all([
+              getWorkspaceSkin(workspace, { rootDir, includeSignals: true }),
+              listSkinPresets({ rootDir }),
+            ]);
+            return sendJson(res, 200, { ...skinRes, presets }, { 'Cache-Control': 'no-store' }, req);
+          }
           if (url.pathname === '/api/studio/automation/status' && req.method === 'GET') {
             const isLightPoll = url.searchParams.get('includeCounts') === '0';
             const status = getAutomationOverview(workspace, { store, liveServerRunning: true });
@@ -899,6 +907,35 @@ export async function startDaylineServer({
             const out = await engine.studioApi.setGameArtworkOp(store.DB, body);
             await invalidateAfterStudioWrite(false);
             return sendJson(res, 200, out, {}, req);
+          }
+          if (url.pathname === '/api/studio/skin') {
+            const { applyWorkspaceSkin, getWorkspaceSkin, listSkinPresets } = await import('./skin.mjs');
+            const patch = body?.reset === true
+              ? { reset: true }
+              : (body?.auto === true
+                  ? {
+                      auto: true,
+                      ...(body.managerLocked !== undefined ? { managerLocked: Boolean(body.managerLocked) } : { managerLocked: true }),
+                    }
+                  : {
+                      ...(body?.preset !== undefined ? { preset: body.preset } : {}),
+                      ...(body?.accentColor !== undefined ? { accentColor: body.accentColor } : {}),
+                      ...(body?.surfaceTint !== undefined ? { surfaceTint: body.surfaceTint } : {}),
+                      ...(body?.intensity !== undefined ? { intensity: body.intensity } : {}),
+                      ...(body?.defaultTheme !== undefined ? { defaultTheme: body.defaultTheme } : {}),
+                      ...(body?.radius !== undefined ? { radius: body.radius } : {}),
+                      ...(body?.density !== undefined ? { density: body.density } : {}),
+                      ...(body?.iconStyle !== undefined ? { iconStyle: body.iconStyle } : {}),
+                      ...(body?.heroPattern !== undefined ? { heroPattern: body.heroPattern } : {}),
+                      ...(body?.managerLocked !== undefined ? { managerLocked: Boolean(body.managerLocked) } : { managerLocked: true }),
+                    });
+            const applied = await applyWorkspaceSkin(workspace, patch, { rootDir });
+            await invalidateAfterStudioWrite(false);
+            const [fresh, presets] = await Promise.all([
+              getWorkspaceSkin(workspace, { rootDir, includeSignals: true }),
+              listSkinPresets({ rootDir }),
+            ]);
+            return sendJson(res, 200, { ...fresh, updatedHtml: applied.updatedHtml, presets }, { 'Cache-Control': 'no-store' }, req);
           }
           if (url.pathname === '/api/studio/channel-branding') {
             const latestCfg = await readLatestWsCfg();

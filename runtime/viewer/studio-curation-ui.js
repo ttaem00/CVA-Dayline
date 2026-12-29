@@ -38,6 +38,8 @@ export function mountStudioCurationTabs({
   postAction,
   getOverview,
   getCafeStatus = null,
+  getSkin = null,
+  saveSkin = null,
   uploadImageFn,
   maxArtworkBytes = 8_000_000,
   mode = 'local-loopback',
@@ -55,6 +57,11 @@ export function mountStudioCurationTabs({
   renderOnSelection = false,
 }) {
   let overview = null;
+  let skinState = null;
+  let skinDraft = null;
+  let skinLoaded = false;
+  let skinLoading = false;
+  let skinSaving = false;
   let overviewRead = 0;
   let surface = 'plans';
   let refreshFiltersWhenVisible = false;
@@ -1799,6 +1806,248 @@ export function mountStudioCurationTabs({
     target.append(cafeCard);
   }
 
+  function makeSwatchSvg(hex, size = 14) {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'studio-skin-swatch-svg');
+    const c = document.createElementNS(svgNS, 'circle');
+    c.setAttribute('cx', '8');
+    c.setAttribute('cy', '8');
+    c.setAttribute('r', '7');
+    c.setAttribute('fill', /^#[0-9a-fA-F]{6}$/.test(String(hex || '')) ? hex : '#9b4315');
+    c.setAttribute('stroke', 'rgba(15, 23, 42, 0.22)');
+    c.setAttribute('stroke-width', '1');
+    svg.append(c);
+    return svg;
+  }
+
+  async function ensureSkinLoaded(force = false) {
+    if (mode !== 'local-loopback' || typeof getSkin !== 'function') return null;
+    if (skinLoading || (skinLoaded && !force)) return skinState;
+    skinLoading = true;
+    try {
+      skinState = await getSkin();
+      skinDraft = skinState?.skin ? { ...skinState.skin } : null;
+      skinLoaded = true;
+    } catch {
+      skinState = null;
+    } finally {
+      skinLoading = false;
+    }
+    return skinState;
+  }
+
+  function renderSkinTunerCard(parent) {
+    if (mode !== 'local-loopback' || typeof getSkin !== 'function' || typeof saveSkin !== 'function') return;
+    if (!skinLoaded && !skinLoading) {
+      void ensureSkinLoaded(false).then(() => renderArtworkPanel());
+    }
+    const card = el('section', 'studio-section-card studio-skin-card');
+    card.id = 'studio-skin-card';
+    const head = el('div', 'studio-skin-head');
+    head.append(el('h3', '', '채널 스킨 · 톤앤매너'));
+    const curLightContrast = skinState?.contrast?.light?.paper;
+    const statusText = !skinState
+      ? '불러오는 중…'
+      : (skinState.active ? `맞춤 스킨 적용됨${curLightContrast ? ` · 대비 ${curLightContrast}:1` : ''}` : '기본 DAYLINE 스킨');
+    head.append(el('span', 'studio-pill' + (skinState?.active ? ' is-key' : ''), statusText));
+    card.append(head);
+    card.append(el('p', 'quiet', '프로필 대표색과 방송 분위기에 맞춰 5개 화면(달력·카페·기간 탐색·타임라인·합방)의 포인트색·라운드·여백·아이콘을 은은하게 바꿉니다. 유튜브·치지직 공식 로고 색상은 보존됩니다.'));
+
+    if (!skinState || !skinDraft) {
+      const loadingRow = el('div', 'studio-action-row');
+      loadingRow.append(el('span', 'quiet', skinLoading ? '스킨 설정을 불러오는 중입니다.' : '스킨 정보를 불러오지 못했습니다.'));
+      card.append(loadingRow);
+      parent.append(card);
+      return;
+    }
+
+    const applySkinPayload = async (payload, okMsg) => {
+      if (skinSaving) return;
+      skinSaving = true;
+      card.querySelectorAll('button, input, select').forEach((n) => { n.disabled = true; });
+      try {
+        onStatus('채널 스킨을 적용하고 5개 화면을 갱신하는 중입니다.');
+        const res = await saveSkin(payload);
+        skinState = res;
+        skinDraft = res?.skin ? { ...res.skin } : null;
+        skinLoaded = true;
+        await onMutated();
+        renderArtworkPanel();
+        onStatus(okMsg);
+      } catch (err) {
+        onStatus(toKoreanStudioError(err, '스킨 설정 저장에 실패했습니다.'), true);
+      } finally {
+        skinSaving = false;
+        renderArtworkPanel();
+      }
+    };
+
+    const quickRow = el('div', 'studio-skin-quick-row');
+    const autoBtn = el('button', 'secondary', '프로필 색으로 자동 맞춤');
+    autoBtn.type = 'button';
+    autoBtn.id = 'studio-skin-auto-btn';
+    autoBtn.addEventListener('click', () => void applySkinPayload({ auto: true, managerLocked: true }, '프로필 대표색과 주력 카테고리에 맞춰 은은한 맞춤 스킨을 저장했습니다.'));
+    const resetBtn = el('button', 'secondary', '기본값 초기화');
+    resetBtn.type = 'button';
+    resetBtn.id = 'studio-skin-reset-btn';
+    resetBtn.addEventListener('click', () => void applySkinPayload({ reset: true }, '기본 DAYLINE 스킨으로 복원했습니다.'));
+    quickRow.append(autoBtn, resetBtn);
+    card.append(quickRow);
+
+    const paletteRow = el('div', 'studio-skin-row');
+    paletteRow.append(el('span', 'studio-skin-label', '포인트 색상'));
+    const chipWrap = el('div', 'studio-chip-group');
+    const avatarPalette = Array.isArray(skinState.avatarPalette) ? skinState.avatarPalette : [];
+    for (const hex of avatarPalette) {
+      const btn = el('button', 'studio-chip-btn studio-skin-color-chip');
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(String(skinDraft.accentColor || '').toLowerCase() === hex.toLowerCase()));
+      btn.append(makeSwatchSvg(hex, 14), el('span', '', `프로필 ${hex}`));
+      btn.addEventListener('click', () => {
+        skinDraft = { ...skinDraft, accentColor: hex, preset: skinDraft.preset === 'default' ? 'warm-amber' : skinDraft.preset };
+        renderArtworkPanel();
+      });
+      chipWrap.append(btn);
+    }
+    const pickerWrap = el('label', 'studio-skin-picker-label');
+    const picker = el('input');
+    picker.type = 'color';
+    picker.id = 'studio-skin-accent-input';
+    picker.value = /^#[0-9a-fA-F]{6}$/.test(String(skinDraft.accentColor || '')) ? skinDraft.accentColor : '#9b4315';
+    picker.setAttribute('aria-label', '직접 포인트 색상 선택');
+    picker.addEventListener('input', () => {
+      skinDraft = { ...skinDraft, accentColor: picker.value, preset: skinDraft.preset === 'default' ? 'warm-amber' : skinDraft.preset };
+    });
+    picker.addEventListener('change', () => renderArtworkPanel());
+    pickerWrap.append(el('span', 'quiet', '직접 선택'), picker);
+    chipWrap.append(pickerWrap);
+    paletteRow.append(chipWrap);
+    card.append(paletteRow);
+
+    const presetRow = el('div', 'studio-skin-row');
+    presetRow.append(el('span', 'studio-skin-label', '프리셋'));
+    const presetGroup = el('div', 'studio-chip-group');
+    for (const p of (Array.isArray(skinState.presets) ? skinState.presets : [])) {
+      const btn = el('button', 'studio-chip-btn studio-skin-color-chip');
+      btn.type = 'button';
+      btn.dataset.skinPreset = p.id;
+      btn.setAttribute('aria-pressed', String(skinDraft.preset === p.id));
+      btn.append(makeSwatchSvg(p.accentColor, 12), el('span', '', p.label || p.id));
+      btn.addEventListener('click', () => {
+        skinDraft = {
+          ...skinDraft,
+          preset: p.id,
+          accentColor: p.accentColor,
+          surfaceTint: p.surfaceTint || '',
+          intensity: skinDraft.intensity || p.intensity || 'subtle',
+          radius: p.radius || skinDraft.radius,
+          density: p.density || skinDraft.density,
+          iconStyle: p.iconStyle || skinDraft.iconStyle,
+          heroPattern: p.heroPattern || skinDraft.heroPattern,
+          defaultTheme: p.defaultTheme || skinDraft.defaultTheme,
+        };
+        renderArtworkPanel();
+      });
+      presetGroup.append(btn);
+    }
+    presetRow.append(presetGroup);
+    card.append(presetRow);
+
+    const makePillRow = (label, field, items) => {
+      const row = el('div', 'studio-skin-row');
+      row.append(el('span', 'studio-skin-label', label));
+      const grp = el('div', 'studio-chip-group');
+      for (const [val, text] of items) {
+        const btn = el('button', 'studio-chip-btn', text);
+        btn.type = 'button';
+        btn.dataset.skinField = field;
+        btn.dataset.skinValue = val;
+        btn.setAttribute('aria-pressed', String(skinDraft[field] === val));
+        btn.addEventListener('click', () => {
+          skinDraft = { ...skinDraft, [field]: val };
+          renderArtworkPanel();
+        });
+        grp.append(btn);
+      }
+      row.append(grp);
+      return row;
+    };
+
+    card.append(
+      makePillRow('배경 강도', 'intensity', [['subtle', '은은하게 (기본)'], ['vivid', '선명하게']]),
+      makePillRow('모서리', 'radius', [['sharp', '각진'], ['balanced', '균형'], ['soft', '부드러운'], ['bubble', '둥근']]),
+      makePillRow('여백 밀도', 'density', [['compact', '촘촘하게'], ['comfortable', '편안하게'], ['airy', '여유롭게']]),
+      makePillRow('아이콘', 'iconStyle', [['duotone', '듀오톤'], ['line', '라인'], ['soft-chip', '소프트 칩']]),
+    );
+
+    const selectRow = el('div', 'studio-inline-form');
+    const heroSel = el('select');
+    heroSel.id = 'studio-skin-hero-select';
+    for (const [val, lbl] of [['sunburst', '선버스트'], ['sparkles', '반짝임'], ['notebook', '노트북 격자'], ['minimal', '미니멀']]) {
+      const o = el('option', '', lbl);
+      o.value = val;
+      heroSel.append(o);
+    }
+    heroSel.value = skinDraft.heroPattern || 'sunburst';
+    heroSel.addEventListener('change', () => { skinDraft = { ...skinDraft, heroPattern: heroSel.value }; });
+
+    const themeSel = el('select');
+    themeSel.id = 'studio-skin-theme-select';
+    for (const [val, lbl] of [['light', '라이트 (기본)'], ['dark', '다크'], ['system', '기기 설정 따름']]) {
+      const o = el('option', '', lbl);
+      o.value = val;
+      themeSel.append(o);
+    }
+    themeSel.value = skinDraft.defaultTheme || 'light';
+    themeSel.addEventListener('change', () => { skinDraft = { ...skinDraft, defaultTheme: themeSel.value }; });
+
+    const wrapLbl = (txt, n) => { const l = el('label', '', txt); l.append(n); return l; };
+    selectRow.append(wrapLbl('상단 패턴', heroSel), wrapLbl('기본 테마', themeSel));
+    card.append(selectRow);
+
+    const preview = el('div', 'studio-skin-preview');
+    preview.dataset.previewRadius = skinDraft.radius || 'balanced';
+    preview.dataset.previewDensity = skinDraft.density || 'comfortable';
+    preview.dataset.previewIntensity = skinDraft.intensity || 'subtle';
+    preview.append(
+      makeSwatchSvg(skinDraft.accentColor, 18),
+      el('strong', '', `${skinDraft.preset} · ${skinDraft.accentColor}`),
+      el('span', 'quiet', `${skinDraft.intensity === 'vivid' ? '선명' : '은은'} / ${skinDraft.radius} / ${skinDraft.density} / ${skinDraft.iconStyle} / ${skinDraft.heroPattern}`),
+    );
+    card.append(preview);
+
+    const actions = el('div', 'studio-action-row');
+    const saveBtn = el('button', 'primary', '스킨 저장 · 전체 화면 반영');
+    saveBtn.type = 'button';
+    saveBtn.id = 'studio-skin-save-btn';
+    saveBtn.addEventListener('click', () => {
+      if (skinDraft.preset === 'default') {
+        void applySkinPayload({ reset: true }, '기본 DAYLINE 스킨을 저장했습니다.');
+        return;
+      }
+      void applySkinPayload({
+        preset: skinDraft.preset,
+        accentColor: skinDraft.accentColor,
+        surfaceTint: skinDraft.surfaceTint,
+        intensity: skinDraft.intensity,
+        defaultTheme: skinDraft.defaultTheme,
+        radius: skinDraft.radius,
+        density: skinDraft.density,
+        iconStyle: skinDraft.iconStyle,
+        heroPattern: skinDraft.heroPattern,
+        managerLocked: true,
+      }, '맞춤 채널 스킨을 저장하고 5개 화면에 반영했습니다.');
+    });
+    actions.append(saveBtn);
+    card.append(actions);
+    parent.append(card);
+  }
+
   function renderArtworkPanel() {
     if (!artworkContainer || hasArtworkDraft()) return;
     const shown = overview;
@@ -1807,6 +2056,8 @@ export function mountStudioCurationTabs({
       artworkContainer.append(el('p', 'quiet', '불러오는 중입니다.'));
       return;
     }
+
+    renderSkinTunerCard(artworkContainer);
 
     const artCard = el('section', 'studio-section-card studio-artwork-section');
     const heading = el('div', 'studio-artwork-heading');
@@ -2322,5 +2573,13 @@ export function mountStudioCurationTabs({
     },
     getOverviewData: () => overview,
     hasUnsavedDrafts: () => broadcastDrafts.size > 0 || activityDrafts.size > 0 || hasArtworkDraft(),
+    focusSkinTuner() {
+      surface = 'artwork';
+      void ensureSkinLoaded(false).then(() => {
+        renderArtworkPanel();
+        if (overview) painted.set('artwork', overview);
+        document.getElementById('studio-skin-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    },
   };
 }

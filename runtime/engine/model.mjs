@@ -19,7 +19,7 @@ export function publicSchedule(row) {
   if (!row?.published_json) return null;
   const parsed = JSON.parse(row.published_json);
   if (parsed && Array.isArray(parsed.events)) {
-    return { ...parsed, events: coalesceRedundantScheduleEvents(parsed.events) };
+    return { ...parsed, events: coalesceRedundantScheduleEvents(parsed.events, { foldPastTentative: false }) };
   }
   return parsed;
 }
