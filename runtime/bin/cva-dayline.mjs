@@ -788,6 +788,7 @@ async function main() {
       ...(flags.preset !== undefined ? { preset: flags.preset } : {}),
       ...(flags.accent !== undefined ? { accentColor: flags.accent } : {}),
       ...(flags['surface-tint'] !== undefined ? { surfaceTint: flags['surface-tint'] } : {}),
+      ...(flags.intensity !== undefined ? { intensity: flags.intensity } : {}),
       ...(flags['default-theme'] !== undefined ? { defaultTheme: flags['default-theme'] } : {}),
       ...(flags.radius !== undefined ? { radius: flags.radius } : {}),
       ...(flags.density !== undefined ? { density: flags.density } : {}),

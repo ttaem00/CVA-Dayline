@@ -94,10 +94,11 @@ node "CLI" recap --workspace "W" --chzzk "<치지직주소>" --youtube "<본채�
 4. 필요 시 증분 묶음(`curate-export --incremental --max-broadcasts 25 --max-edits 30 --after ...`)으로 마무리하고 `recap --workspace "W" --existing`으로 재집계한다.
 
 ### 5단계: 채널 스킨(선택), 5개 화면 실확인 및 선택 안내
-- 스트리머 분위기에 맞춘 톤앤매너가 필요하면 `web/*.css`를 직접 수정하지 말고 선언형 스킨 CLI(또는 헤드리스 `curate-apply`의 `channelPackPatch.skin`)를 사용한다(5개 화면 색상/라운드/여백/아이콘 치환, 라이트/다크 WCAG `>= 4.5:1` 명도 대비 자동 클램핑, 공식 플랫폼 로고 색상 보존, `public-seed.json.gz` 백업/복원 및 템플릿 업그레이드 후 보존):
+- 스트리머 분위기에 맞춘 톤앤매너가 필요하면 `web/*.css`를 직접 수정하지 말고 선언형 스킨 CLI(또는 헤드리스 `curate-apply`의 `channelPackPatch.skin`)를 사용한다. `skinHints.avatarPalette`(프로필 대표 색상 2~3개)와 `skinHints.topCategories`를 참고해 배경 종이 질감을 유지하는 **`intensity: "subtle"`** 기본값으로 은은하게 적용한다(5개 화면 포인트 색상/라운드/여백/아이콘/히어로 치환, 라이트/다크 WCAG `>= 4.5:1` 명도 대비 자동 클램핑, 공식 플랫폼 로고 색상 보존, `managerLocked` 스킨 보존, `public-seed.json.gz` 백업/복원 및 템플릿 업그레이드 후 보존):
   ```sh
   node "CLI" skin --workspace "W" --list-presets
-  node "CLI" skin --workspace "W" --preset ocean-breeze --accent "#0284c7" --default-theme light --radius soft --density comfortable --icon-style line --hero-pattern sparkles
+  node "CLI" skin --workspace "W" --preset ocean-breeze --accent "#0284c7" --intensity subtle --default-theme light --radius soft --density comfortable --icon-style line --hero-pattern sparkles
+  node "CLI" skin --workspace "W" --reset  # 기본 스킨으로 원복
   ```
 - 실제 브라우저에서 `links.calendar`(상단 원형 아바타·채널 아이콘·주간/월간 달력·`달력 구독` 모달), `links.search`, `/cafe.html`, `links.period`(`#recap-stage-banner` 6 KPI·13개월 키워드·Top 6 실제 게임·`#map-events`·`#atlas-spotlight`), `links.timeline` 5개 화면과 콘솔/CSP 오류 `0건`을 확인한다.
 

@@ -176,6 +176,23 @@ export function eventKind(event) {
 
 const GENERIC_TENTATIVE_TITLE_RE = /^(?:방송\s*미정|일정\s*미정|미정|방송\s*여부\s*미정)$/i;
 const GENERIC_BROADCAST_TITLE_RE = /^(?:방송|생방송|개인\s*방송|정규\s*방송|방송\s*예정)$/i;
+const EXTERNAL_MILESTONE_ON_OFF_DAY_RE = /(?:참가자|명단|로스터|라인업|대진표|팀\s*편성|조\s*추첨)\s*(?:공개|발표)$/i;
+
+function normScheduleTitle(raw) {
+  return String(raw || '')
+    .normalize('NFKC')
+    .replace(/[\s·ㆍ・\-–—:：()[\]]+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function appendUniqueDetailLine(target, noteText) {
+  const clean = String(noteText || '').trim();
+  if (!clean) return;
+  const existing = String(target.details || '').trim();
+  if (existing && existing.includes(clean)) return;
+  target.details = existing ? `${existing}\n${clean}` : clean;
+}
 
 function mergeUniqueEventLinks(target, source) {
   const srcLinks = Array.isArray(source?.links) ? source.links : [];
@@ -194,50 +211,88 @@ function mergeUniqueEventLinks(target, source) {
   if (added) target.links = existing;
 }
 
-// Suppress redundant same-day generic "방송 미정" / timeless generic "방송" rows
-// when a confirmed broadcast or specific-titled broadcast event already exists on that date.
+// Suppress redundant same-day generic/prefix tentative rows and resolve timeless
+// confirmed off-day conflicts with non-stream milestone notices.
 export function coalesceRedundantScheduleEvents(events = []) {
-  if (!Array.isArray(events) || events.length <= 1) return Array.isArray(events) ? [...events] : [];
+  if (!Array.isArray(events) || !events.length) return [];
   const byDate = new Map();
   const passthrough = [];
-  for (const ev of events) {
-    if (!ev || typeof ev !== 'object') continue;
+  for (const rawEv of events) {
+    if (!rawEv || typeof rawEv !== 'object') continue;
+    const ev = { ...rawEv };
+    if (eventKind(ev) !== 'off' && ev.status === 'tentative' && !ev.startAt
+      && GENERIC_BROADCAST_TITLE_RE.test(String(ev.title || '').trim())) {
+      ev.title = '방송 미정';
+    }
     const dt = String(ev.date || '').trim();
     if (!dt) {
       passthrough.push(ev);
       continue;
     }
     if (!byDate.has(dt)) byDate.set(dt, []);
-    byDate.get(dt).push({ ...ev });
+    byDate.get(dt).push(ev);
   }
   const out = [...passthrough];
   for (const dayList of byDate.values()) {
     const offEvents = [];
-    const broadcastEvents = [];
+    let broadcastEvents = [];
     for (const ev of dayList) {
       if (eventKind(ev) === 'off') offEvents.push(ev);
       else broadcastEvents.push(ev);
-    }
-    out.push(...offEvents);
-    if (broadcastEvents.length <= 1) {
-      out.push(...broadcastEvents);
-      continue;
     }
     const isGenericTentative = (ev) => ev.status === 'tentative' && GENERIC_TENTATIVE_TITLE_RE.test(String(ev.title || '').trim());
     const isGenericBroadcast = (ev) => GENERIC_BROADCAST_TITLE_RE.test(String(ev.title || '').trim());
     const isSpecificBroadcast = (ev) => !GENERIC_TENTATIVE_TITLE_RE.test(String(ev.title || '').trim()) && !isGenericBroadcast(ev);
 
+    const confirmedOff = offEvents.find((ev) => ev.status === 'confirmed');
+    if (confirmedOff && broadcastEvents.length > 0) {
+      const remainingBroadcasts = [];
+      for (const ev of broadcastEvents) {
+        const titleTrim = String(ev.title || '').trim();
+        if (!ev.startAt && (isGenericTentative(ev) || isGenericBroadcast(ev) || EXTERNAL_MILESTONE_ON_OFF_DAY_RE.test(titleTrim))) {
+          mergeUniqueEventLinks(confirmedOff, ev);
+          if (EXTERNAL_MILESTONE_ON_OFF_DAY_RE.test(titleTrim)) {
+            const extra = String(ev.details || '').trim();
+            appendUniqueDetailLine(confirmedOff, extra ? `참고 일정 · ${titleTrim} — ${extra}` : `참고 일정 · ${titleTrim}`);
+          }
+          continue;
+        }
+        remainingBroadcasts.push(ev);
+      }
+      broadcastEvents = remainingBroadcasts;
+    }
+
+    out.push(...offEvents);
+    if (broadcastEvents.length <= 1) {
+      out.push(...broadcastEvents);
+      continue;
+    }
+
     const specific = broadcastEvents.filter(isSpecificBroadcast);
+    const confirmedSpecific = specific.filter((ev) => ev.status === 'confirmed');
     const confirmed = broadcastEvents.filter((ev) => ev.status === 'confirmed');
     let kept = [];
     if (specific.length > 0) {
-      const lead = specific.find((ev) => ev.status === 'confirmed' && ev.startAt)
-        || specific.find((ev) => ev.status === 'confirmed')
+      const lead = confirmedSpecific.find((ev) => ev.startAt)
+        || confirmedSpecific[0]
         || specific[0];
       for (const ev of broadcastEvents) {
         if (isGenericTentative(ev) || (isGenericBroadcast(ev) && !ev.startAt)) {
           mergeUniqueEventLinks(lead, ev);
           continue;
+        }
+        if (ev.status === 'tentative' && !ev.startAt && confirmedSpecific.length > 0) {
+          const normEv = normScheduleTitle(ev.title);
+          const prefixParent = normEv.length >= 2
+            ? confirmedSpecific.find((c) => {
+                const normC = normScheduleTitle(c.title);
+                return normC.length >= 2 && (normEv === normC || normEv.startsWith(normC + ' ') || normC.startsWith(normEv + ' '));
+              })
+            : null;
+          if (prefixParent) {
+            mergeUniqueEventLinks(prefixParent, ev);
+            continue;
+          }
         }
         kept.push(ev);
       }

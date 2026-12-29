@@ -8,7 +8,7 @@ import {
   resolveRecordBroadcastKey, syncTaxonomyAndPackFiles, withActivityLock,
 } from './activity-extractor.mjs';
 import { loadSharedEngine } from './deps.mjs';
-import { applyWorkspaceSkin } from './skin.mjs';
+import { applyWorkspaceSkin, extractAvatarPalette } from './skin.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 import { isCompilationEditTitle, isScheduleOrFragmentBroadcast, isStandaloneMusicOrOffstream, parseCompilationCalendarWindow, parseVttCues, verifyPinpointEditCandidates } from './vodmatch-vtt.mjs';
 import { extractYoutubeBroadcastClues } from './vodmatch-lite.mjs';
@@ -183,6 +183,7 @@ export async function exportCurationCorpus(workspaceDir, {
   excludeEditIds = [],
   maxBroadcasts = 25,
   maxEdits = 30,
+  allowAvatarFetch = true,
   rootDir = undefined,
   nowMs = Date.now(),
 } = {}) {
@@ -834,6 +835,35 @@ export async function exportCurationCorpus(workspaceDir, {
         const topCategories = [...rawCatCounts.entries()]
           .map(([category, count]) => ({ category, count }))
           .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
+        // Resolve local avatar (or best-effort fetch Chzzk profile avatar) and extract dominant palette hints.
+        let localAvatarPath = '';
+        const relAvatar = String(wsCfg?.streamer?.brandAvatar || '').trim();
+        if (relAvatar && /^\.\/images\/[\w.-]+$/i.test(relAvatar)) {
+          const candidate = join(paths.webDir, relAvatar.slice(2));
+          if (existsSync(candidate)) localAvatarPath = candidate;
+        }
+        if (!localAvatarPath) {
+          for (const ext of ['png', 'jpg', 'jpeg', 'webp']) {
+            const candidate = join(paths.webDir, 'images', `channel-avatar.${ext}`);
+            if (existsSync(candidate)) { localAvatarPath = candidate; break; }
+          }
+        }
+        if (!localAvatarPath && allowAvatarFetch !== false && typeof globalThis.fetch === 'function' && /^[0-9a-f]{32}$/i.test(String(wsCfg?.streamer?.channelId || ''))) {
+          try {
+            const { downloadChannelAvatarToWorkspace, resolveChzzkChannelIdentity } = await import('./init.mjs');
+            const prof = await resolveChzzkChannelIdentity(wsCfg.streamer.channelId, { lookupProfile: true });
+            if (prof?.channelImageUrl) {
+              const savedRel = await downloadChannelAvatarToWorkspace(prof.channelImageUrl, join(paths.webDir, 'images'));
+              if (savedRel && /^\.\/images\/[\w.-]+$/i.test(savedRel)) {
+                const candidate = join(paths.webDir, savedRel.slice(2));
+                if (existsSync(candidate)) localAvatarPath = candidate;
+              }
+            }
+          } catch {
+            // Optional avatar fetch must never block curation export.
+          }
+        }
+        const avatarPalette = localAvatarPath ? await extractAvatarPalette(localAvatarPath).catch(() => []) : [];
         return {
           uncategorizedEdits: uncategorizedEdits.slice(0, 60),
           crypticOrMultiPartBroadcasts: crypticOrMultiPartBroadcasts.slice(0, 60),
@@ -845,10 +875,13 @@ export async function exportCurationCorpus(workspaceDir, {
             .slice(0, 40),
           skinHints: {
             activeSkin: currentSkin,
-            hasBrandAvatar: Boolean(wsCfg?.streamer?.brandAvatar),
+            hasBrandAvatar: Boolean(wsCfg?.streamer?.brandAvatar || localAvatarPath),
+            avatarPalette,
+            recommendedDefaultIntensity: 'subtle',
             topCategories: topCategories.slice(0, 8).map((c) => c.category),
             allowed: {
               preset: ['default', 'warm-amber', 'ocean-breeze', 'forest-mint', 'berry-rose', 'violet-night', 'monochrome-ink'],
+              intensity: ['subtle', 'vivid'],
               defaultTheme: ['light', 'dark', 'system'],
               radius: ['sharp', 'balanced', 'soft', 'bubble'],
               density: ['compact', 'comfortable', 'airy'],

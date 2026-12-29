@@ -515,7 +515,7 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
         .replace(/\sdata-default-theme="[^"]*"/gi, '')
         .replace(/\sdata-theme-color-(?:light|dark)="[^"]*"/gi, '')
         .replace(/\sdata-theme="[^"]*"/gi, '');
-      a += ` data-theme="${initTheme}" data-skin-active="true" data-default-theme="${escapeHtml(sk.defaultTheme)}" data-theme-color-light="${escapeHtml(skinPalette.light.themeColor)}" data-theme-color-dark="${escapeHtml(skinPalette.dark.themeColor)}" data-skin-radius="${escapeHtml(sk.radius)}" data-skin-density="${escapeHtml(sk.density)}" data-skin-icon="${escapeHtml(sk.iconStyle)}" data-skin-hero="${escapeHtml(sk.heroPattern)}"`;
+      a += ` data-theme="${initTheme}" data-skin-active="true" data-default-theme="${escapeHtml(sk.defaultTheme)}" data-theme-color-light="${escapeHtml(skinPalette.light.themeColor)}" data-theme-color-dark="${escapeHtml(skinPalette.dark.themeColor)}" data-skin-intensity="${escapeHtml(sk.intensity || 'subtle')}" data-skin-radius="${escapeHtml(sk.radius)}" data-skin-density="${escapeHtml(sk.density)}" data-skin-icon="${escapeHtml(sk.iconStyle)}" data-skin-hero="${escapeHtml(sk.heroPattern)}"`;
       return `<html${a}>`;
     });
     out = out.replace(/<meta\s+name=["']theme-color["'][^>]*>/i, `<meta name="theme-color" content="${escapeHtml(metaTheme)}">`);
@@ -1198,6 +1198,15 @@ export async function initWorkspace(workspaceDir, options = {}) {
     store.close();
   }
 
+  let avatarPalette = [];
+  if (resolvedBrandAvatar && /^\.\/images\/[\w.-]+$/i.test(resolvedBrandAvatar)) {
+    const localAvatarFile = join(paths.webDir, resolvedBrandAvatar.slice(2));
+    if (existsSync(localAvatarFile)) {
+      const { extractAvatarPalette } = await import('./skin.mjs');
+      avatarPalette = await extractAvatarPalette(localAvatarFile).catch(() => []);
+    }
+  }
+
   return {
     ok: true,
     workspace: paths.root,
@@ -1206,6 +1215,10 @@ export async function initWorkspace(workspaceDir, options = {}) {
     collector: {
       ...workspaceConfig.collector,
       ...(fallbackReason ? { fallbackReason } : {}),
+    },
+    skinHints: {
+      avatarPalette,
+      recommendedDefaultIntensity: 'subtle',
     },
   };
 }

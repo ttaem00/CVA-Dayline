@@ -34,6 +34,19 @@ const REPLAY_PAIR_WINDOW_LOOKBACK_DAYS = 90;
 
 export const DEFAULT_GRAM_SIZE = 8;
 export const DEFAULT_PHONETIC_GRAM_SIZE = 14;
+
+/**
+ * Compute jittered pacing delay (1,200~1,800ms base) with progressive backoff
+ * so yt-dlp caption sweeps avoid self-inflicted YouTube HTTP 429 bans.
+ */
+export function computeYtDlpCaptionDelayMs(attemptIndex = 1, consecutiveFailures = 0, rand = Math.random) {
+  const raw = rand();
+  const r = Number.isFinite(raw) ? Math.max(0, Math.min(0.999999, raw)) : 0.5;
+  const baseMs = 1200 + Math.floor(r * 601);
+  const failBackoff = Math.max(0, Number(consecutiveFailures) || 0) * 600;
+  const sweepBackoff = Math.floor(Math.max(0, (Number(attemptIndex) || 1) - 1) / 40) * 250;
+  return baseMs + Math.min(1800, failBackoff + sweepBackoff);
+}
 const MIN_SEEK_DISTINCT_GRAMS = 8;
 const BRIDGE_MAX_GAP_SEC = 2.0;
 
@@ -2960,9 +2973,25 @@ export async function runVodMatchVtt(workspaceDir, {
         }
       }
       resolvedRecapRunner = runner;
-      const canReadPage = !runner && recapWindow.toolsDir && fetch === globalThis.fetch;
+      const launchBrowserFn = typeof recapWindow.launchBrowserFn === 'function'
+        ? recapWindow.launchBrowserFn
+        : (toolsDir) => launchRecapBrowser(toolsDir, { installedOnly: true });
+      const readBrowserTranscriptFn = typeof recapWindow.readBrowserTranscriptFn === 'function'
+        ? recapWindow.readBrowserTranscriptFn
+        : readBrowserTranscript;
+      const delayFn = typeof recapWindow.ytDlpDelayFn === 'function'
+        ? recapWindow.ytDlpDelayFn
+        : computeYtDlpCaptionDelayMs;
+      const allowBrowserFallback = Boolean(
+        !publicPlayerBlocked
+        && (typeof recapWindow.launchBrowserFn === 'function' || (recapWindow.toolsDir && fetch === globalThis.fetch)),
+      );
+      let useYtDlpRoute = Boolean(runner && !ytDlpRunnerBlocked);
+      let canReadPage = !useYtDlpRoute && allowBrowserFallback;
       if (typeof fetch === 'function') {
-        captionRoute = runner ? 'yt-dlp' : (canReadPage ? 'browser_transcript' : 'public_player');
+        captionRoute = useYtDlpRoute
+          ? 'yt-dlp'
+          : (canReadPage ? 'browser_transcript' : (runner ? 'yt-dlp' : 'public_player'));
       }
       runnerBlocked = captionRoute === 'yt-dlp' ? ytDlpRunnerBlocked : publicPlayerBlocked;
       activeBlockedUntilMs = captionRoute === 'yt-dlp'
@@ -2970,17 +2999,20 @@ export async function runVodMatchVtt(workspaceDir, {
         : getPublicPlayerBlockedUntilMs(attemptLedger?._meta);
       const online = typeof fetch === 'function' && !runnerBlocked;
       let browser;
-      const fastYtDlpSweep = Boolean(!recapWindow.automatic && runner);
-      const deadline = Date.now() + (fastYtDlpSweep ? 600_000 : (recapWindow.resume || runner || canReadPage ? 180_000 : 12_000));
+      let consecutiveYtDlpFailures = 0;
+      const fastYtDlpSweep = Boolean(!recapWindow.automatic && useYtDlpRoute);
+      const deadline = Date.now() + (fastYtDlpSweep ? 1_500_000 : (recapWindow.resume || runner || canReadPage ? 180_000 : 12_000));
       // A single video may need multiple requests. The automatic scheduler
       // spaces videos across batches, including the two halves of a match.
       // When yt-dlp is available for a manual/one-touch sweep, raise the cap to cover the annual corpus
       // (for both initial and --fetch-captions resume sweeps).
       let limit = recapWindow.automatic
         ? 1
-        : (fastYtDlpSweep
-            ? (Number.isFinite(recapWindow.maxFetches) ? recapWindow.maxFetches : Math.min(720, Math.max(240, unmatchedEdits.length * 8)))
-            : (recapWindow.resume ? 8 : 12));
+        : (Number.isFinite(recapWindow.maxFetches)
+            ? recapWindow.maxFetches
+            : (fastYtDlpSweep
+                ? Math.min(720, Math.max(240, unmatchedEdits.length * 8))
+                : (recapWindow.resume ? 8 : 12)));
       const canFetch = () => online && !runnerBlocked && publicAttempts < limit && Date.now() < deadline;
       const tried = new Set();
       const pending = ({videoId, publishedOn, playbackStatus, meta}) => playbackStatus === 'playable' &&
@@ -2994,8 +3026,14 @@ export async function runVodMatchVtt(workspaceDir, {
         if (vttIndex.has(videoId)) return true;
         if (!canFetch() || tried.has(videoId) || !pending(video)) return false;
         if (canReadPage && browser === undefined) {
-          browser = await launchRecapBrowser(recapWindow.toolsDir,{installedOnly:true}).catch(() => null);
-          if (browser) captionRoute = 'public_transcript';
+          browser = await launchBrowserFn(recapWindow.toolsDir).catch(() => null);
+          if (browser) {
+            captionRoute = 'public_transcript';
+          } else if (ytDlpRunnerBlocked && runner) {
+            // Do not fall back to unauthenticated public_player when yt-dlp is installed and blocked.
+            runnerBlocked = true;
+            return false;
+          }
         }
         tried.add(videoId);
         if (captionTargetSet.has(videoId)) captionRequestedSet.add(videoId);
@@ -3003,17 +3041,23 @@ export async function runVodMatchVtt(workspaceDir, {
           sourceReplayRequestedSet.add(videoId);
           if (nominatedSourceTargetSet.has(`youtube:${videoId}`)) nominatedSourceRequestedSet.add(`youtube:${videoId}`);
         }
-        if (fetch === globalThis.fetch && publicAttempts) {
-          await pause(captionRoute === 'yt-dlp' ? 150 : 6500);
-          if (!canFetch()) return false;
+        if (publicAttempts) {
+          if (captionRoute === 'yt-dlp' && (fetch === globalThis.fetch || typeof recapWindow.ytDlpDelayFn === 'function')) {
+            const delayMs = delayFn(publicAttempts, consecutiveYtDlpFailures);
+            if (delayMs > 0) await pause(delayMs);
+            if (!canFetch()) return false;
+          } else if (captionRoute !== 'yt-dlp' && fetch === globalThis.fetch) {
+            await pause(6500);
+            if (!canFetch()) return false;
+          }
         }
         publicAttempts++;
         const timeout = Math.max(1, Math.min(runner || browser ? 25000 : 4000, deadline - Date.now()));
         const signal = AbortSignal.timeout(timeout);
         let track;
         if (browser) {
-          track = await readBrowserTranscript(browser, video, signal);
-        } else if (runner) {
+          track = await readBrowserTranscriptFn(browser, video, signal);
+        } else if (useYtDlpRoute && runner) {
           track = await acquireKoreanCaption(video, { runner, cacheDir: vttCacheDir, signal, usable,
             decodeJson: text => jsonCaptions(text, videoId, false) });
         } else {
@@ -3029,14 +3073,16 @@ export async function runVodMatchVtt(workspaceDir, {
         const hasVtt = Boolean(track.text && (captionRoute === 'yt-dlp' || usable(track.text)));
         const status = !hasVtt && track.text ? 'insufficient' : track.status;
         captionOutcomes[status] = (captionOutcomes[status] || 0) + 1;
+        if (captionRoute === 'yt-dlp') {
+          consecutiveYtDlpFailures = status === 'unavailable' ? consecutiveYtDlpFailures + 1 : 0;
+        }
         if (status === 'restricted') {
           const blockedAt = fetch === globalThis.fetch ? Date.now() : nowMs;
           const blockedUntilMs = blockedAt + Math.max(RUNNER_BLOCK_BACKOFF_MS, track.retryAfterMs || 0);
           const prevMeta = (attemptLedger._meta && typeof attemptLedger._meta === 'object') ? attemptLedger._meta : {};
           if (captionRoute === 'yt-dlp') {
             ytDlpRunnerBlocked = true;
-            runnerBlocked = true;
-            activeBlockedUntilMs = blockedUntilMs;
+            useYtDlpRoute = false;
             attemptLedger._meta = {
               ...prevMeta,
               runnerBlockedUntilMs: blockedUntilMs,
@@ -3046,6 +3092,18 @@ export async function runVodMatchVtt(workspaceDir, {
               blockedReason: 'ytdlp_captions_restricted',
             };
             await sharedPause(recapWindow.youtubeCacheDir, blockedAt, blockedUntilMs);
+            if (allowBrowserFallback && browser === undefined) {
+              browser = await launchBrowserFn(recapWindow.toolsDir).catch(() => null);
+            }
+            if (browser) {
+              canReadPage = true;
+              captionRoute = 'public_transcript';
+              runnerBlocked = false;
+              limit = Math.min(limit, publicAttempts + (recapWindow.resume ? 8 : 12));
+            } else {
+              runnerBlocked = true;
+              activeBlockedUntilMs = blockedUntilMs;
+            }
           } else {
             publicPlayerBlocked = true;
             runnerBlocked = true;
