@@ -748,6 +748,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   const srcDir = engine.layout.viewerTemplateDir;
   if (!existsSync(srcDir)) return { synced: false, reason: 'no_template' };
   const sigFiles = [
+    'smart-schedule-parser.js', 'kst-date.js', 'studio-client.js',
     'index.html', 'cafe.html', 'skin.css', 'calendar.bundle.min.js', 'cafe.bundle.min.js', 'viewer-shared.bundle.min.js',
     'period/index.html', 'period/period.bundle.min.js', 'period/styles.css', 'period/watch-focus.css', 'period/atlas.css',
     'timeline/index.html', 'timeline/timeline.bundle.min.js', 'timeline/timeline.css',

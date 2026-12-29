@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { officialReplayHints } from './vodmatch-lite.mjs';
 import { toKstDate } from './chzzk-sync.mjs';
 import { loadSharedEngine } from './deps.mjs';
@@ -325,26 +325,99 @@ async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
   await walk(srcWebDir);
 }
 
-async function resolveBaselineCounts(baselineManifest, targetOutDir) {
-  let manifestObj = null;
-  if (baselineManifest && typeof baselineManifest === 'object') {
-    manifestObj = baselineManifest;
-  } else {
-    const rawStr = String(baselineManifest || '').trim();
-    if (rawStr) {
-      if (rawStr.startsWith('{')) {
-        try { manifestObj = JSON.parse(rawStr); } catch { manifestObj = null; }
-      } else if (existsSync(resolve(rawStr))) {
-        try { manifestObj = JSON.parse(await readFile(resolve(rawStr), 'utf8')); } catch { manifestObj = null; }
-      }
-    } else {
-      const existingPath = join(targetOutDir, 'data', 'manifest.json');
-      if (existsSync(existingPath)) {
-        try { manifestObj = JSON.parse(await readFile(existingPath, 'utf8')); } catch { manifestObj = null; }
+function checkBaseline(manifest) {
+  const { counts, schema } = manifest ?? {};
+  if ((schema !== undefined && schema !== 'cva-dayline.static-manifest.v1')
+      || ![counts?.broadcasts, counts?.edits].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('PUBLISH_BASELINE_INVALID');
+  }
+  return manifest;
+}
+
+// A cache is disposable. Compare against the exact public snapshot named by the manifest.
+export function verifiedBaselineTables(manifest, bytes) {
+  checkBaseline(manifest);
+  if (manifest.schema !== 'cva-dayline.static-manifest.v1'
+      || manifest.files?.['data/public-seed.json.gz'] !== sha256Hex(bytes)) {
+    throw new Error('PUBLISH_BASELINE_SEED_MISMATCH');
+  }
+  const { schema, tables } = JSON.parse(gunzipSync(bytes).toString('utf8'));
+  if (schema !== 'cva-dayline.public-seed.v1' || !Array.isArray(tables?.broadcastRecords)
+      || !Array.isArray(tables.archiveVideos) || !Object.hasOwn(tables, 'scheduleState')) {
+    throw new Error('PUBLISH_BASELINE_SEED_INVALID');
+  }
+  return tables;
+}
+
+async function resolveBaseline(input, targetOutDir) {
+  if (input && typeof input === 'object') return { manifest: checkBaseline(input) };
+  const raw = String(input ?? '').trim();
+  const dataDir = join(targetOutDir, 'data');
+  if (!raw && !existsSync(dataDir) && !existsSync(join(targetOutDir, 'index.html'))) return null;
+  if (raw.startsWith('{')) return { manifest: checkBaseline(JSON.parse(raw)) };
+  const path = raw ? resolve(raw) : join(dataDir, 'manifest.json');
+  if (!existsSync(path)) throw new Error('PUBLISH_BASELINE_MISSING');
+  const manifest = checkBaseline(JSON.parse(await readFile(path, 'utf8')));
+  if (!manifest.files?.['data/public-seed.json.gz']) throw new Error('PUBLISH_BASELINE_SEED_MISSING');
+  const seed = await readFile(join(dirname(path), 'public-seed.json.gz'));
+  return { manifest, tables: verifiedBaselineTables(manifest, seed) };
+}
+
+function isTemporaryVideo(row) {
+  if (row.platform !== 'youtube') return false;
+  if (row.playback_status === 'unverified') return true;
+  const meta = JSON.parse(row.metadata_json || '{}');
+  return row.playback_status === 'playable' && !row.published_on && !meta.publishedAt
+    && (meta.isApproximate || meta.watchEnrichPending);
+}
+
+function checkPublication(baseline, seed, withdrawnKeys, rawRecords) {
+  if (!baseline) return;
+  const { manifest, tables } = baseline;
+  for (const key of ['broadcasts', 'edits']) {
+    const previous = manifest.counts[key];
+    const next = seed.counts[key];
+    if (previous >= 10 && next * 2 < previous) {
+      throw new Error(`PUBLISH_REGRESSION_GUARD_BLOCKED:${key}=${next}<${previous}`);
+    }
+  }
+  if (!tables) return;
+  const before = tables.scheduleState;
+  const after = seed.tables.scheduleState;
+  if (before) {
+    // Re-project old links and past tentative events with today's visibility rules.
+    const projected = sanitizeScheduleLinks(JSON.parse(before.published_json), withdrawnKeys);
+    if (!after || before.published_version > after.published_version
+        || (before.published_version === after.published_version && JSON.stringify(projected) !== after.published_json)) {
+      throw new Error('PUBLISH_REGRESSION_GUARD_BLOCKED:schedule');
+    }
+  }
+  const artwork = new Set(seed.tables.gameArtwork.map(row => row.name || row.game_name));
+  const images = new Set(seed.tables.scheduleImages.map(row => row.id));
+  if (tables.gameArtwork?.some(row => !artwork.has(row.name || row.game_name))
+      || tables.scheduleImages?.some(row => after?.published_json.includes(row.id) && !images.has(row.id))) {
+    throw new Error('PUBLISH_REGRESSION_GUARD_BLOCKED:images');
+  }
+  // Only accept an explicit collector transfer from the same transaction as the VOD.
+  const promoted = new Set();
+  const vods = new Set(seed.tables.broadcastRecords.filter(r => r.source === 'chzzk_vod').map(r => r.record_id));
+  for (const row of rawRecords) {
+    if (row.source !== 'chzzk_vod' || !vods.has(row.record_id)) continue;
+    const id = JSON.parse(row.details_json || '{}').replacedCollectorId;
+    if (id) promoted.add(id);
+  }
+  const withdrawn = new Set(seed.tables.withdrawnKeyHashes);
+  for (const [table, kind, id] of [['broadcastRecords', 'source', 'record_id'], ['archiveVideos', 'platform', 'video_id']]) {
+    const key = (row) => `${row[kind]}:${row[id]}`;
+    const retained = new Set(seed.tables[table].map(key));
+    for (const row of tables[table]) {
+      if (table === 'broadcastRecords' && row.source === 'collector' && promoted.has(row.record_id)) continue;
+      if (table === 'archiveVideos' && isTemporaryVideo(row)) continue;
+      if (!retained.has(key(row)) && !withdrawn.has(hashWithdrawnKey(key(row))) && !withdrawn.has(hashWithdrawnKey(row[id]))) {
+        throw new Error(`PUBLISH_REGRESSION_GUARD_BLOCKED:${table}`);
       }
     }
   }
-  return manifestObj?.counts && typeof manifestObj.counts === 'object' ? manifestObj.counts : null;
 }
 
 // Match the public calendar's two-minute maximum gap, including the edges of the KST day.
@@ -583,6 +656,7 @@ export async function exportStaticSite({
   const engine = await loadSharedEngine(rootDir);
   const normalizedBase = normalizeBasePath(basePath);
   const targetOutDir = resolve(String(outDir || join(paths.root, 'dist-static')));
+  const baseline = allowShrink ? null : await resolveBaseline(baselineManifest, targetOutDir);
   const stagingDir = join(dirname(targetOutDir), `.cva-dayline-export-staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   const store = await openDaylineStore(workspace, { rootDir });
@@ -1070,29 +1144,12 @@ export async function exportStaticSite({
         withdrawnKeyHashes: [...withdrawnHashSet].sort(),
       },
     };
+    checkPublication(baseline, publicSeed, withdrawnKeys, seedRecords || []);
     const seedGz = gzipSync(Buffer.from(JSON.stringify(publicSeed), 'utf8'));
     await writeFile(join(dataDir, 'public-seed.json.gz'), seedGz);
     writtenFiles['data/public-seed.json.gz'] = sha256Hex(seedGz);
-    const wsSeedDir = join(paths.root, 'seed');
-    await mkdir(wsSeedDir, { recursive: true }).catch(() => {});
-    await writeFile(join(wsSeedDir, 'public-seed.json.gz'), seedGz).catch(() => {});
 
-    // 8. Check fail-closed shrink regression guard against baseline before overwriting targetOutDir.
-    const baselineCounts = await resolveBaselineCounts(baselineManifest, targetOutDir);
-    if (!allowShrink && baselineCounts) {
-      const baseBroadcasts = Number(baselineCounts.broadcasts || 0);
-      const baseEdits = Number(baselineCounts.edits || 0);
-      if (
-        (baseBroadcasts >= 10 && counts.broadcasts < Math.floor(baseBroadcasts * 0.5))
-        || (baseEdits >= 10 && counts.edits < Math.floor(baseEdits * 0.5))
-      ) {
-        throw new Error(
-          `PUBLISH_REGRESSION_GUARD_BLOCKED:broadcasts=${counts.broadcasts}<${baseBroadcasts},edits=${counts.edits}<${baseEdits}`,
-        );
-      }
-    }
-
-    // 9. Write atomic manifest.json LAST matching DaylineDataSource shards contract.
+    // 8. Write atomic manifest.json LAST matching DaylineDataSource shards contract.
     const corpusRevision = await engine.discoveryStore.computeCorpusRevision(store.DB);
     const numericYears = years.map((yr) => Number(yr)).filter((n) => Number.isFinite(n));
     const manifest = {
@@ -1124,6 +1181,9 @@ export async function exportStaticSite({
     await mkdir(dirname(targetOutDir), { recursive: true });
     await rm(targetOutDir, { recursive: true, force: true });
     await rename(stagingDir, targetOutDir);
+    const wsSeedDir = join(paths.root, 'seed');
+    await mkdir(wsSeedDir, { recursive: true }).catch(() => {});
+    await writeFile(join(wsSeedDir, 'public-seed.json.gz'), seedGz).catch(() => {});
 
     return {
       ok: true,

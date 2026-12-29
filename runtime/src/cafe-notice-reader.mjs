@@ -2,212 +2,48 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { loadSharedEngine, resolveRuntimeLayout } from './deps.mjs';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { parseSmartScheduleText, isValidIsoDate } from '../viewer/smart-schedule-parser.js';
+import { kstTodayDate } from '../viewer/kst-date.js';
+import { loadSharedEngine } from './deps.mjs';
 import { refreshWorkspaceSeedSnapshot } from './export-static.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
-const DAY_MS = 86_400_000;
 const NAVER_CAFE_ARTICLE_URL_RE = /^https:\/\/(?:m\.)?cafe\.naver\.com\/(?:f-e\/cafes\/(\d+)\/articles\/(\d+)|ca-fe\/cafes\/(\d+)\/articles\/(\d+)|([A-Za-z0-9_]+)\/(\d+)|ArticleRead\.nhn\?.*articleid=(\d+))/i;
 const NAVER_CAFE_BOARD_URL_RE = /^https:\/\/(?:m\.)?cafe\.naver\.com\/(?:f-e\/cafes\/(\d+)\/menus\/(\d+)|ca-fe\/cafes\/(\d+)\/menus\/(\d+)|ArticleList\.nhn\?.*|[A-Za-z0-9_]+(?:\/menus\/\d+)?)/i;
 
-let cachedSmartParser = null;
-async function loadSmartScheduleParser(rootDir) {
-  if (cachedSmartParser) return cachedSmartParser;
-  const layout = resolveRuntimeLayout(rootDir);
-  const parserPath = join(layout.viewerTemplateDir, 'smart-schedule-parser.js');
-  cachedSmartParser = await import(pathToFileURL(parserPath).href);
-  return cachedSmartParser;
+
+const LOGIN_REQUIRED = 'MEMBER_ONLY_REQUIRES_LOCAL_BROWSER_PROFILE';
+const digest = (data) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+
+function sourceKey(url) {
+  const m = String(url || '').match(NAVER_CAFE_ARTICLE_URL_RE);
+  if (!m) return String(url || '');
+  if (m[7]) return (new URL(url).searchParams.get('clubid') || 'old') + '/' + m[7];
+  return (m[1] || m[3] || m[5]) + '/' + (m[2] || m[4] || m[6]);
 }
 
-function kstDateStr(ms = Date.now()) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(ms));
-}
-
-function addKstDays(isoDate, deltaDays) {
-  const ms = Date.parse(`${isoDate}T12:00:00Z`);
-  if (!Number.isFinite(ms)) return isoDate;
-  return new Date(ms + deltaDays * DAY_MS).toISOString().slice(0, 10);
-}
-
-function isValidCalendarDate(year, month, day) {
-  if (year < 2018 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) return '';
-  const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  const d = new Date(`${iso}T00:00:00Z`);
-  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === iso ? iso : '';
-}
-
-function parseKoreanTimeFromLine(line = '') {
-  const s = String(line || '');
-  const hhmm = s.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?=\s|$|[~시])/);
-  if (hhmm) {
-    return `${String(Number(hhmm[1])).padStart(2, '0')}:${hhmm[2]}`;
-  }
-  const ko = s.match(/(오전|오후|새벽|아침|낮|저녁|밤)?\s*(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분|반)?/);
-  if (!ko) return null;
-  const meridiem = ko[1] || '';
-  let hour = Number(ko[2]);
-  const minute = ko[3] ? Number(ko[3]) : (/시\s*반/.test(ko[0]) ? 30 : 0);
-  if (!Number.isInteger(hour) || hour < 0 || hour > 24 || minute < 0 || minute > 59) return null;
-  if ((meridiem === '오후' || meridiem === '저녁' || meridiem === '밤') && hour >= 1 && hour <= 11) {
-    hour += 12;
-  } else if ((meridiem === '오전' || meridiem === '새벽' || meridiem === '아침') && hour === 12) {
-    hour = 0;
-  } else if (!meridiem && hour >= 1 && hour <= 11) {
-    return null;
-  }
-  if (hour === 24) hour = 0;
-  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-}
-
-function parseWeekdayScheduleItemsFromPost(post = {}, baseDate = '') {
-  const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
-  const anchor = /^\d{4}-\d{2}-\d{2}$/.test(baseDate) ? baseDate : kstDateStr();
-  const anchorMs = Date.parse(`${anchor}T12:00:00Z`);
-  const anchorWd = Number.isFinite(anchorMs) ? new Date(anchorMs).getUTCDay() : 0;
-  const body = String(post.body || post.text || '').trim();
-  const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const out = [];
-  let lastDate = anchor;
-
-  for (const line of lines) {
-    const wd = line.match(/^(?:[\[【]?\s*([월화수목금토일])(?:요일)?\s*[\]】]?)\s*[·:-]?\s*(.+)$/);
-    if (!wd) continue;
-    const targetWd = WEEKDAYS.indexOf(wd[1]);
-    if (targetWd < 0) continue;
-    let diff = (targetWd - anchorWd + 7) % 7;
-    let date = addKstDays(anchor, diff);
-    if (date < lastDate && diff < 7) {
-      date = addKstDays(date, 7);
-    }
-    lastDate = date;
-    const text = wd[2].trim();
-    const isOff = /(?:휴방|쉬어가|방송\s*없음|휴식)/.test(text);
-    const isTentative = /미정|미확정|예정|유동|상황\s*보고|할\s*수도/.test(text);
-    let time = isOff ? null : parseKoreanTimeFromLine(text);
-    if (!isOff && !time) {
-      // Bare evening hour like "월 7시 저챗"
-      const bare = text.match(/(?:^|\s)(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분|반)?/);
-      if (bare) {
-        let h = Number(bare[1]);
-        const min = bare[2] ? Number(bare[2]) : (/시\s*반/.test(bare[0]) ? 30 : 0);
-        if (h >= 1 && h <= 11) h += 12;
-        if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
-          time = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
-        }
-      }
-    }
-    const cleanTitle = text
-      .replace(/(?:오전|오후|새벽|아침|낮|저녁|밤)?\s*\d{1,2}\s*시(?:\s*\d{1,2}\s*분|반)?/g, ' ')
-      .replace(/\(\s*(?:미정|미확정|유동|예정)\s*\)/g, ' ')
-      .replace(/^[\s·:-]+|[\s·:-]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 140) || (isOff ? '휴방' : (post.title || '공지 일정'));
-    out.push({
-      date,
-      kind: isOff ? 'off' : 'broadcast',
-      status: isTentative ? 'tentative' : 'confirmed',
-      time,
-      title: isOff && !/휴방/.test(cleanTitle) ? `휴방 (${cleanTitle})` : cleanTitle,
-      excerpt: line.slice(0, 200),
-    });
-  }
-  return out;
+function postRevision(post) {
+  return digest([sourceKey(post.url), post.author, post.authorKey, post.knownDate ? post.publishedDate : null,
+    post.title, post.body ?? post.text]);
 }
 
 export function extractCafeScheduleCandidatesFromPost(post = {}) {
-  const body = String(post.body || post.text || '').trim();
   const title = String(post.title || '').trim();
-  const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(String(post.publishedDate || ''))
-    ? String(post.publishedDate)
-    : kstDateStr();
-  const baseYear = Number(baseDate.slice(0, 4));
-  const baseMonth = Number(baseDate.slice(5, 7));
-
-  const lines = [title, ...body.split(/\r?\n/)].map((l) => l.trim()).filter(Boolean);
-  const candidates = [];
-  const seen = new Set();
-
-  const pushCandidate = ({ date, kind, status, time, cleanTitle, excerpt }) => {
-    const candidateKey = `${date}|${kind}|${cleanTitle}`;
-    if (seen.has(candidateKey)) return;
-    seen.add(candidateKey);
-    candidates.push({
-      candidateId: `cafe-${date}-${candidates.length + 1}`,
-      date,
-      kind,
-      status,
-      time,
-      startAt: kind !== 'off' && time ? `${date}T${time}:00+09:00` : null,
-      title: cleanTitle,
-      sourceUrl: String(post.url || ''),
-      sourceTitle: title,
-      sourceAuthor: String(post.author || ''),
-      excerpt: String(excerpt || '').slice(0, 200),
-      approvalStatus: 'PENDING',
-    });
-  };
-
-  for (const line of lines) {
-    let date = '';
-    const fullIso = line.match(/(20\d{2})[./-](\d{1,2})[./-](\d{1,2})/);
-    if (fullIso) {
-      date = isValidCalendarDate(Number(fullIso[1]), Number(fullIso[2]), Number(fullIso[3]));
-    } else {
-      const mdMatch = line.match(/(?:^|[^\d])(0?[1-9]|1[0-2])\s*(?:월\s*|\/|\.)\s*(0?[1-9]|[12]\d|3[01])\s*일?(?=$|[^\d])/);
-      if (mdMatch) {
-        const mo = Number(mdMatch[1]);
-        const da = Number(mdMatch[2]);
-        const yr = mo < baseMonth - 6 ? baseYear + 1 : baseYear;
-        date = isValidCalendarDate(yr, mo, da);
-      } else if (/(?:^|\s)오늘(?:\s|$|은|는)/.test(line)) {
-        date = baseDate;
-      } else if (/(?:^|\s)내일(?:\s|$|은|는)/.test(line)) {
-        date = addKstDays(baseDate, 1);
-      } else if (/(?:^|\s)모레(?:\s|$|은|는)/.test(line)) {
-        date = addKstDays(baseDate, 2);
-      }
-    }
-    if (!date) continue;
-
-    const isOff = /휴방|쉬어갑니다|쉬고|방송\s*없음|휴식/.test(line);
-    const isTentative = /미정|아마|예정|유동|상황\s*보고|할\s*수도|가능성|확정\s*X/i.test(line);
-    const time = isOff ? null : parseKoreanTimeFromLine(line);
-    const cleanTitle = line
-      .replace(/(20\d{2}[./-])?\d{1,2}[./월]\s*\d{1,2}일?(?:\s*\([월화수목금토일]\))?/g, '')
-      .replace(/^(?:오늘|내일|모레)[은는]?\s*/, '')
-      .trim()
-      .slice(0, 140) || (isOff ? '휴방' : (title || '공지 일정'));
-
-    pushCandidate({
-      date,
-      kind: isOff ? 'off' : 'broadcast',
-      status: isTentative ? 'tentative' : 'confirmed',
-      time,
-      cleanTitle: isOff && !/휴방/.test(cleanTitle) ? `휴방 (${cleanTitle})` : cleanTitle,
-      excerpt: line,
-    });
-  }
-
-  for (const w of parseWeekdayScheduleItemsFromPost(post, baseDate)) {
-    pushCandidate({
-      date: w.date,
-      kind: w.kind,
-      status: w.status,
-      time: w.time,
-      cleanTitle: w.title,
-      excerpt: w.excerpt,
-    });
-  }
-
-  return candidates;
+  const sourceUrl = String(post.url || '');
+  const revision = postRevision(post);
+  const items = parseSmartScheduleText(title + '\n' + (post.body || post.text || ''), {
+    baseDate: post.publishedDate || kstTodayDate(), cafe: true,
+  });
+  return items.map((item, index) => ({
+    candidateId: 'cafe-' + digest([revision, index, item.date, item.kind, item.status, item.title, item.startAt]),
+    revision, sourceUrl, sourceTitle: title, sourceAuthor: post.author || '',
+    date: item.date, kind: item.kind, status: item.status, time: item.time,
+    startAt: item.startAt, title: item.title, excerpt: String(item.sourceText || '').slice(0, 200),
+    reviewOnly: !!item.reviewOnly || post.knownDate === false, approvalStatus: 'PENDING',
+  }));
 }
 
 function stripHtmlToPost(html = '', url = '') {
@@ -217,6 +53,9 @@ function stripHtmlToPost(html = '', url = '') {
     || '';
   const metaDesc = text.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i)?.[1] || '';
   const authorMatch = text.match(/class=["'][^"']*(?:nick_btn|nickname|writer)[^"']*["'][^>]*>([^<]+)</i)?.[1] || '';
+  const writer = text.match(/<[^>]*class=["'][^"']*(?:nick_btn|nickname|writer)[^"']*["'][^>]*>/i)?.[0] || '';
+  const member = writer.match(/data-member-(?:key|id)=["']([^"']+)["']/i)?.[1]
+    || writer.match(/\/members\/([\w-]+)/)?.[1];
   const bodyMatch = text.match(/<div[^>]*class=["'][^"']*(?:ArticleContentBox|se-main-container|article_viewer)[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*(?:<\/div>|<div[^>]*class=["'][^"']*(?:ReplyBox|CommentBox))/i)
     || text.match(/<div[^>]*class=["'][^"']*(?:ArticleContentBox|se-main-container|article_viewer|ContentRenderer)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
   const rawBody = (bodyMatch ? bodyMatch[1] : metaDesc)
@@ -233,13 +72,20 @@ function stripHtmlToPost(html = '', url = '') {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  const dateMatch = text.match(/(20\d{2})\.(\d{2})\.(\d{2})\./);
+  const header = text.split(/<div[^>]*class=["'][^"']*(?:ArticleContentBox|se-main-container|article_viewer|ContentRenderer)/i, 1)[0];
+  const dateText = header.match(/<(?:time|span|div)[^>]*class=["'][^"']*\bdate\b[^"']*["'][^>]*>([^<]+)/i)?.[1]
+    || header.match(/<meta[^>]*property=["']article:published_time["'][^>]*content=["']([^"']+)/i)?.[1]
+    || header.replace(/<title[^>]*>[\s\S]*?<\/title>/gi, '').replace(/<[^>]+>/g, ' ').trim().match(/^20\d{2}[./-]\d{1,2}[./-]\d{1,2}\./)?.[0] || '';
+  const dateMatch = dateText.match(/(20\d{2})[./-](\d{1,2})[./-](\d{1,2})(?!\d)/);
+  const publishedDate = dateMatch && isValidIsoDate(...dateMatch.slice(1).map(Number));
   return {
     url,
     title: ogTitle.replace(/\s*:\s*네이버 카페.*$/, '').trim(),
     body: rawBody,
-    publishedDate: dateMatch ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}` : kstDateStr(),
+    knownDate: !!publishedDate,
+    publishedDate: publishedDate || kstTodayDate(),
     author: authorMatch.trim(),
+    authorKey: member ? digest(member) : null,
   };
 }
 
@@ -341,22 +187,30 @@ async function readPostViaLocalCdp(articleUrl, cdpPort) {
       expression: `(() => {
         const doc = document.querySelector('iframe#cafe_main')?.contentDocument || document;
         const title = (doc.querySelector('.title_text, h3.title, .tit')?.textContent || document.title || '').trim();
-        const author = (doc.querySelector('.nick_btn, .nickname, .writer')?.textContent || '').trim();
+        const writer = doc.querySelector('.nick_btn, .nickname, .writer');
+        const author = (writer?.textContent || '').trim();
+        const member = writer?.dataset.memberKey || writer?.dataset.memberId
+          || (writer?.href || writer?.closest('a')?.href || '').split('/members/')[1]?.split(/[?#/]/)[0] || '';
         const body = (doc.querySelector('.ArticleContentBox .se-main-container, .ArticleContentBox .ContentRenderer, .article_viewer')?.innerText || '').trim();
         const dateText = (doc.querySelector('.article_info .date, .date')?.textContent || '').trim();
-        return { url: location.href, title, author, body, dateText };
+        const loginRequired = /로그인 후 이용|정회원 이상|접근 권한이 없습니다/.test(doc.body?.textContent || '');
+        return { url: doc.URL, ready: doc.readyState === 'complete', title, author, body, dateText, member, loginRequired };
       })()`,
       returnByValue: true,
     });
     const val = evalRes?.result?.value || {};
+    if (val.loginRequired) throw new Error(LOGIN_REQUIRED);
+    if (!val.ready || sourceKey(val.url) !== sourceKey(articleUrl) || !val.body) throw new Error('CAFE_READ_FAILED');
     const m = String(val.dateText || '').match(/(20\d{2})[./-](\d{1,2})[./-](\d{1,2})/);
-    const publishedDate = m ? isValidCalendarDate(Number(m[1]), Number(m[2]), Number(m[3])) : kstDateStr();
+    const publishedDate = m ? isValidIsoDate(Number(m[1]), Number(m[2]), Number(m[3])) : '';
     return {
-      url: val.url || articleUrl,
+      url: articleUrl,
+      authorKey: val.member ? digest(val.member) : null,
       title: String(val.title || '').trim(),
       author: String(val.author || '').trim(),
       body: String(val.body || '').trim(),
-      publishedDate: publishedDate || kstDateStr(),
+      knownDate: !!publishedDate,
+      publishedDate: publishedDate || kstTodayDate(),
     };
   } finally {
     try { ws.close(); } catch {}
@@ -408,10 +262,13 @@ export async function discoverCafeBoardArticles(boardUrl, {
               if (items.length >= ${Math.max(1, Number(maxArticles) || 8)}) break;
             }
           }
+          if (!items.length && /로그인 후 이용|정회원 이상|접근 권한이 없습니다/.test(doc.body?.textContent || '')) return null;
           return items;
         })()`,
         returnByValue: true,
       });
+      if (evalRes?.result?.value === null) throw new Error(LOGIN_REQUIRED);
+      if (!Array.isArray(evalRes?.result?.value)) throw new Error('CAFE_READ_FAILED');
       const raw = Array.isArray(evalRes?.result?.value) ? evalRes.result.value : [];
       return raw.map((item) => {
         const m = String(item.url || '').match(/articles\/(\d+)|articleid=(\d+)|cafe\.naver\.com\/[A-Za-z0-9_]+\/(\d+)/i);
@@ -601,480 +458,291 @@ export async function openLocalCafeLoginBrowser(workspaceDir, { url = 'https://c
   };
 }
 
-export async function getCafeWatchState(workspaceDir) {
-  const { watchStatePath } = resolveCafeBrowserSessionPath(workspaceDir);
-  if (!existsSync(watchStatePath)) {
-    return {
-      schema: 'cva-dayline.cafe-watch-state.v1',
-      seenArticleIds: [],
-      pendingCandidates: [],
-      autoAppliedHistory: [],
-      lastCheckedAt: null,
-      lastStatus: 'idle',
-      lastError: '',
-      lastScannedArticles: 0,
-    };
-  }
-  try {
-    const parsed = JSON.parse(await readFile(watchStatePath, 'utf8'));
-    return {
-      schema: 'cva-dayline.cafe-watch-state.v1',
-      seenArticleIds: Array.isArray(parsed.seenArticleIds) ? parsed.seenArticleIds : [],
-      pendingCandidates: Array.isArray(parsed.pendingCandidates) ? parsed.pendingCandidates : [],
-      autoAppliedHistory: Array.isArray(parsed.autoAppliedHistory) ? parsed.autoAppliedHistory : [],
-      lastCheckedAt: parsed.lastCheckedAt || null,
-      lastStatus: parsed.lastStatus || 'idle',
-      lastError: parsed.lastError || '',
-      lastScannedArticles: Number(parsed.lastScannedArticles || 0),
-    };
-  } catch {
-    return {
-      schema: 'cva-dayline.cafe-watch-state.v1',
-      seenArticleIds: [],
-      pendingCandidates: [],
-      autoAppliedHistory: [],
-      lastCheckedAt: null,
-      lastStatus: 'idle',
-      lastError: '',
-      lastScannedArticles: 0,
-    };
-  }
+function initialState() {
+  return {
+    schema: 'cva-dayline.cafe-watch-state.v2', generation: 0,
+    recent: [], pendingCandidates: [], autoAppliedHistory: [],
+    lastCheckedAt: null, lastSuccessfulAt: null, lastStatus: 'idle', lastError: '',
+    lastScannedArticles: 0, failedArticles: 0,
+  };
 }
 
-async function writeCafeWatchState(workspaceDir, state) {
+function storedState(db) {
+  const row = db.prepare('SELECT state FROM cva_dayline_cafe_watch WHERE id=1').get();
+  return row ? JSON.parse(row.state) : null;
+}
+
+export async function getCafeWatchState(workspaceDir) {
   const { paths, watchStatePath } = resolveCafeBrowserSessionPath(workspaceDir);
-  await mkdir(paths.stateDir, { recursive: true });
-  await writeFile(watchStatePath, JSON.stringify(state, null, 2) + '\n', 'utf8');
+  if (existsSync(paths.dbPath)) {
+    const db = new DatabaseSync(paths.dbPath, { readOnly: true });
+    try {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cva_dayline_cafe_watch'").get()) {
+        const saved = storedState(db);
+        if (saved) return saved;
+      }
+    } finally { db.close(); }
+  }
+  const state = initialState();
+  if (existsSync(watchStatePath)) {
+    const legacy = JSON.parse(await readFile(watchStatePath, 'utf8'));
+    // V1 IDs identified a position, not a revision. Require re-reading these
+    // posts before accepting an old approval, and keep the old file intact.
+    state.pendingCandidates = (legacy.pendingCandidates || []).map(c => ({ ...c, blockedReason: 'CAFE_SOURCE_CHANGED' }));
+    state.autoAppliedHistory = legacy.autoAppliedHistory || [];
+    state.lastCheckedAt = legacy.lastCheckedAt || null;
+  }
+  return state;
+}
+
+// A poll reads outside the transaction. Its result may only commit against
+// the generation that started it. Schedule, provenance and queue commit together.
+async function updateWatch(workspaceDir, rootDir, initial, mutate) {
+  const store = await openDaylineStore(workspaceDir, { rootDir });
+  const engine = await loadSharedEngine(rootDir);
+  let result;
+  try {
+    result = await store.withTransaction(async () => {
+      store.sqlite.exec('CREATE TABLE IF NOT EXISTS cva_dayline_cafe_watch (id INTEGER PRIMARY KEY, state TEXT NOT NULL)');
+      const current = storedState(store.sqlite) || initial;
+      if (current.generation !== initial.generation) throw new Error('CAFE_SOURCE_CHANGED');
+      const outcome = await mutate(current, store, engine);
+      current.generation++;
+      store.sqlite.prepare('INSERT OR REPLACE INTO cva_dayline_cafe_watch VALUES (1, ?)').run(JSON.stringify(current));
+      return { state: current, ...outcome };
+    });
+  } finally { store.close(); }
+  if (result.events?.length) await refreshWorkspaceSeedSnapshot(workspaceDir, { rootDir });
+  return result;
+}
+
+function inspectDate(store, date) {
+  const row = store.sqlite.prepare('SELECT * FROM schedule_state WHERE id=1').get();
+  const onDate = raw => raw ? JSON.parse(raw).events.filter(e => e.date === date) : [];
+  const draft = onDate(row.draft_json);
+  const published = onDate(row.published_json);
+  const blockedReason = digest(draft) !== digest(published) ? 'CAFE_DRAFT_CONFLICT'
+    : draft.length > 1 ? 'CAFE_PLAN_CONFLICT' : '';
+  return { blockedReason, previous: draft[0] || published[0], snapshot: digest([draft, published]),
+    version: row.draft_version };
+}
+
+function reviewItem(c, plan) {
+  return { ...c, itemId: c.candidateId, candidateId: 'review-' + digest([c.candidateId, plan.snapshot]),
+    snapshot: plan.snapshot, blockedReason: plan.blockedReason,
+    previousTitle: plan.previous?.title, previousStatus: plan.previous?.status };
+}
+
+async function commitCandidate(store, engine, candidate, plan, { publish = true, automatic = false, streamerName }) {
+  if (plan.blockedReason || candidate.blockedReason || candidate.snapshot !== plan.snapshot) {
+    throw new Error(plan.blockedReason || candidate.blockedReason || 'CAFE_PLAN_CONFLICT');
+  }
+  const applied = await engine.studioApi.upsertSchedulePlanOp(store.DB, {
+    id: plan.previous?.id, baseVersion: plan.version,
+    date: candidate.date, kind: candidate.kind, status: candidate.status,
+    startAt: candidate.startAt, title: candidate.title, details: candidate.excerpt,
+    links: plan.previous?.links, publish,
+  }, { streamerName, editorEmail: automatic ? 'cafe-auto-watch' : 'cafe-confirm', publishChangeOnly: true });
+  return applied.event;
+}
+
+function mayCorrect(state, candidate, plan, post, previousRevision) {
+  const prior = plan.previous;
+  if (!prior || prior.kind !== 'broadcast' || prior.status !== 'tentative' ||
+      candidate.kind !== 'off' || candidate.status !== 'confirmed' || !post.authorKey || !post.author) return false;
+  const history = state.autoAppliedHistory.find(h => h.date === candidate.date);
+  return !!history && history.eventId === prior.id && history.fingerprint === digest(prior)
+    && history.source === sourceKey(post.url) && history.authorKey === post.authorKey
+    && history.author === post.author && history.revision === previousRevision
+    && history.revision !== candidate.revision;
+}
+
+async function readArticle(row, port, fetchFn) {
+  if (!NAVER_CAFE_ARTICLE_URL_RE.test(row.url)) throw new Error('INVALID_NAVER_CAFE_URL');
+  if (port) return readPostViaLocalCdp(row.url, port);
+  const res = await fetchFn(row.url, {
+    headers: { 'Accept-Language': 'ko-KR,ko;q=0.9', 'User-Agent': 'CVA-Dayline/1.1' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if ([401, 403].includes(res.status)) throw new Error(LOGIN_REQUIRED);
+  if (!res.ok) throw new Error('CAFE_HTTP_' + res.status);
+  const html = await res.text();
+  if (/로그인 후 이용|정회원 이상|접근 권한이 없습니다/.test(html)) throw new Error(LOGIN_REQUIRED);
+  if (res.url && sourceKey(res.url) !== sourceKey(row.url)) throw new Error('CAFE_READ_FAILED');
+  const post = stripHtmlToPost(html, row.url);
+  if (!post.body && !(post.title && post.author)) throw new Error('CAFE_READ_FAILED');
+  return post;
+}
+
+function readError(err) {
+  const code = String(err?.message || '');
+  return code === LOGIN_REQUIRED || /^(CAFE_HTTP_\d{3}|CAFE_AUTHOR_UNVERIFIED|INVALID_NAVER_CAFE_URL)$/.test(code)
+    ? code : 'CAFE_READ_FAILED';
+}
+
+async function workspaceConfig(workspaceDir) {
+  const { configPath } = resolveWorkspacePaths(workspaceDir);
+  return existsSync(configPath) ? JSON.parse(await readFile(configPath, 'utf8')) : {};
 }
 
 export async function pollCafeNoticeBoard(workspaceDir, options = {}) {
-  const paths = resolveWorkspacePaths(workspaceDir);
-  const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
-  const cafeCfg = wsCfg.cafe || {};
-  const enabled = options.enabled === true || (options.enabled !== false && cafeCfg.enabled === true);
-  if (!enabled) {
-    return { ok: true, enabled: false, skipped: true, reason: 'cafe_integration_opt_in_disabled', pendingCandidates: [] };
-  }
+  const cfg = await workspaceConfig(workspaceDir);
+  const cafe = cfg.cafe || {};
+  const enabled = options.enabled ?? cafe.enabled ?? false;
+  const url = String(options.boardUrl || options.url || cafe.noticeBoardUrl || '').trim();
+  if (!enabled || !url) return { ok: true, enabled, skipped: true, pendingCandidates: [],
+    reason: enabled ? 'cafe_board_url_not_configured' : 'cafe_integration_opt_in_disabled' };
 
-  const targetUrl = String(options.boardUrl || options.url || cafeCfg.noticeBoardUrl || '').trim();
-  if (!targetUrl) {
-    return { ok: true, enabled: true, skipped: true, reason: 'cafe_board_url_not_configured', pendingCandidates: [] };
-  }
-
-  let effectiveCdpPort = options.cdpPort ? Number(options.cdpPort) : null;
-  if (!effectiveCdpPort) {
-    const active = await getLocalCafeBrowserStatus(workspaceDir);
-    if (active.active && active.cdpPort) effectiveCdpPort = active.cdpPort;
-  }
-
-  const state = await getCafeWatchState(workspaceDir);
-  const seenSet = new Set(state.seenArticleIds || []);
+  const initial = await getCafeWatchState(workspaceDir);
   const fetchFn = options.fetchFn || globalThis.fetch;
-  const authorFilter = String(options.author ?? cafeCfg.designatedAuthor ?? '').trim();
-  const applyMode = options.applyMode || cafeCfg.applyMode || 'banner_confirm';
-  const nowIso = new Date().toISOString();
-
-  let discovered;
+  const author = String(options.author ?? cafe.designatedAuthor ?? '').trim();
+  const mode = options.applyMode || cafe.applyMode || 'banner_confirm';
+  const port = options.cdpPort || (await getLocalCafeBrowserStatus(workspaceDir)).cdpPort;
+  const checkedAt = new Date().toISOString();
+  const failures = [];
+  const posts = new Map();
+  let rows = [];
   try {
-    discovered = await discoverCafeBoardArticles(targetUrl, {
-      cdpPort: effectiveCdpPort,
-      fetchFn,
-      maxArticles: options.maxArticles || 8,
-    });
-  } catch (err) {
-    const errCode = String(err?.message || 'CAFE_WATCH_FAILED');
-    const nextState = { ...state, lastCheckedAt: nowIso, lastStatus: 'blocked', lastError: errCode };
-    await writeCafeWatchState(workspaceDir, nextState);
-    return {
-      ok: false,
-      enabled: true,
-      blocked: errCode === 'MEMBER_ONLY_REQUIRES_LOCAL_BROWSER_PROFILE',
-      reason: errCode,
-      pendingCandidates: state.pendingCandidates || [],
-    };
-  }
+    rows = await discoverCafeBoardArticles(url, { cdpPort: port, fetchFn, maxArticles: options.maxArticles || 8 });
+  } catch (err) { failures.push(readError(err)); }
 
-  const newlyDiscovered = [];
-  const extractedAll = [];
-  for (const row of discovered) {
-    if (!options.forceRescan && seenSet.has(row.articleId)) continue;
-    if (authorFilter && row.author && row.author.trim() !== authorFilter) {
-      seenSet.add(row.articleId);
-      continue;
-    }
-
-    let post;
+  // Read a bounded recent window, even for posts which previously produced no dates.
+  for (const row of rows) {
+    if (author && row.author && row.author.trim() !== author) continue;
+    const key = sourceKey(row.url);
+    if (posts.has(key)) continue;
     try {
-      if (effectiveCdpPort) {
-        post = await readPostViaLocalCdp(row.url, effectiveCdpPort);
-      } else {
-        const res = await fetchFn(row.url, {
-          headers: { 'Accept-Language': 'ko-KR,ko;q=0.9', 'User-Agent': 'CVA-Dayline/1.0' },
-          signal: AbortSignal.timeout(12_000),
-        });
-        if (!res.ok) continue;
-        const html = await res.text();
-        if (/로그인 후 이용|정회원 이상|접근 권한이 없습니다/.test(html)) continue;
-        post = stripHtmlToPost(html, row.url);
-      }
-    } catch {
-      continue;
-    }
-
-    const author = post.author?.trim() || row.author?.trim() || '';
-    // A later read may expose the author of a post that could not be verified yet.
-    if (authorFilter && !author) continue;
-    seenSet.add(row.articleId);
-    if (authorFilter && author !== authorFilter) continue;
-    post.author = author;
-    newlyDiscovered.push({ articleId: row.articleId, url: post.url, title: post.title, author });
-    const parsedCands = extractCafeScheduleCandidatesFromPost(post);
-    // Also attach smart-schedule fallback if present and no candidate matched that date
-    try {
-      const parser = await loadSmartScheduleParser(options.rootDir);
-      const smartCands = parser.parseSmartScheduleText(`${post.title || ''}\n${post.body || ''}`, {
-        baseDate: post.publishedDate,
-      });
-      for (const sc of smartCands) {
-        if (!parsedCands.some((c) => c.date === sc.date && c.kind === sc.kind && c.title === sc.title)) {
-          parsedCands.push({
-            candidateId: `cafe-${sc.date}-${parsedCands.length + 1}-${row.articleId.slice(-4)}`,
-            date: sc.date,
-            kind: sc.kind,
-            status: sc.status,
-            time: sc.time,
-            startAt: sc.startAt,
-            title: sc.title,
-            sourceUrl: post.url || row.url,
-            sourceTitle: post.title || row.title || '',
-            sourceAuthor: post.author || row.author || '',
-            excerpt: sc.sourceText,
-            approvalStatus: 'PENDING',
-          });
-        }
-      }
-    } catch {}
-
-    for (const c of parsedCands) {
-      c.candidateId = `${c.candidateId}-${String(row.articleId).replace(/[^a-zA-Z0-9_-]/g, '').slice(-8) || 'post'}`;
-      extractedAll.push(c);
-    }
+      const post = await readArticle(row, port, fetchFn);
+      post.author ||= row.author?.trim() || '';
+      if (author && !post.author) throw new Error('CAFE_AUTHOR_UNVERIFIED');
+      if (author && post.author !== author) continue;
+      const previous = initial.recent.find(r => r.source === key);
+      const revision = postRevision(post);
+      const changed = previous?.revision !== revision;
+      const items = extractCafeScheduleCandidatesFromPost(post);
+      posts.set(key, { post, previous, revision, changed, items });
+    } catch (err) { failures.push(readError(err)); }
   }
-
-  let pendingCandidates = [...(state.pendingCandidates || [])];
-  const autoAppliedHistory = [...(state.autoAppliedHistory || [])];
-  let autoAppliedCount = 0;
-
-  if (extractedAll.length) {
-    if (applyMode === 'auto_apply') {
-      const engine = await loadSharedEngine(options.rootDir);
-      const store = await openDaylineStore(workspaceDir, { rootDir: options.rootDir });
-      try {
-        const ov = await engine.studioApi.getStudioOverview(store.DB, new URLSearchParams(), {
-          streamerName: wsCfg?.streamer?.name || 'Creator',
-        });
-        const existingEvents = (ov.scheduleState?.published || ov.scheduleState?.draft)?.events || [];
-        for (const c of extractedAll) {
-          const conflict = existingEvents.find((ev) => ev.date === c.date);
-          if (conflict) {
-            if (!pendingCandidates.some((p) => p.date === c.date && p.title === c.title)) {
-              pendingCandidates.push(c);
-            }
-            continue;
-          }
-          const applied = await engine.studioApi.upsertSchedulePlanOp(
-            store.DB,
-            {
-              date: c.date,
-              kind: c.kind,
-              status: c.status,
-              startAt: c.startAt,
-              title: c.title,
-              details: c.excerpt || '',
-              publish: true,
-            },
-            { streamerName: wsCfg?.streamer?.name || 'Creator', editorEmail: 'cafe-auto-watch' },
-          );
-          c.approvalStatus = 'APPLIED';
-          c.appliedEventId = applied.event?.id || null;
-          existingEvents.push({ date: c.date, kind: c.kind, status: c.status, title: c.title });
-          autoAppliedCount += 1;
-          autoAppliedHistory.unshift({ at: nowIso, date: c.date, title: c.title, sourceTitle: c.sourceTitle });
+  const failed = failures.length;
+  const blocked = failed > 0 && failures.every(error => error === LOGIN_REQUIRED);
+  const status = !failed ? 'ok' : posts.size ? 'partial' : blocked ? 'blocked' : 'failed';
+  const reason = !failed ? '' : posts.size ? 'CAFE_PARTIAL_READ' : failures[0];
+  const changes = [...posts.values()].filter(p => p.changed || options.forceRescan);
+  const { state, events, count } = await updateWatch(workspaceDir, options.rootDir, initial, async (state, store, engine) => {
+    const events = [];
+    let count = 0;
+    const byDate = new Map();
+    for (const { items } of posts.values()) {
+      for (const c of items) byDate.set(c.date, (byDate.get(c.date) || 0) + 1);
+    }
+    for (const { post, previous, revision, changed, items } of changes) {
+      const key = sourceKey(post.url);
+      const old = state.pendingCandidates.filter(c => sourceKey(c.sourceUrl) === key);
+      state.pendingCandidates = state.pendingCandidates.filter(c => sourceKey(c.sourceUrl) !== key);
+      state.recent = [{ source: key, revision }, ...state.recent.filter(r => r.source !== key)].slice(0, 250);
+      for (const item of items) {
+        const plan = inspectDate(store, item.date);
+        const c = reviewItem(item, plan);
+        if (!changed && !old.some(p => p.itemId === c.itemId)) continue;
+        count++;
+        const conflict = byDate.get(c.date) !== 1 || state.pendingCandidates.some(p => p.date === c.date);
+        const automatic = mode === 'auto_apply' || mode === 'auto_correct';
+        const mayApply = changed && automatic && !failed && !conflict && !c.reviewOnly && !plan.blockedReason
+          && (!plan.previous || (mode === 'auto_correct' && mayCorrect(state, c, plan, post, previous?.revision)));
+        if (!mayApply) {
+          state.pendingCandidates.push(c);
+          continue;
         }
-      } finally {
-        store.close();
-      }
-      if (autoAppliedCount > 0) {
-        await refreshWorkspaceSeedSnapshot(workspaceDir, { rootDir: options.rootDir }).catch(() => {});
-      }
-    } else {
-      for (const c of extractedAll) {
-        if (!pendingCandidates.some((p) => p.date === c.date && p.title === c.title && p.kind === c.kind)) {
-          pendingCandidates.push(c);
-        }
+        const event = await commitCandidate(store, engine, c, plan, { automatic: true, streamerName: cfg.streamer?.name });
+        events.push(event);
+        const saved = inspectDate(store, c.date).previous;
+        state.autoAppliedHistory.unshift({ at: checkedAt, date: c.date, title: c.title, sourceTitle: c.sourceTitle,
+          source: key, revision, author: post.author, authorKey: post.authorKey,
+          eventId: event.id, fingerprint: digest(saved) });
       }
     }
-  }
-
-  const nextState = {
-    schema: 'cva-dayline.cafe-watch-state.v1',
-    seenArticleIds: [...seenSet].slice(-250),
-    pendingCandidates: pendingCandidates.slice(-40),
-    autoAppliedHistory: autoAppliedHistory.slice(0, 40),
-    lastCheckedAt: nowIso,
-    lastStatus: 'ok',
-    lastError: '',
-    lastScannedArticles: newlyDiscovered.length,
-  };
-  await writeCafeWatchState(workspaceDir, nextState);
-
-  // Also refresh legacy cafe-schedule-candidates.json so cafe-apply works uniformly.
-  if (nextState.pendingCandidates.length) {
-    const candidatesPath = join(paths.stateDir, 'cafe-schedule-candidates.json');
-    await writeFile(candidatesPath, JSON.stringify({
-      schema: 'cva-dayline.cafe-candidates.v1',
-      scannedAt: nowIso,
-      sourceUrl: targetUrl,
-      candidates: nextState.pendingCandidates,
-    }, null, 2) + '\n', 'utf8');
-  }
-
+    state.autoAppliedHistory = state.autoAppliedHistory.slice(0, 100);
+    state.lastCheckedAt = checkedAt;
+    state.lastScannedArticles = posts.size;
+    state.failedArticles = failed;
+    state.lastStatus = status;
+    state.lastError = reason;
+    if (!failed) state.lastSuccessfulAt = checkedAt;
+    return { events, count };
+  });
   return {
-    ok: true,
-    enabled: true,
-    scannedArticles: newlyDiscovered.length,
-    newCandidates: extractedAll.length,
-    autoAppliedCount,
-    pendingCount: nextState.pendingCandidates.length,
-    pendingCandidates: nextState.pendingCandidates,
-    lastCheckedAt: nowIso,
+    ok: !failed, enabled: true, blocked: status === 'blocked', reason,
+    scannedArticles: posts.size, failedArticles: failed, lastStatus: status,
+    lastSuccessfulAt: state.lastSuccessfulAt, lastCheckedAt: checkedAt,
+    newCandidates: count, autoAppliedCount: events.length, pendingCount: state.pendingCandidates.length,
+    pendingCandidates: state.pendingCandidates,
+    ...(options.includePost ? { post: posts.values().next().value?.post } : {}),
   };
 }
 
 export async function dismissCafePendingCandidates(workspaceDir, candidateIds = []) {
-  const cleanSet = new Set((Array.isArray(candidateIds) ? candidateIds : []).map((x) => String(x || '').trim()).filter(Boolean));
-  const state = await getCafeWatchState(workspaceDir);
-  const nextPending = cleanSet.has('__ALL__')
-    ? []
-    : (state.pendingCandidates || []).filter((c) => !cleanSet.has(String(c.candidateId)));
-  const nextState = { ...state, pendingCandidates: nextPending };
-  await writeCafeWatchState(workspaceDir, nextState);
-
-  const paths = resolveWorkspacePaths(workspaceDir);
-  const candidatesPath = join(paths.stateDir, 'cafe-schedule-candidates.json');
-  if (existsSync(candidatesPath)) {
-    try {
-      const doc = JSON.parse(await readFile(candidatesPath, 'utf8'));
-      const list = Array.isArray(doc) ? doc : (doc.candidates || []);
-      const filtered = cleanSet.has('__ALL__')
-        ? []
-        : list.map((c) => (cleanSet.has(String(c.candidateId)) ? { ...c, approvalStatus: 'DISMISSED' } : c));
-      await writeFile(candidatesPath, JSON.stringify(Array.isArray(doc) ? filtered : { ...doc, candidates: filtered }, null, 2) + '\n', 'utf8');
-    } catch {}
-  }
-  return { ok: true, pendingCount: nextPending.length, pendingCandidates: nextPending };
+  const ids = new Set(candidateIds);
+  const initial = await getCafeWatchState(workspaceDir);
+  const { state } = await updateWatch(workspaceDir, undefined, initial, async current => {
+    current.pendingCandidates = ids.has('__ALL__') ? [] : current.pendingCandidates.filter(c => !ids.has(c.candidateId));
+  });
+  return { ok: true, pendingCount: state.pendingCandidates.length, pendingCandidates: state.pendingCandidates };
 }
 
 export async function scanCafeNotices(workspaceDir, options = {}) {
-  const paths = resolveWorkspacePaths(workspaceDir);
-  const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
-  const cafeCfg = wsCfg.cafe || {};
-  const enabled = options.enabled === true || (options.enabled !== false && cafeCfg.enabled === true);
-  if (!enabled) {
-    return {
-      ok: true,
-      enabled: false,
-      skipped: true,
-      reason: 'cafe_integration_opt_in_disabled',
-      candidates: [],
-    };
-  }
-
-  const targetUrl = String(options.articleUrl || options.url || cafeCfg.noticeBoardUrl || '').trim();
-  if (!targetUrl) {
-    throw new Error('CAFE_URL_REQUIRED');
-  }
-  if (!NAVER_CAFE_ARTICLE_URL_RE.test(targetUrl) && !NAVER_CAFE_BOARD_URL_RE.test(targetUrl)) {
-    throw new Error('INVALID_NAVER_CAFE_URL');
-  }
-
-  if (!NAVER_CAFE_ARTICLE_URL_RE.test(targetUrl) && NAVER_CAFE_BOARD_URL_RE.test(targetUrl)) {
-    const watchRes = await pollCafeNoticeBoard(workspaceDir, {
-      ...options,
-      enabled: true,
-      boardUrl: targetUrl,
-      forceRescan: options.forceRescan !== false,
-    });
-    return {
-      ok: watchRes.ok,
-      enabled: true,
-      boardMode: true,
-      blocked: Boolean(watchRes.blocked),
-      reason: watchRes.reason || '',
-      count: (watchRes.pendingCandidates || []).length,
-      candidates: watchRes.pendingCandidates || [],
-    };
-  }
-
-  let effectiveCdpPort = options.cdpPort ? Number(options.cdpPort) : null;
-  if (!effectiveCdpPort) {
-    const activeSession = await getLocalCafeBrowserStatus(workspaceDir);
-    if (activeSession.active && activeSession.cdpPort) {
-      effectiveCdpPort = activeSession.cdpPort;
-    }
-  }
-
-  let post;
-  if (effectiveCdpPort) {
-    post = await readPostViaLocalCdp(targetUrl, effectiveCdpPort);
-  } else {
-    const fetchFn = options.fetchFn || globalThis.fetch;
-    const res = await fetchFn(targetUrl, {
-      headers: {
-        'Accept-Language': 'ko-KR,ko;q=0.9',
-        'User-Agent': 'CVA-Dayline/1.0',
-      },
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!res.ok) {
-      return {
-        ok: false,
-        enabled: true,
-        blocked: true,
-        status: res.status,
-        reason: res.status === 401 || res.status === 403
-          ? 'MEMBER_ONLY_REQUIRES_LOCAL_BROWSER_PROFILE'
-          : `CAFE_HTTP_${res.status}`,
-        candidates: [],
-      };
-    }
-    const html = await res.text();
-    if (/로그인 후 이용|정회원 이상|접근 권한이 없습니다/.test(html)) {
-      return {
-        ok: false,
-        enabled: true,
-        blocked: true,
-        reason: 'MEMBER_ONLY_REQUIRES_LOCAL_BROWSER_PROFILE',
-        candidates: [],
-      };
-    }
-    post = stripHtmlToPost(html, targetUrl);
-  }
-
-  const authorFilter = String(options.author ?? cafeCfg.designatedAuthor ?? '').trim();
-  if (authorFilter && post.author?.trim() !== authorFilter) {
-    return {
-      ok: true,
-      enabled: true,
-      post,
-      filteredByAuthor: authorFilter,
-      candidates: [],
-    };
-  }
-
-  const extracted = extractCafeScheduleCandidatesFromPost(post);
-  const candidatesPath = join(paths.stateDir, 'cafe-schedule-candidates.json');
-  await mkdir(dirname(candidatesPath), { recursive: true });
-  const payload = {
-    schema: 'cva-dayline.cafe-candidates.v1',
-    scannedAt: new Date().toISOString(),
-    sourceUrl: targetUrl,
-    post: { url: post.url, title: post.title, author: post.author, publishedDate: post.publishedDate },
-    candidates: extracted,
-  };
-  await writeFile(candidatesPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
-
-  const watchState = await getCafeWatchState(workspaceDir);
-  await writeCafeWatchState(workspaceDir, {
-    ...watchState,
-    pendingCandidates: extracted,
-    lastCheckedAt: new Date().toISOString(),
-    lastStatus: 'ok',
-    lastError: '',
-    lastScannedArticles: 1,
+  const cfg = await workspaceConfig(workspaceDir);
+  const url = options.articleUrl || options.url || cfg.cafe?.noticeBoardUrl || '';
+  const boardMode = !NAVER_CAFE_ARTICLE_URL_RE.test(url);
+  if ((options.enabled ?? cfg.cafe?.enabled) && !url) throw new Error('CAFE_URL_REQUIRED');
+  if (url && boardMode && !NAVER_CAFE_BOARD_URL_RE.test(url)) throw new Error('INVALID_NAVER_CAFE_URL');
+  const result = await pollCafeNoticeBoard(workspaceDir, {
+    ...options, boardUrl: url, forceRescan: options.forceRescan !== false, includePost: !boardMode,
+    applyMode: 'banner_confirm',
   });
-
-  return {
-    ok: true,
-    enabled: true,
-    candidatesPath,
-    count: extracted.length,
-    ...payload,
-  };
+  const candidates = result.pendingCandidates.filter(c => boardMode || sourceKey(c.sourceUrl) === sourceKey(url));
+  const payload = { schema: 'cva-dayline.cafe-candidates.v1', scannedAt: result.lastCheckedAt, sourceUrl: url, candidates };
+  if (result.post) {
+    const { title, author, publishedDate } = result.post;
+    payload.post = { url, title, author, publishedDate };
+  }
+  const candidatesPath = join(resolveWorkspacePaths(workspaceDir).stateDir, 'cafe-schedule-candidates.json');
+  if (!result.skipped) await writeFile(candidatesPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+  return { ...result, post: payload.post, boardMode, candidatesPath, count: candidates.length, ...payload };
 }
 
 export async function applyApprovedCafeCandidates(workspaceDir, {
-  confirmApproved = false,
-  candidateIds = [],
-  inputPath = '',
-  publish = true,
-  rootDir = undefined,
+  confirmApproved = false, candidateIds = [], inputPath = '', publish = true, rootDir,
 } = {}) {
-  if (confirmApproved !== true) {
-    throw new Error('CAFE_MANAGER_CONFIRMATION_REQUIRED');
-  }
-  const paths = resolveWorkspacePaths(workspaceDir);
-  const watchState = await getCafeWatchState(workspaceDir);
-  const candidatesPath = inputPath ? String(inputPath) : join(paths.stateDir, 'cafe-schedule-candidates.json');
-
-  let doc = null;
-  let rawList = [];
-  if (existsSync(candidatesPath)) {
-    doc = JSON.parse(await readFile(candidatesPath, 'utf8'));
-    rawList = Array.isArray(doc) ? doc : (doc.candidates || []);
-  }
-  if (!rawList.length && Array.isArray(watchState.pendingCandidates) && watchState.pendingCandidates.length) {
-    rawList = [...watchState.pendingCandidates];
-    doc = { schema: 'cva-dayline.cafe-candidates.v1', candidates: rawList };
-  }
-  if (!rawList.length) {
-    throw new Error('CAFE_CANDIDATES_FILE_NOT_FOUND');
-  }
-
-  const cleanIds = (Array.isArray(candidateIds) ? candidateIds : [])
-    .map((id) => String(id || '').trim())
-    .filter(Boolean);
-  if (!cleanIds.length) {
-    throw new Error('CAFE_CANDIDATES_REQUIRED');
-  }
-  const wanted = new Set(cleanIds);
-  const selected = rawList.filter((c) => Boolean(c?.candidateId) && wanted.has(String(c.candidateId)) && c.approvalStatus !== 'APPLIED');
-  if (!selected.length) {
-    return { ok: true, appliedCount: 0, results: [] };
-  }
-
-  const wsCfg = existsSync(paths.configPath) ? JSON.parse(await readFile(paths.configPath, 'utf8')) : {};
-  const engine = await loadSharedEngine(rootDir);
-  const store = await openDaylineStore(workspaceDir, { rootDir });
-  const applied = [];
-  try {
-    for (const c of selected) {
-      const res = await engine.studioApi.upsertSchedulePlanOp(
-        store.DB,
-        {
-          date: c.date,
-          kind: c.kind,
-          status: c.status,
-          startAt: c.startAt,
-          title: c.title,
-          details: c.excerpt || '',
-          publish,
-        },
-        { streamerName: wsCfg?.streamer?.name || 'Creator', editorEmail: 'cafe-confirm' },
-      );
-      c.approvalStatus = 'APPLIED';
-      c.appliedEventId = res.event?.id || null;
-      applied.push(res.event);
+  if (confirmApproved !== true) throw new Error('CAFE_MANAGER_CONFIRMATION_REQUIRED');
+  const ids = new Set(candidateIds.map(id => String(id || '').trim()).filter(Boolean));
+  if (!ids.size) throw new Error('CAFE_CANDIDATES_REQUIRED');
+  const initial = await getCafeWatchState(workspaceDir);
+  const cfg = await workspaceConfig(workspaceDir);
+  if (inputPath) {
+    const input = JSON.parse(await readFile(inputPath, 'utf8'));
+    const candidates = Array.isArray(input) ? input : input.candidates || [];
+    for (const id of ids) {
+      const matches = candidates.filter(c => c.candidateId === id);
+      const active = initial.pendingCandidates.find(c => c.candidateId === id);
+      if (matches.length !== 1 || !active || digest(matches[0]) !== digest(active)) throw new Error('CAFE_SOURCE_CHANGED');
     }
-    await mkdir(dirname(candidatesPath), { recursive: true });
-    await writeFile(candidatesPath, JSON.stringify(doc, null, 2) + '\n', 'utf8');
-    await writeCafeWatchState(workspaceDir, {
-      ...watchState,
-      pendingCandidates: (watchState.pendingCandidates || []).filter((p) => !wanted.has(String(p.candidateId))),
-    });
-  } finally {
-    store.close();
   }
-  await refreshWorkspaceSeedSnapshot(workspaceDir, { rootDir }).catch(() => {});
-  return { ok: true, appliedCount: applied.length, events: applied };
+  const { events } = await updateWatch(workspaceDir, rootDir, initial, async (state, store, engine) => {
+    const events = [];
+    const dates = new Set();
+    for (const id of ids) {
+      const rows = state.pendingCandidates.filter(c => c.candidateId === id);
+      if (rows.length !== 1 || !rows[0].revision || rows[0].approvalStatus !== 'PENDING') {
+        throw new Error('CAFE_SOURCE_CHANGED');
+      }
+      const c = rows[0];
+      if (dates.has(c.date)) throw new Error('CAFE_PLAN_CONFLICT');
+      dates.add(c.date);
+      const plan = inspectDate(store, c.date);
+      events.push(await commitCandidate(store, engine, c, plan, { publish, streamerName: cfg.streamer?.name }));
+    }
+    state.pendingCandidates = state.pendingCandidates.filter(c => !dates.has(c.date));
+    return { events };
+  });
+  return { ok: true, appliedCount: events.length, events };
 }

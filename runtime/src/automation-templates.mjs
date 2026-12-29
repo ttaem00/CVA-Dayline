@@ -688,6 +688,9 @@ export async function getAutomationOverview(workspaceDir, {
       // The loopback browser probe cannot establish the user's Cafe authentication.
       browserLoggedIn: null,
       lastCheckedAt: cafeWatch.lastCheckedAt,
+      lastSuccessfulAt: cafeWatch.lastSuccessfulAt || null,
+      lastScannedArticles: cafeWatch.lastScannedArticles || 0,
+      failedArticles: cafeWatch.failedArticles || 0,
       lastStatus: cafeWatch.lastStatus || 'idle',
       lastError: cafeWatch.lastError || '',
       pendingCount: (cafeWatch.pendingCandidates || []).length,

@@ -924,6 +924,7 @@ export async function syncChzzkChannel(store, {
       ...(Object.keys(nextMetrics).length ? { metrics: nextMetrics } : {}),
       links: [...mergedLinksMap.values()],
     };
+    if (collectorPreVod) details.replacedCollectorId = collectorPreVod.record_id;
     delete details.livePreVod;
     const visual = (prevVisual && Object.keys(prevVisual).length > 0)
       ? prevVisual
@@ -992,6 +993,7 @@ export async function syncChzzkChannel(store, {
       if (isManagerLocked && prevRec) {
         const lockedDetails = {
           ...prevDetails,
+          ...(collectorPreVod ? { replacedCollectorId: collectorPreVod.record_id } : {}),
           ...(mergedPeak ? { peakViewers: mergedPeak } : {}),
           ...(mergedAvg ? { averageViewers: mergedAvg } : {}),
           ...(allTags.size ? { tags: [...allTags].slice(0, 25) } : {}),

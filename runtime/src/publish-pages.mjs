@@ -4,7 +4,7 @@ import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, basename, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import { exportStaticSite } from './export-static.mjs';
+import { exportStaticSite, verifiedBaselineTables } from './export-static.mjs';
 import { applyWorkspaceSkin } from './skin.mjs';
 import { openDaylineStore, resolveWorkspacePaths } from './store.mjs';
 
@@ -94,6 +94,28 @@ function deriveWorkspaceRel(workspaceDir, baseDir = process.cwd()) {
   return `./${rel.replace(/^\.\//, '')}`;
 }
 
+export async function preparePagesBaseline({ baseUrl, firstDeploy = false, dir, fetchFn = fetch }) {
+  const base = new URL(baseUrl.replace(/\/+$/, '') + '/');
+  const get = path => fetchFn(new URL(path, base), { cache: 'no-store', signal: AbortSignal.timeout(30_000) });
+  const response = await get('data/manifest.json');
+  if (response.status === 404 && firstDeploy
+      && (await get('data/public-seed.json.gz')).status === 404 && (await get('')).status === 404) {
+    return { manifestPath: '', seedPath: '' };
+  }
+  if (!response.ok) throw new Error(`PUBLISH_BASELINE_UNAVAILABLE:${response.status} (new sites only: Run workflow with first_deploy)`);
+  const manifest = await response.json();
+  const seedResponse = await get('data/public-seed.json.gz');
+  if (!seedResponse.ok) throw new Error(`PUBLISH_BASELINE_SEED_UNAVAILABLE:${seedResponse.status}`);
+  const seed = Buffer.from(await seedResponse.arrayBuffer());
+  verifiedBaselineTables(manifest, seed);
+  const seedPath = join(dir, 'public-seed.json.gz');
+  const manifestPath = join(dir, 'manifest.json');
+  await mkdir(dir, { recursive: true });
+  await writeFile(seedPath, seed);
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  return { manifestPath, seedPath };
+}
+
 export function buildScheduledGithubPagesWorkflow({
   cron = '0 */6 * * *',
   workspaceRel = './workspace',
@@ -116,6 +138,11 @@ on:
   push:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      first_deploy:
+        description: "Initialize a new site only when the site, manifest and seed are all absent"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -149,19 +176,25 @@ jobs:
           key: dayline-state-\${{ github.run_id }}
           restore-keys: |
             dayline-state-
-      - name: Fetch live Pages baseline & fallback seed
+      - name: Verify published Pages snapshot before using cached state
         shell: bash
         env:
           PAGES_BASE_URL: \${{ steps.pages.outputs.base_url }}
+          FIRST_DEPLOY: \${{ github.event_name == 'workflow_dispatch' && inputs.first_deploy }}
         run: |
-          BASE_URL="\${PAGES_BASE_URL%/}"
-          if [ -z "$BASE_URL" ]; then
-            BASE_URL="https://\${{ github.repository_owner }}.github.io${safeBasePath && safeBasePath !== '/' ? `/${safeBasePath.replace(/^\/+|\/+$/g, '')}` : (safeBasePath === '/' ? '' : '/${GITHUB_REPOSITORY#*/}')}"
-          fi
-          curl -fsSL "$BASE_URL/data/manifest.json" -o /tmp/dayline-baseline-manifest.json || rm -f /tmp/dayline-baseline-manifest.json
-          curl -fsSL "$BASE_URL/data/public-seed.json.gz" -o /tmp/dayline-fallback-seed.json.gz || rm -f /tmp/dayline-fallback-seed.json.gz
+          node --input-type=module -e '
+            import { appendFile } from "node:fs/promises";
+            import { pathToFileURL } from "node:url";
+            const moduleUrl = new URL("../src/publish-pages.mjs", pathToFileURL(process.argv[1]));
+            const { preparePagesBaseline } = await import(moduleUrl);
+            const { manifestPath, seedPath } = await preparePagesBaseline({
+              baseUrl: process.env.PAGES_BASE_URL, firstDeploy: process.env.FIRST_DEPLOY === "true",
+              dir: process.env.RUNNER_TEMP + "/dayline-baseline",
+            });
+            await appendFile(process.env.GITHUB_ENV, "DAYLINE_BASELINE=" + manifestPath + "\\nDAYLINE_SEED=" + seedPath + "\\n");
+          ' "${safeCli}"
       - name: Hydrate workspace DB from seed on cache miss
-        run: node "${safeCli}" seed-hydrate --workspace "${safeWorkspace}" --seed /tmp/dayline-fallback-seed.json.gz --if-empty
+        run: node "${safeCli}" seed-hydrate --workspace "${safeWorkspace}" --seed "$DAYLINE_SEED" --if-empty
       - name: Sync CHZZK + YouTube (0 LLM calls)
         env:
           YOUTUBE_API_KEY: \${{ secrets.YOUTUBE_API_KEY }}
@@ -169,20 +202,19 @@ jobs:
       - name: Incremental Zero-LLM Reconcile (VODMatch + Activities + Curations)
         run: node "${safeCli}" reconcile --workspace "${safeWorkspace}" --months 12 --llm none --skip-sync
       - name: Build static site bundle (secrets & SQLite excluded)
-        run: node "${safeCli}" export-static --workspace "${safeWorkspace}" --out ./dist-pages${basePathFlag} --baseline-manifest /tmp/dayline-baseline-manifest.json && touch ./dist-pages/.nojekyll
+        run: node "${safeCli}" export-static --workspace "${safeWorkspace}" --out ./dist-pages${basePathFlag} --baseline-manifest "$DAYLINE_BASELINE" && touch ./dist-pages/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: "./dist-pages"
+      - id: deployment
+        uses: actions/deploy-pages@v4
       - uses: actions/cache/save@v4
-        if: always()
         with:
           path: |
             ${safeWorkspace}/state
             ${safeWorkspace}/.tools
             ${safeWorkspace}/web/images
           key: dayline-state-\${{ github.run_id }}
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: "./dist-pages"
-      - id: deployment
-        uses: actions/deploy-pages@v4
 `;
 }
 
@@ -239,18 +271,13 @@ export async function seedHydrateWorkspace(workspaceDir, {
     let rawBuf = null;
     const rawSeedInput = String(seedPath || '').trim();
     if (rawSeedInput && /^https?:\/\//i.test(rawSeedInput)) {
-      try {
-        const res = await fetchFn(rawSeedInput, { signal: AbortSignal.timeout(20_000) });
-        if (res?.ok) {
-          rawBuf = Buffer.from(await res.arrayBuffer());
-        }
-      } catch {
-        rawBuf = null;
-      }
-    }
-    if (!rawBuf) {
+      const res = await fetchFn(rawSeedInput, { signal: AbortSignal.timeout(20_000) });
+      if (!res?.ok) throw new Error(`PUBLIC_SEED_UNAVAILABLE:${res?.status}`);
+      rawBuf = Buffer.from(await res.arrayBuffer());
+    } else if (rawSeedInput) {
+      rawBuf = await readFile(resolve(rawSeedInput));
+    } else {
       const candidates = [
-        ...(rawSeedInput && !/^https?:\/\//i.test(rawSeedInput) ? [resolve(rawSeedInput)] : []),
         join(paths.root, 'seed', 'public-seed.json.gz'),
         join(paths.root, 'dist-pages', 'data', 'public-seed.json.gz'),
       ];
@@ -262,6 +289,7 @@ export async function seedHydrateWorkspace(workspaceDir, {
       }
     }
     if (!rawBuf || !rawBuf.length) {
+      if (rawSeedInput) throw new Error('PUBLIC_SEED_EMPTY');
       return { ok: true, skipped: true, reason: 'seed_not_found' };
     }
 

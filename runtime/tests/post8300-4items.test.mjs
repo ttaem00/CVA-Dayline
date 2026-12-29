@@ -265,7 +265,7 @@ test('Item 1B: streamHlsSegmentsToFfmpeg scales default concurrency and proporti
   assert.match(vttSrc, /maxChzzkPrecacheMs/);
   assert.match(vttSrc, /cachedOverlapScore/);
   assert.match(vttSrc, /uncachedPrecachedCount >= 1 && \(Date\.now\(\) - precacheStartMs\) >= effMaxChzzkPrecacheMs/);
-  assert.match(vttSrc, /searchAudioSources\(qDesc,\s*srcEntries,\s*\{[^}]*isCompilation:\s*isComp/);
+  assert.match(vttSrc, /searchAudioSources\(qDesc,\s*srcEntries,\s*\{[^}]*isCompilation[:]\s*isComp/);
 });
 
 test('Item 1B: searchAudioSources suppresses overlapping/tiny secondary BGM bleed while keeping genuine 2-broadcast edits', () => {

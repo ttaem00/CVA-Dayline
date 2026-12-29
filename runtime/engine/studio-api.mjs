@@ -475,6 +475,7 @@ async function applyScheduleMutation(db, {
   baseVersion = null,
   publish = true,
   editorEmail = 'studio-manager',
+  publishChangeOnly = false,
   mutateFn,
   nowMs = Date.now(),
 }) {
@@ -508,19 +509,26 @@ async function applyScheduleMutation(db, {
     };
   }
 
+  // A café approval authorizes this event only. Apply it separately to the
+  // stored publication, including when the creator has never published a plan.
+  const publicJson = publishChangeOnly
+    ? JSON.stringify(normalizeSchedule(await mutateFn(normalizeSchedule(
+      row.published_json ? JSON.parse(row.published_json) : { streamer: streamerName, events: [] },
+    ))))
+    : draftJson;
   const nextPubVersion = (row.published_version || 0) + 1;
   const batchRes = await db.batch([
     db.prepare(
       `UPDATE schedule_state
        SET draft_json = ?, draft_version = ?, published_json = ?, published_version = ?, published_at = ?
        WHERE id = 1 AND draft_version = ?`,
-    ).bind(draftJson, nextDraftVersion, draftJson, nextPubVersion, nowIso, row.draft_version || 0),
+    ).bind(draftJson, nextDraftVersion, publicJson, nextPubVersion, nowIso, row.draft_version || 0),
     db.prepare(
       `INSERT INTO schedule_revisions (version, content_json, published_at, editor_email)
        SELECT ?, ?, ?, ? WHERE EXISTS (
          SELECT 1 FROM schedule_state WHERE id = 1 AND published_version = ? AND published_json = ?
        )`,
-    ).bind(nextPubVersion, draftJson, nowIso, cleanStr(editorEmail, 120) || 'studio-manager', nextPubVersion, draftJson),
+    ).bind(nextPubVersion, publicJson, nowIso, cleanStr(editorEmail, 120) || 'studio-manager', nextPubVersion, publicJson),
   ]);
   if (batchRes[0]?.meta?.changes === 0) throw new Error('SCHEDULE_DRAFT_VERSION_CONFLICT');
   await bumpArchiveStateVersion(db);

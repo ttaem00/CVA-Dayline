@@ -1028,6 +1028,8 @@ export async function startDaylineServer({
           if (url.pathname === '/api/studio/cafe-scan') {
             const out = await scanCafeNotices(workspace, {
               enabled: true,
+              applyMode: 'banner_confirm',
+              rootDir,
               articleUrl: body?.articleUrl || '',
               cdpPort: body?.cdpPort || undefined,
               author: body?.author || undefined,
@@ -1036,7 +1038,7 @@ export async function startDaylineServer({
           }
           if (url.pathname === '/api/studio/cafe-apply') {
             const out = await applyApprovedCafeCandidates(workspace, {
-              confirmApproved: Boolean(body?.confirmApproved),
+              confirmApproved: body?.confirmApproved === true,
               candidateIds: Array.isArray(body?.candidateIds) ? body.candidateIds : [],
               publish: body?.publish !== false,
               rootDir,
@@ -1069,7 +1071,7 @@ export async function startDaylineServer({
                 enabled: Boolean(body.cafe.enabled),
                 noticeBoardUrl: String(body.cafe.noticeBoardUrl || '').trim(),
                 designatedAuthor: String(body.cafe.designatedAuthor || '').trim(),
-                applyMode: body.cafe.applyMode === 'auto_apply' ? 'auto_apply' : 'banner_confirm',
+                applyMode: ['auto_apply', 'auto_correct'].includes(body.cafe.applyMode) ? body.cafe.applyMode : 'banner_confirm',
                 pollIntervalMinutes: Math.max(5, Math.min(180, Number(body.cafe.pollIntervalMinutes || 30))),
               };
               const nextCfg = { ...latestCfg, cafe };
@@ -1630,7 +1632,8 @@ export async function startDaylineServer({
       return res.end(bodyBuf);
     } catch (error) {
       const msg = String(error?.message || '');
-      const status = error?.statusCode || (/^INVALID_(?:PERIOD|ARCHIVE)_/.test(msg) ? 400 : 500);
+      const cafeConflict = ['CAFE_SOURCE_CHANGED', 'CAFE_DRAFT_CONFLICT', 'CAFE_PLAN_CONFLICT'].includes(msg);
+      const status = error?.statusCode || (cafeConflict ? 409 : /^INVALID_(?:PERIOD|ARCHIVE)_/.test(msg) ? 400 : 500);
       const isPublicReq = publicViewerOnly || isProxiedRequest(req) || !isLoopbackSocketAddress(req.socket?.remoteAddress || '');
       const safeError = (isPublicReq && status >= 500) ? 'INTERNAL_ERROR' : redactSecrets(msg || 'INTERNAL_ERROR');
       return sendJson(res, status, { error: safeError });
