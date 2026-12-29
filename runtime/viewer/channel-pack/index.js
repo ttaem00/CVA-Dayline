@@ -6,6 +6,7 @@ export const SKIN_PRESETS = Object.freeze({
     label: '기본 웜 앰버',
     accentColor: '#9b4315',
     surfaceTint: '',
+    intensity: 'subtle',
     defaultTheme: 'light',
     radius: 'balanced',
     density: 'comfortable',
@@ -17,6 +18,7 @@ export const SKIN_PRESETS = Object.freeze({
     label: '웜 앰버',
     accentColor: '#c96408',
     surfaceTint: '#f6d59e',
+    intensity: 'subtle',
     defaultTheme: 'light',
     radius: 'balanced',
     density: 'comfortable',
@@ -28,6 +30,7 @@ export const SKIN_PRESETS = Object.freeze({
     label: '오션 브리즈',
     accentColor: '#0284c7',
     surfaceTint: '#c9e9fb',
+    intensity: 'subtle',
     defaultTheme: 'light',
     radius: 'soft',
     density: 'comfortable',
@@ -39,6 +42,7 @@ export const SKIN_PRESETS = Object.freeze({
     label: '포레스트 민트',
     accentColor: '#059669',
     surfaceTint: '#ccefe2',
+    intensity: 'subtle',
     defaultTheme: 'light',
     radius: 'soft',
     density: 'comfortable',
@@ -50,6 +54,7 @@ export const SKIN_PRESETS = Object.freeze({
     label: '베리 로즈',
     accentColor: '#be185d',
     surfaceTint: '#f7d5e4',
+    intensity: 'subtle',
     defaultTheme: 'light',
     radius: 'bubble',
     density: 'airy',
@@ -61,6 +66,7 @@ export const SKIN_PRESETS = Object.freeze({
     label: '바이올렛 나이트',
     accentColor: '#7c3aed',
     surfaceTint: '#d8cef9',
+    intensity: 'subtle',
     defaultTheme: 'dark',
     radius: 'soft',
     density: 'comfortable',
@@ -72,6 +78,7 @@ export const SKIN_PRESETS = Object.freeze({
     label: '모노크롬 잉크',
     accentColor: '#334155',
     surfaceTint: '#dbe2ec',
+    intensity: 'subtle',
     defaultTheme: 'light',
     radius: 'sharp',
     density: 'compact',
@@ -80,6 +87,7 @@ export const SKIN_PRESETS = Object.freeze({
   }),
 });
 
+const SKIN_INTENSITIES = new Set(['subtle', 'vivid']);
 const SKIN_DEFAULT_THEMES = new Set(['light', 'dark', 'system']);
 const SKIN_RADII = new Set(['sharp', 'balanced', 'soft', 'bubble']);
 const SKIN_DENSITIES = new Set(['compact', 'comfortable', 'airy']);
@@ -211,6 +219,9 @@ export function normalizePackSkin(raw = null) {
   const surfaceTint = hasExplicitTint
     ? normalizeHexColor(src.surfaceTint, '')
     : preset.surfaceTint;
+  const intensity = SKIN_INTENSITIES.has(String(src.intensity || '').trim().toLowerCase())
+    ? String(src.intensity).trim().toLowerCase()
+    : preset.intensity;
   const defaultTheme = SKIN_DEFAULT_THEMES.has(String(src.defaultTheme || '').trim().toLowerCase())
     ? String(src.defaultTheme).trim().toLowerCase()
     : preset.defaultTheme;
@@ -231,6 +242,7 @@ export function normalizePackSkin(raw = null) {
     preset: presetKey,
     accentColor,
     surfaceTint,
+    intensity,
     defaultTheme,
     radius,
     density,
@@ -245,6 +257,7 @@ export function isDefaultPackSkin(raw = null) {
   return s.preset === 'default'
     && s.accentColor === d.accentColor
     && s.surfaceTint === d.surfaceTint
+    && s.intensity === d.intensity
     && s.defaultTheme === d.defaultTheme
     && s.radius === d.radius
     && s.density === d.density
@@ -256,18 +269,41 @@ export function resolveAccessibleSkinPalette(raw = null) {
   const skin = normalizePackSkin(raw);
   const accentRgb = hexToRgb(skin.accentColor);
   const tintRgb = skin.surfaceTint ? hexToRgb(skin.surfaceTint) : accentRgb;
+  const isVivid = skin.intensity === 'vivid';
 
-  const pageLight = rgbToHex(...mixRgb([252, 251, 249], tintRgb, skin.surfaceTint ? 0.14 : 0.05));
-  const paperLight = rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.05 : 0.02));
-  const softLight = rgbToHex(...mixRgb([244, 242, 239], tintRgb, skin.surfaceTint ? 0.24 : 0.11));
-  const lineLight = rgbToHex(...mixRgb([214, 209, 202], tintRgb, skin.surfaceTint ? 0.28 : 0.15));
-  const lineSoftLight = rgbToHex(...mixRgb([232, 228, 222], tintRgb, skin.surfaceTint ? 0.22 : 0.11));
+  // "subtle" (default) preserves the neutral warm-paper diary aesthetic (2~4% page/paper tint),
+  // letting accentColor, tabs, badges, icons, radii, spacing, and pastel hero express identity.
+  const pageLight = isVivid
+    ? rgbToHex(...mixRgb([252, 251, 249], tintRgb, skin.surfaceTint ? 0.14 : 0.05))
+    : rgbToHex(...mixRgb([250, 248, 243], tintRgb, skin.surfaceTint ? 0.035 : 0.025));
+  const paperLight = isVivid
+    ? rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.05 : 0.02))
+    : rgbToHex(...mixRgb([255, 254, 252], tintRgb, skin.surfaceTint ? 0.018 : 0.012));
+  const softLight = isVivid
+    ? rgbToHex(...mixRgb([244, 242, 239], tintRgb, skin.surfaceTint ? 0.24 : 0.11))
+    : rgbToHex(...mixRgb([244, 241, 236], tintRgb, skin.surfaceTint ? 0.07 : 0.045));
+  const lineLight = isVivid
+    ? rgbToHex(...mixRgb([214, 209, 202], tintRgb, skin.surfaceTint ? 0.28 : 0.15))
+    : rgbToHex(...mixRgb([216, 211, 203], tintRgb, skin.surfaceTint ? 0.11 : 0.07));
+  const lineSoftLight = isVivid
+    ? rgbToHex(...mixRgb([232, 228, 222], tintRgb, skin.surfaceTint ? 0.22 : 0.11))
+    : rgbToHex(...mixRgb([233, 229, 222], tintRgb, skin.surfaceTint ? 0.08 : 0.05));
 
-  const pageDark = rgbToHex(...mixRgb([18, 23, 33], tintRgb, skin.surfaceTint ? 0.09 : 0.05));
-  const paperDark = rgbToHex(...mixRgb([25, 33, 47], tintRgb, skin.surfaceTint ? 0.10 : 0.06));
-  const softDark = rgbToHex(...mixRgb([36, 46, 63], tintRgb, skin.surfaceTint ? 0.13 : 0.08));
-  const lineDark = rgbToHex(...mixRgb([54, 67, 86], tintRgb, skin.surfaceTint ? 0.14 : 0.08));
-  const lineSoftDark = rgbToHex(...mixRgb([43, 55, 72], tintRgb, skin.surfaceTint ? 0.12 : 0.06));
+  const pageDark = isVivid
+    ? rgbToHex(...mixRgb([18, 23, 33], tintRgb, skin.surfaceTint ? 0.09 : 0.05))
+    : rgbToHex(...mixRgb([19, 23, 31], tintRgb, skin.surfaceTint ? 0.035 : 0.022));
+  const paperDark = isVivid
+    ? rgbToHex(...mixRgb([25, 33, 47], tintRgb, skin.surfaceTint ? 0.10 : 0.06))
+    : rgbToHex(...mixRgb([26, 32, 43], tintRgb, skin.surfaceTint ? 0.04 : 0.028));
+  const softDark = isVivid
+    ? rgbToHex(...mixRgb([36, 46, 63], tintRgb, skin.surfaceTint ? 0.13 : 0.08))
+    : rgbToHex(...mixRgb([36, 44, 58], tintRgb, skin.surfaceTint ? 0.06 : 0.04));
+  const lineDark = isVivid
+    ? rgbToHex(...mixRgb([54, 67, 86], tintRgb, skin.surfaceTint ? 0.14 : 0.08))
+    : rgbToHex(...mixRgb([55, 65, 82], tintRgb, skin.surfaceTint ? 0.07 : 0.045));
+  const lineSoftDark = isVivid
+    ? rgbToHex(...mixRgb([43, 55, 72], tintRgb, skin.surfaceTint ? 0.12 : 0.06))
+    : rgbToHex(...mixRgb([44, 53, 68], tintRgb, skin.surfaceTint ? 0.055 : 0.035));
 
   const accentTextLight = clampColorForContrast(skin.accentColor, [pageLight, paperLight, softLight], { darken: true, minRatio: 4.7 });
   const accentTextDark = clampColorForContrast(skin.accentColor, [pageDark, paperDark, softDark], { darken: false, minRatio: 4.7 });
@@ -279,23 +315,47 @@ export function resolveAccessibleSkinPalette(raw = null) {
   const accentFillDark = clampColorForContrast(skin.accentColor, [paperDark], { darken: false, minRatio: 4.5 });
   const accentOnFillDark = wcagContrastRatio('#141923', accentFillDark) >= wcagContrastRatio('#ffffff', accentFillDark) ? '#141923' : '#ffffff';
 
-  const accentSoftLight = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.16));
-  const accentSoftDark = rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.24));
+  const accentSoftLight = isVivid
+    ? rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.16))
+    : rgbToHex(...mixRgb([255, 254, 252], accentRgb, 0.11));
+  const accentSoftDark = isVivid
+    ? rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.24))
+    : rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.18));
 
-  const heroLightStart = rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.34 : 0.18));
-  const heroLightMid = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.20));
-  const heroLightEnd = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.34));
-  const heroDarkStart = rgbToHex(...mixRgb([20, 28, 42], accentRgb, 0.18));
-  const heroDarkMid = rgbToHex(...mixRgb([28, 37, 54], tintRgb, 0.14));
-  const heroDarkEnd = rgbToHex(...mixRgb([18, 25, 38], accentRgb, 0.24));
+  const heroLightStart = isVivid
+    ? rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.34 : 0.18))
+    : rgbToHex(...mixRgb([255, 254, 252], tintRgb, skin.surfaceTint ? 0.14 : 0.09));
+  const heroLightMid = isVivid
+    ? rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.20))
+    : rgbToHex(...mixRgb([255, 254, 252], accentRgb, 0.09));
+  const heroLightEnd = isVivid
+    ? rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.34))
+    : rgbToHex(...mixRgb([255, 254, 252], accentRgb, 0.16));
+  const heroDarkStart = isVivid
+    ? rgbToHex(...mixRgb([20, 28, 42], accentRgb, 0.18))
+    : rgbToHex(...mixRgb([20, 26, 36], accentRgb, 0.11));
+  const heroDarkMid = isVivid
+    ? rgbToHex(...mixRgb([28, 37, 54], tintRgb, 0.14))
+    : rgbToHex(...mixRgb([26, 33, 45], tintRgb, 0.08));
+  const heroDarkEnd = isVivid
+    ? rgbToHex(...mixRgb([18, 25, 38], accentRgb, 0.24))
+    : rgbToHex(...mixRgb([19, 24, 34], accentRgb, 0.14));
 
   const heroInkLight = wcagContrastRatio('#1f2329', heroLightMid) >= 4.5 ? '#1f2329' : '#111827';
   const heroInkSoftLight = clampColorForContrast('#444b55', [heroLightStart, heroLightMid, heroLightEnd], { darken: true, minRatio: 4.6 });
 
-  const heroWaveLight = rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.24));
-  const heroCloudLight = rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.18 : 0.08));
-  const heroWaveDark = rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.28));
-  const heroCloudDark = rgbToHex(...mixRgb(hexToRgb(softDark), tintRgb, 0.18));
+  const heroWaveLight = isVivid
+    ? rgbToHex(...mixRgb([255, 255, 255], accentRgb, 0.24))
+    : rgbToHex(...mixRgb([255, 254, 252], accentRgb, 0.14));
+  const heroCloudLight = isVivid
+    ? rgbToHex(...mixRgb([255, 255, 255], tintRgb, skin.surfaceTint ? 0.18 : 0.08))
+    : rgbToHex(...mixRgb([255, 254, 252], tintRgb, skin.surfaceTint ? 0.08 : 0.05));
+  const heroWaveDark = isVivid
+    ? rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.28))
+    : rgbToHex(...mixRgb(hexToRgb(paperDark), accentRgb, 0.16));
+  const heroCloudDark = isVivid
+    ? rgbToHex(...mixRgb(hexToRgb(softDark), tintRgb, 0.18))
+    : rgbToHex(...mixRgb(hexToRgb(softDark), tintRgb, 0.10));
 
   const pageLightRgb = hexToRgb(pageLight);
   const paperDarkRgb = hexToRgb(paperDark);
@@ -380,7 +440,7 @@ export function buildSkinTokensCss(raw = null) {
     return '/* Default DAYLINE skin: no overrides applied. */\n';
   }
   const { light, dark, radius, density, skin } = palette;
-  return `/* Generated declarative DAYLINE skin tokens (preset: ${skin.preset}) */
+  return `/* Generated declarative DAYLINE skin tokens (preset: ${skin.preset}, intensity: ${skin.intensity}) */
 :root[data-skin-active="true"] {
   --dl-accent: ${light.accentText};
   --dl-accent-rgb: ${light.accentTextRgb};

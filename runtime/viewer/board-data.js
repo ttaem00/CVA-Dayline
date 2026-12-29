@@ -209,6 +209,7 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   const data = Object.fromEntries(keys.map((key, i) => [key, replies[i].value]));
   const schedule = data.schedule || { events: [], linksByDate: {} };
   const cleanScheduleEvents = coalesceRedundantScheduleEvents(schedule.events || []);
+  const cleanSchedule = { ...schedule, events: cleanScheduleEvents };
   const observations = data.observations || { days: [] };
   const records = data.records?.records || [];
   const items = data.archive?.items || [];
@@ -261,5 +262,5 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
       plans
     };
   }
-  return { days, videos, failures, schedule, records, observations, items, restReady };
+  return { days, videos, failures, schedule: cleanSchedule, records, observations, items, restReady };
 }
