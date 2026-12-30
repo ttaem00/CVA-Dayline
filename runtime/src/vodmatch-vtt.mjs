@@ -2674,10 +2674,25 @@ export async function runVodMatchVtt(workspaceDir, {
         chapterLinks.set(videoId, link);
         return true;
       });
+    const topViewedLongIds = new Set(
+      unmatchedEditsPool
+        .filter((e) => !e.isShort && Number(e.viewCount || 0) > 0)
+        .slice()
+        .sort((a, b) => (Number(b.viewCount || 0) - Number(a.viewCount || 0)) || String(b.publishedOn || '').localeCompare(String(a.publishedOn || '')))
+        .slice(0, 24)
+        .map((e) => e.videoId),
+    );
     const sortByTargetedAndDate = (a, b) => {
       const aTargeted = targetedEditDatesMap.has(a.videoId) ? 1 : 0;
       const bTargeted = targetedEditDatesMap.has(b.videoId) ? 1 : 0;
       if (aTargeted !== bTargeted) return bTargeted - aTargeted;
+      const aTop = topViewedLongIds.has(a.videoId) ? 1 : 0;
+      const bTop = topViewedLongIds.has(b.videoId) ? 1 : 0;
+      if (aTop !== bTop) return bTop - aTop;
+      if (aTop && bTop) {
+        const vDiff = Number(b.viewCount || 0) - Number(a.viewCount || 0);
+        if (vDiff) return vDiff;
+      }
       return String(b.publishedOn || '').localeCompare(String(a.publishedOn || ''));
     };
     const rawUnmatchedLong = unmatchedEditsPool.filter((e) => !e.isShort).sort(sortByTargetedAndDate);
@@ -3267,13 +3282,37 @@ export async function runVodMatchVtt(workspaceDir, {
         if (hasEdit && anySrcPending) return 1;
         return 0;
       };
+      const causal18Sources = (job) => (job?.sources || []).filter((s) => {
+        if (s.isNominated) return true;
+        const lag = dateDiffDays(job.edit.publishedOn, s.date);
+        return lag != null && lag >= 0 && lag <= 18;
+      });
+      const topCausalLongJobs = jobs
+        .filter((j) => !j.edit.isShort && causal18Sources(j).length > 0)
+        .slice()
+        .sort((a, b) =>
+          (Number(b.sources.some((s) => s.isNominated)) - Number(a.sources.some((s) => s.isNominated))) ||
+          (Number(b.edit.viewCount || 0) - Number(a.edit.viewCount || 0)) ||
+          ((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)) ||
+          String(b.edit.publishedOn || '').localeCompare(String(a.edit.publishedOn || '')),
+        )
+        .slice(0, 24);
+      const topCausalEditIdSet = new Set(topCausalLongJobs.map((j) => j.edit.videoId));
+      const viewBucket = (job) => {
+        const v = Number(job.edit.viewCount || 0);
+        return v > 0 ? Math.floor(Math.log2(v)) : 0;
+      };
       // Prioritize longform youtube_edit before youtube_short so Shorts never starve main edits,
-      // then edits with cached VTTs and uncompared nominated replay candidates.
+      // then edits with cached VTTs and uncompared nominated replay candidates, then top-viewed
+      // edits with 0..18d causal full replays.
       jobs.sort((a, b) =>
         (Number(Boolean(a.edit.isShort)) - Number(Boolean(b.edit.isShort))) ||
         (jobScheduleScore(b) - jobScheduleScore(a)) ||
         (Number(b.sources.some(s => s.isNominated)) - Number(a.sources.some(s => s.isNominated))) ||
-        ((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)) ||
+        (Number(topCausalEditIdSet.has(b.edit.videoId)) - Number(topCausalEditIdSet.has(a.edit.videoId))) ||
+        (topCausalEditIdSet.has(a.edit.videoId) && topCausalEditIdSet.has(b.edit.videoId)
+          ? ((Number(b.edit.viewCount || 0) - Number(a.edit.viewCount || 0)) || ((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)))
+          : (((b.sources[0]?.priority || 0) - (a.sources[0]?.priority || 0)) || (viewBucket(b) - viewBucket(a)))) ||
         String(b.edit.publishedOn || '').localeCompare(String(a.edit.publishedOn || '')),
       );
       if (fastYtDlpSweep && !Number.isFinite(recapWindow.maxFetches)) {
@@ -3283,6 +3322,20 @@ export async function runVodMatchVtt(workspaceDir, {
       const maxJobSources = jobs.reduce((m, j) => Math.max(m, j.sources.length), 0);
       const sweepPasses = fastYtDlpSweep ? Math.min(24, Math.max(6, maxJobSources)) : CAPTION_PASSES;
       try {
+        // Stage 0 causal-pair burst: pair top-viewed unlinked longform edits immediately with their
+        // 0..18d causal full-replay VTTs so tight one-touch budgets maximize high-impact edit recall.
+        if (!recapWindow.automatic && limit >= 6) {
+          const pairCap = limit >= 120 ? 4 : 2;
+          for (const job of topCausalLongJobs) {
+            if (!canFetch()) break;
+            if (!await load(job.edit, 'edit')) continue;
+            const c18 = causal18Sources(job).slice(0, pairCap);
+            for (const src of c18) {
+              if (!canFetch()) break;
+              await load(src.replay, 'replay');
+            }
+          }
+        }
         for (let pass = 0; pass < sweepPasses && canFetch(); pass++) {
           for (const {edit, sources, local} of jobs) {
             if (!canFetch()) break;
@@ -3357,21 +3410,28 @@ export async function runVodMatchVtt(workspaceDir, {
           const diff = dateDiffDays(edit.publishedOn, bDate);
           if (diff != null && diff >= 0 && diff <= maxLag) causal.push({ rep, diff });
         }
-        causal.sort((a, b) => a.diff - b.diff);
+        causal.sort((a, b) => (Number(a.diff > 18) - Number(b.diff > 18)) || (a.diff - b.diff));
         for (const { rep } of causal) {
           if (added >= limit) break;
           tryPush(rep);
         }
       };
+      const queueOrderedEdits = unmatchedEdits.slice().sort((a, b) =>
+        (Number(Boolean(a.isShort)) - Number(Boolean(b.isShort))) ||
+        (Number(targetedEditDatesMap.has(b.videoId)) - Number(targetedEditDatesMap.has(a.videoId))) ||
+        (Number(topViewedLongIds.has(b.videoId)) - Number(topViewedLongIds.has(a.videoId))) ||
+        (Number(b.viewCount || 0) - Number(a.viewCount || 0)) ||
+        String(b.publishedOn || '').localeCompare(String(a.publishedOn || '')),
+      );
       // 1) Give already-cached edits their missing candidate replay VTTs first.
-      for (const edit of unmatchedEdits) {
-        if (vttIndex?.has(edit.videoId)) candidateReplaysForEdit(edit, 3);
+      for (const edit of queueOrderedEdits) {
+        if (vttIndex?.has(edit.videoId)) candidateReplaysForEdit(edit, topViewedLongIds.has(edit.videoId) ? 4 : 3);
       }
       // 2) Interleave each uncached edit (long-form before Shorts) with its causal candidate replays.
-      for (const edit of unmatchedEdits) {
+      for (const edit of queueOrderedEdits) {
         if (!vttIndex?.has(edit.videoId)) {
           if (editYtDlp) pushFetch('edit', edit);
-          candidateReplaysForEdit(edit, edit.isShort ? 2 : 3);
+          candidateReplaysForEdit(edit, edit.isShort ? 2 : (topViewedLongIds.has(edit.videoId) ? 4 : 3));
         }
       }
       // 3) Append remaining uncached priority replays.

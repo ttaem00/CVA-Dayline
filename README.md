@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://ttaem.com"><img src="docs/assets/cva-logo.svg" width="220" alt="TTaem CVA 원본 로고" /></a><br />
-  <a href="https://ttaem.com">ttaem.com</a> · <a href="https://ttaem.com/schedule/chamcham2/">실제 운영 레퍼런스 미리보기</a> · <a href="https://github.com/ttaem00/CVA-Loki">CVA-Loki AI 요약 도구</a>
+  <a href="https://ttaem.com">ttaem.com</a> · <a href="https://ttaem.com/schedule/chamcham2/">레퍼런스 1 (기본 스킨)</a> · <a href="https://ttaem.com/schedule/arisa/">레퍼런스 2 (커스텀 스킨 · 정적 배포)</a> · <a href="https://github.com/ttaem00/CVA-Loki">CVA-Loki AI 요약 도구</a>
 </p>
 
 <p align="center">
@@ -44,15 +44,16 @@
 
 기간 탐색에서는 추천 영상을 보거나 ‘기간 전체 영상’으로 전환해 모든 기록을 찾을 수 있습니다. 추천에 필요한 통계가 부족하면 전체 기록과 방송 시간을 먼저 보여 줍니다. 날짜에는 게임 그림이 먼저 보이며 다시보기 링크에는 해당 영상의 썸네일이 표시됩니다.
 
-> **실제 운영 중인 레퍼런스 (`ttaem.com`):** 실제 방송 데이터로 동작하는 5개 화면을 바로 열어 보실 수 있습니다.
+> **실제 운영 중인 레퍼런스 (`ttaem.com`):** 실제 방송 데이터로 동작하는 두 가지 구성(기본 다이어리 스킨 + 프로필 기반 `subtle` 커스텀 스킨 정적 배포)을 바로 열어 보실 수 있습니다.
 >
-> | 화면 | 라이브 예시 링크 | 주요 특징 |
-> | --- | --- | --- |
-> | **월간 방송 달력** | [`ttaem.com/schedule/chamcham2/`](https://ttaem.com/schedule/chamcham2/) | 따뜻한 리디자인 · 주간 일정 · 오늘 티켓 · `달력 구독` 모달 |
-> | **기록 찾기 (검색)** | [`ttaem.com/schedule/chamcham2/?view=search`](https://ttaem.com/schedule/chamcham2/?view=search) | 방송·편집본·쇼츠·다시보기 통합 필터 검색 |
-> | **기간 탐색 · 연말결산** | [`ttaem.com/schedule/chamcham2/period/`](https://ttaem.com/schedule/chamcham2/period/) | 6 KPI · 13개월 키워드 · Top 6 게임 · `#map-events` · `#atlas-spotlight` |
-> | **연간 타임라인** | [`ttaem.com/schedule/chamcham2/timeline/`](https://ttaem.com/schedule/chamcham2/timeline/) | 다중 활동 레인 · 원방송 연결 카드 · `STORY MAP` |
-> | **네이버 카페 대문** | [`ttaem.com/schedule/chamcham2/cafe.html`](https://ttaem.com/schedule/chamcham2/cafe.html) | 네이버 카페 임베드(`frame-ancestors` 허용) 전용 대문 화면 |
+> | 화면 | 기본 다이어리 스킨 (Worker) | 커스텀 스킨 · 정적 배포 (`berry-rose` · `subtle`) | 주요 특징 |
+> | --- | --- | --- | --- |
+> | **월간 방송 달력** | [`예시 1 열기`](https://ttaem.com/schedule/chamcham2/) | [`예시 2 열기`](https://ttaem.com/schedule/arisa/) | 주간 일정 · 오늘 티켓 · `달력 구독` · 채널 스킨 토큰 |
+> | **기록 찾기 (검색)** | [`예시 1 검색`](https://ttaem.com/schedule/chamcham2/?view=search) | [`예시 2 검색`](https://ttaem.com/schedule/arisa/?view=search) | 방송·편집본·쇼츠·다시보기 통합 필터 검색 |
+> | **기간 탐색 · 연말결산** | [`예시 1 기간`](https://ttaem.com/schedule/chamcham2/period/) | [`예시 2 기간`](https://ttaem.com/schedule/arisa/period/) | 6 KPI · 13개월 키워드 · Top 6 게임 · `#map-events` · `#atlas-spotlight` |
+> | **연간 타임라인** | [`예시 1 타임라인`](https://ttaem.com/schedule/chamcham2/timeline/) | [`예시 2 타임라인`](https://ttaem.com/schedule/arisa/timeline/) | 다중 활동 레인 · 원방송 연결 카드 · `STORY MAP` |
+> | **네이버 카페 대문** | [`예시 1 카페`](https://ttaem.com/schedule/chamcham2/cafe.html) | [`예시 2 카페`](https://ttaem.com/schedule/arisa/cafe.html) | 네이버 카페 임베드(`frame-ancestors` 허용) 전용 대문 화면 |
+> | **합방 시간 조율** | [`예시 1 합방`](https://ttaem.com/schedule/chamcham2/meet/) | [`예시 2 합방`](https://ttaem.com/schedule/arisa/meet/) | 드래그 가능 시간 비교 · `.ics` / 달력 연동 |
 
 ---
 

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { exportStaticSite } from '../src/export-static.mjs';
 import { extractAndSaveActivities } from '../src/activity-extractor.mjs';
 import { runVodMatchLite } from '../src/vodmatch-lite.mjs';
 import { recoverPreHistoryDedicatedReplays } from '../src/chzzk-sync.mjs';
@@ -379,5 +381,165 @@ test('Item 5: declarative skin tokens clamp WCAG contrast >= 4.5:1, preserve def
     assert.equal(resetHtml.includes('data-skin-active'), false);
     const info = await getWorkspaceSkin(ws);
     assert.equal(info.active, false);
+  });
+});
+
+test('Item 6: init & export-static emit syntax-valid JS, streamer manifest, clean assets, and omit Studio files', async () => {
+  await withTempWs('manifest-export', async (ws) => {
+    const outDir = join(ws, 'dist-worker');
+    await initWorkspace(ws, {
+      name: '매니페스트테스트',
+      shortName: '매니테스트',
+      slug: 'manifest-test',
+      chzzkChannelId: '44445555666677778888999900001111',
+      provider: 'rss_public',
+    });
+    await applyWorkspaceSkin(ws, { preset: 'berry-rose', intensity: 'subtle' });
+
+    const collectJs = async (dir) => {
+      const files = [];
+      const walk = async (cur) => {
+        for (const entry of await readdir(cur, { withFileTypes: true })) {
+          const full = join(cur, entry.name);
+          if (entry.isDirectory()) {
+            if (entry.name === 'node_modules' || entry.name === 'data') continue;
+            await walk(full);
+          } else if (/\.(?:js|mjs)$/.test(entry.name)) {
+            files.push(full);
+          }
+        }
+      };
+      await walk(dir);
+      return files;
+    };
+
+    const webJsFiles = await collectJs(join(ws, 'web'));
+    assert.ok(webJsFiles.some((f) => f.endsWith('operations.js')), 'operations.js should exist in workspace web dir for syntax check');
+    for (const file of webJsFiles) {
+      execFileSync(process.execPath, ['--check', file]);
+    }
+
+    const forbiddenBrandRe = new RegExp([String.fromCharCode(0xd0ec, 0xd0ec, 0xbc84, 0xb9b0), 'cham' + 'cham2', 'tam' + 'tamburin'].join('|'), 'i');
+    const forbiddenAssets = [
+      'tamb' + 'urin-chzzk.png',
+      'tam' + 'tamburin-app-128.png',
+      'tam' + 'tamburin-app-192.png',
+      'tam' + 'tamburin-app-512.png',
+      'tam' + 'tamburin-hero.png',
+      'tam' + 'tamburin-sticker.png',
+    ];
+    const webManifestRaw = await readFile(join(ws, 'web', 'manifest.webmanifest'), 'utf8');
+    const webManifest = JSON.parse(webManifestRaw);
+    assert.equal(webManifest.name, '매니페스트테스트 일정표');
+    assert.equal(webManifest.start_url, './');
+    assert.equal(webManifest.scope, './');
+    assert.doesNotMatch(webManifestRaw, forbiddenBrandRe);
+
+    for (const forbidden of forbiddenAssets) {
+      assert.equal(existsSync(join(ws, 'web', 'assets', forbidden)), false, `Template asset leaked to web/assets: ${forbidden}`);
+    }
+
+    const exp = await exportStaticSite({
+      workspace: ws,
+      outDir,
+      basePath: '/schedule/manifest-test',
+      omitMetaCsp: true,
+      includePagesHeaders: false,
+      includePublicSeed: false,
+    });
+    assert.equal(exp.ok, true);
+
+    const distManifestRaw = await readFile(join(outDir, 'manifest.webmanifest'), 'utf8');
+    const distManifest = JSON.parse(distManifestRaw);
+    assert.equal(distManifest.name, '매니페스트테스트 일정표');
+    assert.equal(distManifest.start_url, '/schedule/manifest-test/');
+    assert.equal(distManifest.scope, '/schedule/manifest-test/');
+    assert.notEqual(distManifest.theme_color, '#ffb44b', 'Custom skin theme_color must be reflected in manifest');
+    assert.doesNotMatch(distManifestRaw, forbiddenBrandRe);
+
+    for (const studioFile of ['studio-curation-ui.js', 'studio.css', 'studio-client.js', 'quick-plan.js', 'smart-schedule-parser.js', 'operations.js']) {
+      assert.equal(existsSync(join(outDir, studioFile)), false, `Unused Studio file leaked into static export: ${studioFile}`);
+    }
+    assert.equal(existsSync(join(outDir, '_headers')), false);
+    assert.equal(existsSync(join(outDir, 'data', 'public-seed.json.gz')), false);
+    const indexHtml = await readFile(join(outDir, 'index.html'), 'utf8');
+    assert.doesNotMatch(indexHtml, /http-equiv=["']Content-Security-Policy["']/i);
+    for (const file of await collectJs(outDir)) {
+      execFileSync(process.execPath, ['--check', file]);
+    }
+  });
+});
+
+test('Item 7: runRecapCaptions Stage 0 causal-pair prioritizes top-viewed longform edit + 0..18d replay', async () => {
+  await withTempWs('vtt-causal-pair', async (ws) => {
+    const chId = '55556666777788889999000011112222';
+    const ytMain = 'UCItem7TestMain000000001';
+    const ytVod = 'UCItem7TestVod0000000001';
+    await initWorkspace(ws, {
+      name: 'CausalPairTest',
+      slug: 'causal-pair-test',
+      chzzkChannelId: chId,
+      youtubeChannelId: ytMain,
+      youtubeVodChannelId: ytVod,
+      provider: 'rss_public',
+    });
+    const store = await openDaylineStore(ws);
+    try {
+      const insertBroadcast = (idx, day, repId) => {
+        store.sqlite.prepare(
+          `INSERT INTO broadcast_records (source, record_id, local_date, start_at, end_at, ended_ms, title, category, visual_json, details_json, updated_at)
+           VALUES ('collector', ?, ?, ?, ?, ?, ?, 'Game', '{}', '{}', ?)`,
+        ).run(`b${idx}`, day, `${day}T12:00:00+09:00`, `${day}T14:00:00+09:00`, Date.parse(`${day}T14:00:00+09:00`), `방송 ${idx}`, `${day}T14:00:00+09:00`);
+        store.sqlite.prepare(
+          `INSERT INTO dayline_archive_videos (platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status)
+           VALUES ('youtube', ?, ?, ?, ?, ?, ?, '[]', 'youtube_full_replay', 'playable', 'verified_broadcast')`,
+        ).run(repId, ytVod, `다시보기 ${day}`, day, JSON.stringify({ videoId: repId, channelId: ytVod, publishedOn: day, durationSeconds: 7200, playbackStatus: 'playable', matchStatus: 'verified_broadcast' }), `다시보기 ${day}`);
+        store.sqlite.prepare(
+          `INSERT INTO dayline_archive_relations (platform, video_id, local_date, relation, source_url, evidence)
+           VALUES ('youtube', ?, ?, 'broadcast_replay', ?, 'explicit_stated_date')`,
+        ).run(repId, day, `https://www.youtube.com/watch?v=${repId}`);
+      };
+      const insertEdit = (vid, day, views) => {
+        store.sqlite.prepare(
+          `INSERT INTO dayline_archive_videos (platform, video_id, channel_id, title, published_on, metadata_json, search_text, search_fields_json, video_kind, playback_status, match_status)
+           VALUES ('youtube', ?, ?, ?, ?, ?, ?, '[]', 'youtube_edit', 'playable', 'unmatched')`,
+        ).run(vid, ytMain, `편집본 ${vid}`, day, JSON.stringify({ videoId: vid, channelId: ytMain, publishedOn: day, durationSeconds: 600, viewCount: views, playbackStatus: 'playable', matchStatus: 'unmatched' }), `편집본 ${vid}`);
+      };
+
+      // Older high-view edit (10 days after broadcast) + 5 newer low-view edits
+      insertBroadcast(0, '2026-09-10', 'RPTOP000001');
+      insertEdit('EDTOP000001', '2026-09-20', 250000);
+      for (let i = 1; i <= 5; i += 1) {
+        const bDay = `2026-10-0${i}`;
+        const eDay = `2026-10-0${i + 1}`;
+        insertBroadcast(i, bDay, `RPLOW00000${i}`);
+        insertEdit(`EDLOW00000${i}`, eDay, 1200 + i * 10);
+      }
+    } finally {
+      store.close();
+    }
+
+    const fetchedOrder = [];
+    const fakeRunner = {
+      binaryPath: process.execPath,
+      async execFileFn(_bin, args) {
+        const url = args.find((a) => String(a).startsWith('https://')) || '';
+        const id = url.split('v=')[1] || '';
+        fetchedOrder.push(id);
+        return { stdout: '', stderr: '' };
+      },
+    };
+    const res = await runRecapCaptions(ws, {
+      from: '2026-09-01',
+      end: '2026-11-01',
+      nowMs: Date.parse('2026-11-01T00:00:00Z'),
+      automatic: false,
+      resume: false,
+      maxFetches: 6,
+      runner: fakeRunner,
+      fetchFn: async () => new Response('', { status: 200 }),
+    });
+    assert.ok(res.publicAttempts >= 1);
+    assert.equal(fetchedOrder[0], 'EDTOP000001', `Expected top-viewed edit first, got: ${JSON.stringify(fetchedOrder)}`);
   });
 });

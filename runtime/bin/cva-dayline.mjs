@@ -96,7 +96,7 @@ function usage() {
   cva-dayline automation-status --workspace <dir>
   cva-dayline auto-curate --workspace <dir> [--llm auto|codex|claude|gemini] [--skip-sync] [--skip-vodmatch] [--incremental-only] [--max-broadcasts 25] [--max-edits 30] [--youtube-api-key-file <path>] [--export-out <dir>] [--base-path /repo]
   cva-dayline reconcile --workspace <dir> [--months 12] [--llm none|auto|codex|claude|gemini] [--skip-sync] [--no-reverify-locks] [--export-out <dir>] [--base-path /repo]
-  cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink]
+  cva-dayline export-static --workspace <dir> --out <dir> [--base-path /repo] [--baseline-manifest <manifest.json>] [--allow-shrink] [--worker-assets] [--no-compress-images]
   cva-dayline import-live-stats --workspace <dir> --input <stats.csv|json>
   cva-dayline curate-export --workspace <dir> [--incremental | --pack-overview-only] [--after <previous-corpus.json>] [--from YYYY-MM-DD --to YYYY-MM-DD] [--max-broadcasts 25] [--max-edits 30] [--out <corpus.json>]
   cva-dayline curate-apply --workspace <dir> --input <activities.json> [--keep-auto]
@@ -550,12 +550,17 @@ async function main() {
   if (command === 'export-static') {
     const outDir = flags.out || flags.outDir;
     if (!outDir) throw new Error('EXPORT_OUT_DIR_REQUIRED');
+    const workerAssets = actionFlag(flags, 'worker-assets');
     const res = await exportStaticSite({
       workspace,
       outDir,
       basePath: String(flags['base-path'] || ''),
       baselineManifest: String(flags['baseline-manifest'] || ''),
       allowShrink: actionFlag(flags, 'allow-shrink'),
+      omitMetaCsp: workerAssets,
+      includePagesHeaders: !workerAssets,
+      includePublicSeed: !workerAssets,
+      compressImages: !actionFlag(flags, 'no-compress-images'),
     });
     console.log(JSON.stringify(res, null, 2));
     return;

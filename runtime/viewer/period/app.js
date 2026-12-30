@@ -6370,12 +6370,14 @@
       const replayFullLbl=String(linksCfg.replayLabel||streamerMeta.replayLabel||"다시보기").trim()||"다시보기";
       const cafeHref=linksCfg.cafeUrl||streamerMeta.cafeUrl||"";
       const cafeFullLbl=String(linksCfg.cafeLabel||streamerMeta.cafeLabel||"팬카페").trim()||"팬카페";
+      const cleanYtHref=D.externalUrl(ytHref);
+      const cleanReplayHref=D.externalUrl(replayHref);
+      const distinctReplayHref=(cleanReplayHref&&cleanReplayHref!==cleanYtHref)?cleanReplayHref:"";
       const pillSpecs=[
         [chzzkHref,"chzzk","치지직","치지직 채널 (새 탭)"],
         [ytHref,"youtube",compactChannelPillLabel(ytFullLbl,"YouTube"),`${ytFullLbl} (새 탭)`],
-        cafeHref
-          ? [cafeHref,"cafe",compactChannelPillLabel(cafeFullLbl,"팬카페"),`${cafeFullLbl} (새 탭)`]
-          : [replayHref,"youtube",compactChannelPillLabel(replayFullLbl,"다시보기"),`${replayFullLbl} (새 탭)`]
+        [distinctReplayHref,"youtube",compactChannelPillLabel(replayFullLbl,"다시보기"),`${replayFullLbl} (새 탭)`],
+        [cafeHref,"cafe",compactChannelPillLabel(cafeFullLbl,"팬카페"),`${cafeFullLbl} (새 탭)`]
       ].filter(([url])=>Boolean(D.externalUrl(url)));
       if(pillSpecs.length){
         const group=el("div","header-channel-pills");group.id="header-channel-pills";
