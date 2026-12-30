@@ -91,7 +91,7 @@ const chzzkLiveUrl = safeUrl(linksCfg.chzzkUrl) ||
 const youtubeUrl = safeUrl(linksCfg.youtubeUrl);
 const youtubeLabel = linksCfg.youtubeLabel || 'YouTube';
 const replayUrl = safeUrl(linksCfg.replayUrl);
-const replayLabel = linksCfg.replayLabel || '다시보기';
+const replayLabel = linksCfg.replayLabel || '풀 다시보기';
 const cafeUrl = safeUrl(linksCfg.cafeUrl);
 const cafeLabel = linksCfg.cafeLabel || '팬카페';
 
@@ -106,7 +106,7 @@ if (chzzkLiveUrl) {
 if (youtubeUrl) {
   channelItems.push(channelPill(youtubeLabel, youtubeUrl, '<img src="./assets/youtube-icon.png" alt="">'));
 }
-if (replayUrl) {
+if (replayUrl && replayUrl !== youtubeUrl) {
   channelItems.push(channelPill(replayLabel, replayUrl, icon('video')));
 }
 if (!cafe && cafeUrl) {

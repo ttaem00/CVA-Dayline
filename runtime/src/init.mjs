@@ -529,7 +529,77 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
   return out;
 }
 
-export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
+export const TEMPLATE_ONLY_ASSET_FILES = new Set([
+  'PretendardVariable.woff2',
+  'title.svg',
+  'creator-chzzk.png',
+  'creator-sticker.png',
+  'creator-hero.png',
+  'creator-app-128.png',
+  'creator-app-192.png',
+  'creator-app-512.png',
+]);
+
+export function buildWebManifestForPack(pack, { basePath = '', skinPalette = null } = {}) {
+  const streamer = pack?.streamer || {};
+  const name = String(streamer.name || 'Creator').trim() || 'Creator';
+  const shortName = String(streamer.shortName || name).trim() || name;
+  const appTitle = String(streamer.appTitle || `${shortName} 일정`).trim() || `${shortName} 일정`;
+  const cleanBase = String(basePath || streamer.basePath || '').trim().replace(/^\/+|\/+$/g, '');
+  const scopeUrl = cleanBase ? `/${cleanBase}/` : './';
+  const isDark = Boolean(skinPalette?.active && skinPalette.skin?.defaultTheme === 'dark');
+  const themeColor = skinPalette?.active
+    ? ((isDark ? skinPalette.dark?.themeColor : skinPalette.light?.themeColor) || '#ffb44b')
+    : '#ffb44b';
+  const backgroundColor = skinPalette?.active
+    ? ((isDark ? skinPalette.dark?.pageBg : skinPalette.light?.pageBg) || '#fff9f0')
+    : '#fff9f0';
+  const prefix = cleanBase ? `/${cleanBase}/` : './';
+  const icons = [];
+  const rawAvatar = typeof streamer.brandAvatar === 'string' ? streamer.brandAvatar.trim() : '';
+  const avatarRel = rawAvatar.replace(/^\.\//, '');
+  if (
+    avatarRel
+    && !avatarRel.includes('..')
+    && /^(?:images|assets)\/[\w.-]+$/i.test(avatarRel)
+  ) {
+    const baseName = avatarRel.split('/').pop();
+    if (baseName && baseName !== 'cva-logo.svg' && !TEMPLATE_ONLY_ASSET_FILES.has(baseName)) {
+      const ext = baseName.split('.').pop().toLowerCase();
+      const mimeType = ext === 'svg'
+        ? 'image/svg+xml'
+        : ext === 'webp'
+          ? 'image/webp'
+          : (ext === 'jpg' || ext === 'jpeg')
+            ? 'image/jpeg'
+            : 'image/png';
+      icons.push({
+        src: `${prefix}${avatarRel}`,
+        sizes: ext === 'svg' ? 'any' : '192x192',
+        type: mimeType,
+        purpose: 'any',
+      });
+    }
+  }
+  icons.push({
+    src: `${prefix}assets/cva-logo.svg`,
+    sizes: 'any',
+    type: 'image/svg+xml',
+    purpose: 'any',
+  });
+  return JSON.stringify({
+    name: `${name} 일정표`,
+    short_name: appTitle,
+    start_url: scopeUrl,
+    scope: scopeUrl,
+    display: 'standalone',
+    background_color: backgroundColor,
+    theme_color: themeColor,
+    icons,
+  }, null, 2) + '\n';
+}
+
+export function rewriteViewerScriptForPack(relPosix, sourceText, pack, { basePath = '', skinPalette = null } = {}) {
   const streamer = pack?.streamer || {};
   const name = streamer.name || 'Creator';
   const shortName = streamer.shortName || name;
@@ -549,7 +619,10 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
     out = out
       .replace(/export const CHANNEL = '[^']*';/, `export const CHANNEL = ${JSON.stringify(chzzkChannelId)};`)
       .replace(/export const BASE = '[^']*';/, `export const BASE = '';`)
-      .replace(/(?:raw\.streamer!=='Creator'|if\(raw\?\.schema!==SCHEMA\s*\|\|\s*false)/, `if(raw?.schema!==SCHEMA || raw.streamer!==${JSON.stringify(name)}`)
+      .replace(
+        /(if\(raw\?\.schema!==SCHEMA\s*\|\|\s*)(?:if\(raw\?\.schema!==SCHEMA\s*\|\|\s*)?(?:raw\.streamer!==(?:'[^']*'|"[^"]*")|false)/,
+        `$1raw.streamer!==${JSON.stringify(name)}`,
+      )
       .replace("location.origin==='https://ttaem.com'", 'false')
       .replaceAll('', '');
   } else if (relPosix === 'schedule-model.js') {
@@ -586,8 +659,8 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll('', '')
       .replaceAll(`"${DEFAULT_TEMPLATE_ID}"`, JSON.stringify(chzzkChannelId || 'streamer-channel'))
       .replace(/\[\/(?:reserved1|reserved2)\/,\s*["'](?:picta2|bongfarm)["']\],?/g, '')
-      .replaceAll('cva-logo.svg', 'cva-logo.svg')
-      .replaceAll('cva-logo.svg', 'cva-logo.svg')
+      .replaceAll('creator-hero.png', 'cva-logo.svg')
+      .replaceAll('creator-sticker.png', 'cva-logo.svg')
       .replaceAll('creator-notification-test', `${slug}-notification-test`)
       .replaceAll('creator-notification-test', `${slug}-notification-test`)
       .replaceAll('Creator', shortName);
@@ -627,18 +700,18 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       .replaceAll('"cva-dayline-theme"', JSON.stringify(themeKey));
   } else if (relPosix === 'style.css') {
     out = out
-      .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg')
-      .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg');
+      .replaceAll('./assets/creator-hero.png', './assets/cva-logo.svg')
+      .replaceAll('./assets/creator-sticker.png', './assets/cva-logo.svg');
   } else if (relPosix === 'sw.js') {
     out = out
       .replaceAll("'./'", "'./'")
       .replaceAll('./assets/', './assets/')
-      .replaceAll('cva-logo.svg', 'cva-logo.svg')
-      .replaceAll('cva-logo.svg', 'cva-logo.svg')
+      .replaceAll('creator-sticker.png', 'cva-logo.svg')
+      .replaceAll('creator-hero.png', 'cva-logo.svg')
       .replaceAll(`https://chzzk.naver.com/live/${DEFAULT_TEMPLATE_ID}`, chzzkChannelId ? `https://chzzk.naver.com/live/${chzzkChannelId}` : 'https://chzzk.naver.com/')
       .replaceAll('"Creator 일정"', JSON.stringify(`${shortName} 일정`))
       .replaceAll('"Creator 일정"', JSON.stringify(`${shortName} 일정`))
-      .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg');
+      .replaceAll('./assets/creator-hero.png', './assets/cva-logo.svg');
   } else if (relPosix === 'app.js') {
     out = out
       .replace('!rawPackBase ? ""', '!rawPackBase ? ""')
@@ -647,7 +720,7 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
         'const BASE = (pack.basePath && pack.basePath !== "/" ? pack.basePath : "").replace(/\\/+$/, "");',
       )
       .replaceAll("'Creator 일정 · 알림 테스트'", "((pack.shortName || pack.name || 'Creator') + ' 일정 · 알림 테스트')")
-      .replaceAll("'/assets/cva-logo.svg'", "'/assets/cva-logo.svg'")
+      .replaceAll("'/assets/creator-hero.png'", "'/assets/cva-logo.svg'")
       .replaceAll("'creator-notification-test'", "((pack.slug || 'creator') + '-notification-test')");
   } else if (relPosix === 'content.js') {
     out = out
@@ -655,7 +728,7 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
         "const ASSETS = './assets/';",
         "const ASSETS = (typeof location !== 'undefined' && /\\/(?:admin|studio|period|timeline|meet|collab)(?:\\/|$)/.test(location.pathname || '')) ? '../assets/' : './assets/';",
       )
-      .replaceAll('cva-logo.svg', 'cva-logo.svg')
+      .replaceAll('creator-hero.png', 'cva-logo.svg')
       .replace(/,\s*artwork:\{imageId:'[^']+',[\s\S]*?sourceUrl:'[^']+'\}/g, '')
       .replaceAll('', '')
       .replaceAll(
@@ -664,22 +737,14 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack) {
       )
       .replaceAll("'./'", "'./'");
   } else if (relPosix === 'manifest.webmanifest') {
-    out = out
-      .replace(new RegExp(DEFAULT_TEMPLATE_NAME + '|' + DEFAULT_TEMPLATE_SHORT, 'g'), () => name)
-      .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg')
-      .replaceAll('./assets/cva-logo.svg', './assets/cva-logo.svg')
-      .replaceAll('./', './')
-      .replaceAll('__DAYLINE_TEMPLATE_SLUG__', slug)
-      .replaceAll('cva-logo.svg', 'cva-logo.svg')
-      .replaceAll('cva-logo.svg', 'cva-logo.svg')
-      .replace('"sizes": "900x900",\n    "type": "image/png"', '"sizes": "any",\n    "type": "image/svg+xml"');
+    out = buildWebManifestForPack(pack, { basePath, skinPalette });
   }
   return out;
 }
 
 async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath, channelPackLib }, dstDir, pack, { basePath = '', dataMode = 'local-api' } = {}) {
   const SKIP_DIRS = new Set(['admin', 'collab', 'channel-pack', 'masks']);
-  const SKIP_FILES = new Set(['PretendardVariable.woff2', 'title.svg']);
+  const SKIP_FILES = TEMPLATE_ONLY_ASSET_FILES;
   const skinPalette = channelPackLib?.resolveAccessibleSkinPalette ? channelPackLib.resolveAccessibleSkinPalette(pack?.skin || null) : null;
   const skinCssHash = channelPackLib?.buildSkinTokensCss
     ? createHash('sha256').update(channelPackLib.buildSkinTokensCss(pack?.skin || null)).digest('hex').slice(0, 10)
@@ -721,7 +786,7 @@ async function copyFilteredViewerTree({ viewerTemplateDir: srcDir, cvaLogoPath, 
         entry.name === 'manifest.webmanifest'
       ) {
         const code = await readFile(fullSrc, 'utf8');
-        const rewritten = rewriteViewerScriptForPack(rel, code, pack);
+        const rewritten = rewriteViewerScriptForPack(rel, code, pack, { basePath, skinPalette });
         await writeFile(target, rewritten, 'utf8');
       } else {
         await copyFile(fullSrc, target);
@@ -795,7 +860,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
   const skinCss = engine.channelPackLib.buildSkinTokensCss ? engine.channelPackLib.buildSkinTokensCss(pack.skin || null) : '/* Default DAYLINE skin: no overrides applied. */\n';
   const skinCssHash = createHash('sha256').update(skinCss).digest('hex').slice(0, 10);
   const preserveSkipDirs = new Set(['admin', 'collab', 'channel-pack', 'images', 'cafe-merch', 'data', 'masks']);
-  const SKIP_FILES = new Set(['PretendardVariable.woff2', 'title.svg']);
+  const SKIP_FILES = TEMPLATE_ONLY_ASSET_FILES;
   const cvaLogoPath = engine.layout.cvaLogoPath;
   const copyInPlace = async (dir) => {
     const entries = await readdir(dir, { withFileTypes: true });
@@ -817,7 +882,7 @@ export async function syncWorkspaceViewerAssets(workspaceDir, { rootDir } = {}) 
         await writeFile(target, rewriteViewerHtmlForPack(html, { pack, dataMode: 'local-api', basePath: '', isRootIndex: rel === 'index.html', isCafePage: rel === 'cafe.html', skinPalette, skinCssHash }), 'utf8');
       } else if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs') || entry.name.endsWith('.css') || entry.name === 'manifest.webmanifest') {
         const code = await readFile(fullSrc, 'utf8');
-        await writeFile(target, rewriteViewerScriptForPack(rel, code, pack), 'utf8');
+        await writeFile(target, rewriteViewerScriptForPack(rel, code, pack, { basePath: '', skinPalette }), 'utf8');
       } else {
         await copyFile(fullSrc, target);
       }

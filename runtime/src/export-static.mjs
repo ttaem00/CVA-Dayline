@@ -1,16 +1,25 @@
 import { recordGameLabel, withReviewedGames } from './game-evidence.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { officialReplayHints } from './vodmatch-lite.mjs';
 import { toKstDate } from './chzzk-sync.mjs';
-import { loadSharedEngine } from './deps.mjs';
-import { setOrInsertMetaTag, syncWorkspaceViewerAssets, writeChannelPackFiles } from './init.mjs';
+import { loadSharedEngine, resolveRuntimeLayout } from './deps.mjs';
+import {
+  TEMPLATE_ONLY_ASSET_FILES,
+  buildWebManifestForPack,
+  setOrInsertMetaTag,
+  syncWorkspaceViewerAssets,
+  writeChannelPackFiles,
+} from './init.mjs';
 import { hashWithdrawnKey, openDaylineStore, resolveWorkspacePaths } from './store.mjs';
-import { coalesceRedundantScheduleEvents } from '../viewer/plan-view.js';
+const { coalesceRedundantScheduleEvents } = await import(
+  pathToFileURL(join(resolveRuntimeLayout().viewerTemplateDir, 'plan-view.js')).href,
+);
 
 const HEAD_BOOT_CSP_HASH = "'sha256-qVPwHZhmnvu2C+6Lt0ckm+diNnOsGxhEFFc/zFDPU58='";
 const STATIC_CSP = `default-src 'self'; script-src 'self' ${HEAD_BOOT_CSP_HASH}; style-src 'self'; img-src 'self' https://*.ytimg.com https://i.ytimg.com https://i1.ytimg.com https://i2.ytimg.com https://i3.ytimg.com https://i4.ytimg.com https://*.pstatic.net https://nng-phinf.pstatic.net https://video-phinf.pstatic.net https://ssl.pstatic.net https://livecloud-thumb.akamaized.net data:; font-src 'self'; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com; object-src 'none'; base-uri 'none';`;
@@ -104,14 +113,17 @@ function publicSeedRecords(rows, withdrawnKeys, engine) {
   return records;
 }
 
-function injectStaticMetaAndCsp(html, basePath) {
+function injectStaticMetaAndCsp(html, basePath, { omitMetaCsp = false } = {}) {
   let out = setOrInsertMetaTag(String(html || ''), 'dayline-data-mode', 'static-json');
   out = setOrInsertMetaTag(out, 'dayline-base-path', basePath);
   out = setOrInsertMetaTag(out, 'dayline-viewer-only', 'true');
+  const cspRe = /\s*<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i;
+  if (omitMetaCsp) {
+    return out.replace(cspRe, '');
+  }
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${STATIC_CSP}">`;
-  const cspRe = /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>/i;
   if (cspRe.test(out)) {
-    out = out.replace(cspRe, cspTag);
+    out = out.replace(cspRe, () => `\n  ${cspTag}`);
   } else {
     out = out.replace(/<\/head>/i, `  ${cspTag}\n</head>`);
   }
@@ -293,7 +305,67 @@ function filterPayloadTombstones(payload, withdrawnKeys) {
   };
 }
 
-async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
+const STUDIO_ONLY_ROOT_FILES = new Set([
+  'studio.css',
+  'studio-curation-ui.js',
+  'studio-client.js',
+  'quick-plan.js',
+  'smart-schedule-parser.js',
+  'operations.js',
+]);
+
+async function loadOptionalSharp(engine) {
+  try {
+    const mod = await import('sharp');
+    if (typeof mod?.default === 'function') return mod.default;
+    if (typeof mod === 'function') return mod;
+  } catch {}
+  const roots = [process.cwd()];
+  if (engine?.layout?.viewerTemplateDir) {
+    roots.push(resolve(engine.layout.viewerTemplateDir, '../../..'));
+  }
+  for (const base of roots) {
+    try {
+      const req = createRequire(join(base, 'package.json'));
+      const mod = req('sharp');
+      if (typeof mod === 'function') return mod;
+      if (typeof mod?.default === 'function') return mod.default;
+    } catch {}
+  }
+  return null;
+}
+
+async function compressStagingImages(imagesDir, engine, { minBytes = 80 * 1024 } = {}) {
+  if (!existsSync(imagesDir)) return { compressed: 0, savedBytes: 0, available: false };
+  const sharp = await loadOptionalSharp(engine);
+  if (!sharp) return { compressed: 0, savedBytes: 0, available: false };
+  let compressed = 0;
+  let savedBytes = 0;
+  const entries = await readdir(imagesDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.png$/i.test(entry.name)) continue;
+    const full = join(imagesDir, entry.name);
+    const st = await stat(full).catch(() => null);
+    if (!st || st.size <= minBytes) continue;
+    try {
+      const rawBuf = await readFile(full);
+      const nextBuf = await sharp(rawBuf)
+        .resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true })
+        .png({ palette: true, quality: 82, compressionLevel: 9, effort: 8 })
+        .toBuffer();
+      if (nextBuf && nextBuf.length > 0 && nextBuf.length < rawBuf.length) {
+        await writeFile(full, nextBuf);
+        compressed += 1;
+        savedBytes += (rawBuf.length - nextBuf.length);
+      }
+    } catch {
+      // Leave original PNG untouched on decode/compress failure.
+    }
+  }
+  return { compressed, savedBytes, available: true };
+}
+
+async function copyStaticViewerTree(srcWebDir, stagingDir, basePath, { omitMetaCsp = false, referencedAssetNames = new Set() } = {}) {
   async function walk(curSrc) {
     const entries = await readdir(curSrc, { withFileTypes: true });
     for (const entry of entries) {
@@ -307,12 +379,13 @@ async function copyStaticViewerTree(srcWebDir, stagingDir, basePath) {
       }
       // Rebuild runtime configuration from the canonical public fields below.
       if (/^channel-pack\/(?:streamer\.config\.json|taxonomy\.json|curation-overrides\.json|scoring-profile\.json|browser-pack\.js|pack-data\.js)$/.test(rel)) continue;
-      if (['studio.css', 'studio-curation-ui.js', 'studio-client.js', 'quick-plan.js'].includes(entry.name)) continue;
+      if (!rel.includes('/') && STUDIO_ONLY_ROOT_FILES.has(entry.name)) continue;
+      if (TEMPLATE_ONLY_ASSET_FILES.has(entry.name) && !referencedAssetNames.has(entry.name)) continue;
       const target = join(stagingDir, rel);
       await mkdir(dirname(target), { recursive: true });
       if (entry.name.endsWith('.html')) {
         const html = await readFile(fullSrc, 'utf8');
-        let injected = injectStaticMetaAndCsp(html, basePath);
+        let injected = injectStaticMetaAndCsp(html, basePath, { omitMetaCsp });
         if (rel === 'meet/index.html') {
           injected = injected.replace("connect-src 'self'", "connect-src 'self' https:");
         }
@@ -651,6 +724,10 @@ export async function exportStaticSite({
   rootDir = undefined,
   baselineManifest = '',
   allowShrink = false,
+  omitMetaCsp = false,
+  includePagesHeaders = true,
+  includePublicSeed = true,
+  compressImages = true,
 } = {}) {
   const paths = resolveWorkspacePaths(workspace);
   const engine = await loadSharedEngine(rootDir);
@@ -694,14 +771,30 @@ export async function exportStaticSite({
 
     await syncWorkspaceViewerAssets(paths.root, { rootDir }).catch(() => {});
     await mkdir(stagingDir, { recursive: true });
+    const referencedAssetNames = new Set();
+    const rawAvatar = String(channelPack?.streamer?.brandAvatar || '').trim();
+    if (rawAvatar) referencedAssetNames.add(rawAvatar.split('/').pop());
+    const rawSticker = String(channelPack?.streamer?.heroSticker || '').trim();
+    if (rawSticker) referencedAssetNames.add(rawSticker.split('/').pop());
     if (existsSync(paths.webDir)) {
-      await copyStaticViewerTree(paths.webDir, stagingDir, normalizedBase);
+      await copyStaticViewerTree(paths.webDir, stagingDir, normalizedBase, { omitMetaCsp, referencedAssetNames });
     }
 
     channelPack = await withReviewedGames(store, channelPack);
     const publicPack = engine.channelPackLib.publicChannelPack(channelPack);
     if (meetServiceUrl) publicPack.streamer.meetServiceUrl = meetServiceUrl;
     await writeChannelPackFiles([join(stagingDir, 'channel-pack')], publicPack);
+    const skinPalette = engine.channelPackLib?.resolveAccessibleSkinPalette
+      ? engine.channelPackLib.resolveAccessibleSkinPalette(publicPack?.skin || null)
+      : null;
+    await writeFile(
+      join(stagingDir, 'manifest.webmanifest'),
+      buildWebManifestForPack(publicPack, { basePath: normalizedBase, skinPalette }),
+      'utf8',
+    );
+    const imageCompression = compressImages
+      ? await compressStagingImages(join(stagingDir, 'images'), engine)
+      : { compressed: 0, savedBytes: 0, available: false };
 
     const dataDir = join(stagingDir, 'data');
     const recordsDir = join(dataDir, 'records');
@@ -1020,7 +1113,9 @@ export async function exportStaticSite({
       '  Cache-Control: public, max-age=300',
       '',
     ].join('\n');
-    await writeFile(join(stagingDir, '_headers'), headersContent, 'utf8');
+    if (includePagesHeaders) {
+      await writeFile(join(stagingDir, '_headers'), headersContent, 'utf8');
+    }
 
     // 7. Write sanitized gzipped public-seed.json.gz (0-secret, non-withdrawn SQLite snapshot for CI hydration).
     const [
@@ -1146,8 +1241,10 @@ export async function exportStaticSite({
     };
     checkPublication(baseline, publicSeed, withdrawnKeys, seedRecords || []);
     const seedGz = gzipSync(Buffer.from(JSON.stringify(publicSeed), 'utf8'));
-    await writeFile(join(dataDir, 'public-seed.json.gz'), seedGz);
-    writtenFiles['data/public-seed.json.gz'] = sha256Hex(seedGz);
+    if (includePublicSeed) {
+      await writeFile(join(dataDir, 'public-seed.json.gz'), seedGz);
+      writtenFiles['data/public-seed.json.gz'] = sha256Hex(seedGz);
+    }
 
     // 8. Write atomic manifest.json LAST matching DaylineDataSource shards contract.
     const corpusRevision = await engine.discoveryStore.computeCorpusRevision(store.DB);
@@ -1189,6 +1286,7 @@ export async function exportStaticSite({
       ok: true,
       outDir: targetOutDir,
       basePath: normalizedBase,
+      imageCompression,
       manifest,
     };
   } catch (error) {
