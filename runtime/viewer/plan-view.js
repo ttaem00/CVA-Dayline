@@ -1,3 +1,9 @@
+import { adjacentObservedDays as findEdges, isObservedDay, observedDates } from './observed-days.js';
+
+export function adjacentObservedDays(month, outcomes, loadMonth, today=kstDate(), onlyDate=null) {
+  return findEdges(month, outcomes, loadMonth, today, onlyDate);
+}
+
 import { kstTodayDate as kstDate, addDaysIso } from './kst-date.js';
 
 export { kstDate };
@@ -52,7 +58,7 @@ export function pastDayOutcome(events, records, date, today = kstDate(), observa
   let restDetails;
   if(confirmedOff)restDetails='휴방 공지가 확인됐어요.';
   else if(observation?.status==='observed_off')restDetails='정상 관측에서 이날 시작한 방송이 없었어요.';
-  else if(showEmptyPastRest)
+  else if(showEmptyPastRest && (!observation || isObservedDay(observation)))
     restDetails='확인한 자료에 이 날짜의 방송 시작 기록이 없어 휴방으로 표시했어요.';
   if(restDetails)return {status:'off',label:'휴방',details:restDetails,overnight};
 
@@ -63,10 +69,11 @@ export function pastDayOutcome(events, records, date, today = kstDate(), observa
 }
 
 export function observedDateRange(outcomes) {
-  const dates=Object.keys(outcomes||{}).sort();
-  const firstRecordedDate=dates.find(date=>outcomes[date]?.firstRecordedDate===date);
+  const dates=observedDates(outcomes);
+  const firstRecordedDate=Object.keys(outcomes||{}).find(date=>outcomes[date]?.firstRecordedDate===date);
+
   if(!firstRecordedDate && dates.length<2)return null;
-  return {first:dates[0],last:dates.at(-1),...(firstRecordedDate ? {firstRecordedDate} : {})};
+  return {first:dates[0],last:dates.at(-1),observed:dates,...(firstRecordedDate ? {firstRecordedDate} : {})};
 }
 
 const kstClock = new Intl.DateTimeFormat('en-GB', {
@@ -127,7 +134,7 @@ export function projectDayOutcome(events, dayRecords, date, monthRecords, observ
   });
   const outcome=pastDayOutcome(events,dayRecords,date,today,observation,{
     replayStarted,hasCarryover:overnightRecords.length>0,
-    showEmptyPastRest:!evidenceOnly && restReady && Boolean(events.length || observation || overnightRecords.length ||
+    showEmptyPastRest:!evidenceOnly && restReady && Boolean(observation || overnightRecords.length ||
       (restRange && date>restRange.first && date<restRange.last))
   });
   // Do not turn an upload, a failed fetch or an empty archive into confirmed time off.
@@ -138,7 +145,8 @@ export function projectDayOutcome(events, dayRecords, date, monthRecords, observ
       return {...context,status:'replay_hint',label:'다시보기',details:'다시보기 정보에 이날이 방송일로 표시돼 있어요. 원방송 시각은 확인되지 않았어요.'};
     }
     const uploaded=links.some(link=>link.kind==='youtube' && link.relation==='upload');
-    const nearStart=offset=>monthRecords.some(record=>record.date===addDaysIso(date,offset));
+    const nearStart=offset=>monthRecords.some(record=>record.date===addDaysIso(date,offset)) ||
+      restRange?.observed?.includes(addDaysIso(date,offset));
     const before=nearStart(-1) || nearStart(-2);
     const after=nearStart(1)||nearStart(2);
     // A short gap bounded by broadcast records is a suggestion, never an observation.

@@ -1,3 +1,6 @@
+import {
+  activityMentionOnly, attachExactActivityReplays, collectDeterministicActivityMemberships, normActivityToken,
+} from '../engine/activity-memberships.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -432,9 +435,9 @@ export async function extractAndSaveActivities(store, {
          FROM broadcast_records WHERE local_date IS NOT NULL ORDER BY local_date ASC, start_at ASC`
       ).all(),
       store.DB.prepare(
-        `SELECT platform, video_id, title, published_on, video_kind, metadata_json
+        `SELECT platform, video_id, title, published_on, video_kind, metadata_json, playback_status, match_status
          FROM dayline_archive_videos
-         WHERE platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_full_replay')
+         WHERE ((platform = 'youtube' AND video_kind IN ('youtube_edit', 'youtube_full_replay')) OR platform = 'chzzk')
            AND COALESCE(playback_status, '') <> 'withdrawn'
            AND COALESCE(json_extract(metadata_json, '$.withdrawn'), 0) <> 1`
       ).all(),
@@ -487,19 +490,27 @@ export async function extractAndSaveActivities(store, {
       }
     }
 
-  const allBroadcasts = (recordRows || []).map((r) => {
+  const replays = (videoRows || []).filter(v => v.platform === 'chzzk').map(v => {
+    const meta = JSON.parse(v.metadata_json || '{}');
+    return { ...meta, videoId: v.video_id, platform: v.platform, title: v.title,
+      playbackStatus: v.playback_status, matchStatus: v.match_status };
+  });
+  const allBroadcasts = attachExactActivityReplays((recordRows || []).map((r) => {
     let details = {};
     try { details = JSON.parse(r.details_json || '{}'); } catch { details = {}; }
     const changes = broadcastChanges(r, details);
+    const broadcastKey = resolveRecordBroadcastKey(r);
     return {
-      broadcastKey: resolveRecordBroadcastKey(r),
+      broadcastKey, id: broadcastKey, broadcastDate: r.local_date,
+      startedAt: r.start_at, durationSeconds: (Date.parse(r.end_at) - Date.parse(r.start_at)) / 1000,
+      withdrawn: details.withdrawn, managerLocked: details.managerLocked,
       date: r.local_date,
       title: String(r.title || ''),
       category: String(r.category || ''),
       durationSec: (Date.parse(r.end_at) - Date.parse(r.start_at)) / 1000,
       changes,
     };
-  });
+  }), replays);
   // Preserve baseline curation: incremental sync only runs auto extraction on broadcasts AFTER curatedThroughDate.
   const broadcasts = curatedThroughDate
     ? allBroadcasts.filter((b) => b.date > curatedThroughDate)
@@ -551,6 +562,7 @@ export async function extractAndSaveActivities(store, {
     }
   }
   for (const v of videoRows || []) {
+    if (v.platform !== 'youtube') continue;
     for (const m of String(v.title || '').matchAll(/[\[【]([^\]】]{2,36})[\]】]/g)) {
       const tag = cleanBracketTag(m[1], streamerNames);
       if (!tag) continue;
@@ -646,11 +658,14 @@ export async function extractAndSaveActivities(store, {
   // Pass 3: Collab broadcasts (grouped by recurring series/game if >=2 dates, plus consolidated general collab if >=2)
   const collabBroadcasts = [];
   for (const b of broadcasts) {
-    const partners = extractParenthesizedPartners(b.title);
-    const hasCollabCue = partners.length > 0 || COLLAB_RE.test(b.title);
-    if (!hasCollabCue) continue;
-    if (SPECTATING_RE.test(b.title) || (PRACTICE_RE.test(b.title) && isTournamentText(b.title))) continue;
-    collabBroadcasts.push({ b, partners });
+    if (b.withdrawn || b.managerLocked) continue;
+    const parts = [b, ...b.changes.filter(c => c.startOffsetSec !== null), { title: b.activityReplayTitle }];
+    const cue = parts.find(({ title: t }) => t && !activityMentionOnly(normActivityToken(t), false)
+      && !SPECTATING_RE.test(t) && !(PRACTICE_RE.test(t) && isTournamentText(t))
+      && (COLLAB_RE.test(t) || extractParenthesizedPartners(t).length));
+    if (!cue) continue;
+    const part = { ...b, title: cue.title, category: cue.category || 'talk' };
+    collabBroadcasts.push({ b: part, partners: extractParenthesizedPartners(cue.title) });
   }
   const collabByCat = new Map();
   for (const item of collabBroadcasts) {
@@ -918,6 +933,22 @@ export async function extractAndSaveActivities(store, {
     }
   }
 
+  // Only extend automatic groups. Curated memberships and official date windows stay untouched.
+  const groups = [...splitClusters.values()].filter(c => !protectedIds.has(c.id)
+    && ['collab', 'tournament', 'server', 'watchparty'].includes(c.type));
+  const byKey = new Map(broadcasts.map(b => [b.broadcastKey, b]));
+  const taxonomy = paths && await readJsonFileSafe(join(paths.channelPackDir, 'taxonomy.json'));
+  const continuations = collectDeterministicActivityMemberships({
+    broadcasts: broadcasts.map(b => ({ ...b, changes: b.changes.filter(ch => ch.startOffsetSec !== null) })),
+    events: groups.map(c => ({ id: c.id, title: c.title, activityType: c.type,
+      aliases: c.type === 'collab' ? [] : [...c.aliases], dates: [...c.members.values()].map(m => m.date) })),
+    activityAliases: taxonomy?.activityAliases || {}, nowIso,
+  });
+  for (const match of continuations) {
+    const c = splitClusters.get(match.activityId);
+    if (c) addBroadcastMember(c, byKey.get(match.broadcastKey), match.evidence);
+  }
+
   // Filter final clusters: require >=1 member, omit protectedIds and clusters already covered across ANY activity type
   const isSupersededByProtected = (cluster) => {
     if (protectedIds.has(cluster.id)) return true;
@@ -988,7 +1019,9 @@ export async function extractAndSaveActivities(store, {
         nowIso,
       ));
 
-      statements.push(store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(c.id));
+      statements.push(curatedThroughDate
+        ? store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ? AND local_date > ?').bind(c.id, curatedThroughDate)
+        : store.DB.prepare('DELETE FROM dayline_activity_memberships WHERE activity_id = ?').bind(c.id));
       for (const m of c.members.values()) {
         statements.push(store.DB.prepare(`
           INSERT INTO dayline_activity_memberships
