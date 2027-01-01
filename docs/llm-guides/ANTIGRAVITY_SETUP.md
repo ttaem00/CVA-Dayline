@@ -1,8 +1,8 @@
-# Antigravity에서 CVA-Dayline 1.2.0 시작하기
+# Antigravity에서 CVA-Dayline 1.2.1 시작하기
 
 ## 채널 주소로 1년 결산 열기
 
-> 이 폴더의 CVA-Dayline 1.2.0으로 최근 1년 방송 달력을 만들어 줘.
+> 이 폴더의 CVA-Dayline 1.2.1으로 최근 1년 방송 달력을 만들어 줘.
 > 치지직 [채널 주소], 유튜브 편집본 [채널 주소], 유튜브 다시보기 [있으면 채널 주소].
 > 지금 대화에서 자막을 받기 전에 편집본 제목과 설명을 1년치 전체 방송 제목·변경 이력과 비교해 원방송을 연결하고, 대회·서버·합방·같이보기·스토리(`#map-events`) 분류까지 첫 회에 함께 정리해 줘. 다른 모델이나 유료 API는 쓰지 마. 달력·카페 대문·기간 탐색·타임라인과 달력 구독을 열어 준 다음 Windows 달력 설치와 자동 갱신 등록을 각각 물어봐.
 
@@ -12,7 +12,7 @@
 
 ## 플러그인 연결하기 (선택)
 
-처음이라면 [공식 배포본](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.2.0)을 준비하세요. 설치된 도구의 버전과 권한에 따라 명령이 달라질 수 있습니다. 플러그인 연결 없이도 아래 직접 실행 방법을 쓸 수 있습니다.
+처음이라면 [공식 배포본](https://github.com/ttaem00/CVA-Dayline/releases/tag/v1.2.1)을 준비하세요. 설치된 도구의 버전과 권한에 따라 명령이 달라질 수 있습니다. 플러그인 연결 없이도 아래 직접 실행 방법을 쓸 수 있습니다.
 
 Windows에서는 `.\dayline.ps1`이 패키지를 검사하고 필요한 Node.js를 준비합니다. 다른 환경에서는 Node.js 22.13 이상과 npm, Python 3.10 이상을 준비하고 `python verify_release.py` 결과가 `PASS`인지 확인하세요. 플러그인을 등록하려면 아래 [Antigravity 연결 방법](https://antigravity.google/docs/plugins/)을 따르세요. `npm install`은 필요 없습니다.
 

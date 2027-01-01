@@ -1,3 +1,4 @@
+@view-transition { navigation: auto; }
 /* Local pointer feedback and related calendar, search, range and map controls. */
 .dl-echo {
   position:fixed;z-index:2147483640;width:86px;height:72px;pointer-events:none;
