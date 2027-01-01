@@ -1,6 +1,6 @@
 {
   "schema": "cva-dayline.release.v1",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "license": "LicenseRef-TTaem-CVA-Source-Available-1.1",
   "files": [
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": ".agents/skills/cva-dayline/SKILL.md",
-      "sha256": "4157370ff47a6da128baeb8f8de8286ef1c1fe2b07480049508b7395648d821a",
+      "sha256": "2052f7002741ae7ab7f8ced17a6ccb2b22f53a7f5b3dcd4cd780bc2bf36054fe",
       "bytes": 15263
     },
     {
@@ -25,17 +25,17 @@
     },
     {
       "path": ".claude-plugin/marketplace.json",
-      "sha256": "08be42b19bbbc53822181924f4ae80fba1a16956550e8cce6965f8a8b9fbd65d",
+      "sha256": "c69b3a7bdfc5723261d95f885062961a77837891d3f721c957b3565ed913e952",
       "bytes": 698
     },
     {
       "path": ".claude-plugin/plugin.json",
-      "sha256": "1e77e361efb6416e32cb5d05514e8303643c3a870aecab8a3998ad2f470f3274",
+      "sha256": "dac717be69a812305c7ae4445fd5dd5d0f1333970f446e15327c736d73224b46",
       "bytes": 740
     },
     {
       "path": ".codex-plugin/plugin.json",
-      "sha256": "99e3a619aa8cfd9c6cab2fdd520ca2d27f573f0f77e88f76d9fac4772f2a7605",
+      "sha256": "56d56573fb98a1709d8c32c408e0a0607fc15cd447c495c2560faca123e76d18",
       "bytes": 1437
     },
     {
@@ -50,8 +50,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "sha256": "868d5d22adf748b8e70455dd08f9936b91c3aa8ac96062ade4921d0bca5ac8e3",
-      "bytes": 14881
+      "sha256": "48ff0d5056dfe0f0b8b3b5ff4a2c33d1a33635d0f3adf9ce19ae3323c1684ff0",
+      "bytes": 15003
     },
     {
       "path": "dayline.ps1",
@@ -70,7 +70,7 @@
     },
     {
       "path": "docs/assets/readme-hero.svg",
-      "sha256": "5fa773568398977d266b3d0f8553b9e4002946a42234e53a75b456cde1cabb17",
+      "sha256": "e57a9ddd5b8350461411b3e9d44ceb4599de94f772582a9a24b420b46d2abf9f",
       "bytes": 4663
     },
     {
@@ -125,27 +125,27 @@
     },
     {
       "path": "docs/llm-guides/ANTIGRAVITY_SETUP.md",
-      "sha256": "e6d640c5864c32c079c602815af392249bdc9c00e2ee19455db7d6064960eddb",
+      "sha256": "4bbebd92d940b17d1b486dc3c0fc5f3dd3f1ced59c716c84e9ca34abdeda46ca",
       "bytes": 7981
     },
     {
       "path": "docs/llm-guides/CLAUDE_CODE_SETUP.md",
-      "sha256": "4768daedcc1f2211cf02b7c46a43127bc8847ffced27b99b33d402b430e39fef",
+      "sha256": "93ac84ab6c3164938b043e4927e79d4a70593b888675317a6e55f0463e71d13f",
       "bytes": 8082
     },
     {
       "path": "docs/llm-guides/CODEX_SETUP.md",
-      "sha256": "f000ccb9ccaefb4ed6e8106146a70ff7a97ebe23582e7f52a404cd9f66e8007a",
+      "sha256": "370b1cb63718cec3f32308a72a645c529ba46a6ddbece8297e20748e168e9892",
       "bytes": 7779
     },
     {
       "path": "docs/llm-guides/GEMINI_CLI_SETUP.md",
-      "sha256": "93aa6beba2e8775cb147f8c495d26da009724a6a9f7c137b6e479fa3f589fd7e",
+      "sha256": "e0cc7f76af501f12dc87934022bd121e166e0e287f9808f08946f24094c94bc0",
       "bytes": 7737
     },
     {
       "path": "gemini-extension.json",
-      "sha256": "edd41f5c060eda7b079ef56aeb3f7cffbab4c0058ebd35c24f1a8a61f0cc1ef5",
+      "sha256": "6dcdfc6e0594e6943b5b0f85810caaa9e1f3ac977630d63434736fcbe09eb182",
       "bytes": 368
     },
     {
@@ -155,7 +155,7 @@
     },
     {
       "path": "plugin.json",
-      "sha256": "9eaaa3b94f4aaa67b99f2f1b9acb4ce1d0a00580df1c2fbcd3c4c501a5299473",
+      "sha256": "bde6490abad21ea9b71fd2665de857b59472874352b9e08edcca5a22e25dd0b9",
       "bytes": 1102
     },
     {
@@ -180,17 +180,17 @@
     },
     {
       "path": "README.md",
-      "sha256": "2bcfc91733dcefbfd728ea1577587a4f3066540736d21fe4b1974355d10cb4df",
+      "sha256": "e4dfbdec3a0f5b0b3fb31b6dad5eb75342eee2430d66613b1ab640534eed20ce",
       "bytes": 55825
     },
     {
       "path": "rules/AGENTS.md",
-      "sha256": "e72f82dca8d44e1a8c22099ae2a402cb63e18cd4e485c3674347aa0f8bd80b72",
+      "sha256": "ac9b1d6b6642470c13c7ca5c30b672d9d81caf15fffcfd1d54fc7cfa9a794ee0",
       "bytes": 3011
     },
     {
       "path": "rules/GEMINI.md",
-      "sha256": "e4af6596f40f834a8eb56638d30b3fb5bfc6fc4ea7524faa0f0bd6021d637215",
+      "sha256": "9fc508727726add96fa80dab799be25a3fdd582cadbe0975c6e73c42ed624d96",
       "bytes": 1398
     },
     {
@@ -390,7 +390,7 @@
     },
     {
       "path": "runtime/package.json",
-      "sha256": "78244dbb91f56ed46a35fe5adb2bc9d06ee68ea62040a52d2280b2d25602e146",
+      "sha256": "cf5d63f29e22fccb4b515759f829b89d40c9dbe3cd975dba97bf3c7743ec744e",
       "bytes": 482
     },
     {
@@ -1625,8 +1625,8 @@
     },
     {
       "path": "runtime/viewer/feedback.css",
-      "sha256": "974cd9163259ed65f36796841a61e7b26c04a9587bf97c95d0e6006ff95ed905",
-      "bytes": 2739
+      "sha256": "b436b9acf4631a7ba6e875fdc4690210b4c8f246aca5eacfe32da1b0619bffd0",
+      "bytes": 2778
     },
     {
       "path": "runtime/viewer/feedback.js",
@@ -1655,8 +1655,8 @@
     },
     {
       "path": "runtime/viewer/index.html",
-      "sha256": "99dd3c35549c19f9d831f1fbb882579bed6f7ae63a7d66a543ba37189e2cdfd4",
-      "bytes": 17854
+      "sha256": "455ac0ccdd596bdd68b4fb64482a5c5b53a32237860f3414212ef0493799897c",
+      "bytes": 17798
     },
     {
       "path": "runtime/viewer/kst-date.js",
@@ -1775,8 +1775,8 @@
     },
     {
       "path": "runtime/viewer/period/index.html",
-      "sha256": "34c363406e17ad21dda1bcb52241df41f9e089898f0e405fec9b67130bf2ed14",
-      "bytes": 41240
+      "sha256": "23b8202b2508660f7fc65f0a03a59aa19c6955e535980bd4e1fcb0672f286e37",
+      "bytes": 41184
     },
     {
       "path": "runtime/viewer/period/period.bundle.min.js",
@@ -1895,8 +1895,8 @@
     },
     {
       "path": "runtime/viewer/timeline/index.html",
-      "sha256": "d5305c7ceac8c13936f92a5212466ff31f32b67cb4c94464a8aa0a2eb6dbf1b6",
-      "bytes": 25057
+      "sha256": "fb72a244d6d5578714bd5b4b2c343fbd94a0912ac02ec5176ed5bedc3efec8f8",
+      "bytes": 25001
     },
     {
       "path": "runtime/viewer/timeline/timeline.bundle.min.js",
@@ -1945,7 +1945,7 @@
     },
     {
       "path": "skills/cva-dayline/SKILL.md",
-      "sha256": "4157370ff47a6da128baeb8f8de8286ef1c1fe2b07480049508b7395648d821a",
+      "sha256": "2052f7002741ae7ab7f8ced17a6ccb2b22f53a7f5b3dcd4cd780bc2bf36054fe",
       "bytes": 15263
     },
     {
