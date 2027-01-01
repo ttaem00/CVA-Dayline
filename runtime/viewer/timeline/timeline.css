@@ -907,6 +907,14 @@ body {
   stroke-linecap: round;
   transition: opacity 150ms ease, stroke-width 150ms ease;
 }
+.mt-travel {
+  fill: none;
+  stroke: #ffbf34;
+  stroke-width: 11;
+  stroke-linecap: round;
+  stroke-dasharray: .1 1000000;
+  filter: drop-shadow(0 0 2px #fff4be) drop-shadow(0 0 5px #ff9900);
+}
 .mt-edge-path.is-near {
   stroke: var(--accent);
   stroke-width: 2.8;
@@ -1895,6 +1903,27 @@ body[data-spotlight-lane] .mt-edge-path.is-spotlight-match { opacity: 0.92; stro
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
+.mt-lane-steps {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9px;
+}
+.mt-lane-steps:has(button:not([hidden]) + #mt-center-selected) {
+  background: var(--surface-elev);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.mt-lane-steps button:not(#mt-center-selected) {
+  color: var(--accent);
+  padding: 0;
+}
+.mt-lane-steps button[aria-disabled="true"] {
+  cursor: default;
+  opacity: .35;
+}
+.mt-lane-steps button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .mt-scroll-readout {
   padding-left: 7px;
   border-left: 1px solid var(--line);
@@ -2444,8 +2473,59 @@ dialog.mt-day-modal::backdrop {
   color: var(--accent);
 }
 
+/* An empty search belongs to the screen, not the last zoomed map position. */
+.mt-frame:has(.mt-empty-box) :is(.mt-edge-nav, .mt-minimap-hud, .mt-camera-controls) {
+  display: none;
+}
+.mt-frame:has(.mt-empty-box) .mt-camera {
+  width: 100%;
+  transform: none;
+}
+.mt-viewport:has(.mt-empty-box) {
+  cursor: auto;
+  touch-action: pan-y;
+  overflow-y: auto;
+}
+.mt-canvas:has(.mt-empty-box) {
+  height: auto !important;
+  padding: 0;
+}
+.mt-lost-chick {
+  position: relative;
+  width: 43px;
+  height: 35px;
+  flex: none;
+  background: radial-gradient(ellipse 4px 2px at 50% 65%, #de7216 95%, transparent),
+    radial-gradient(ellipse 4px 2px at 22% 67%, #ffac70 95%, transparent),
+    radial-gradient(ellipse 4px 2px at 78% 67%, #ffac70 95%, transparent), #ffdc76;
+  border: 1.5px solid #965b21;
+  border-radius: 50% 50% 42% 42% / 65% 65% 40% 40%;
+  box-shadow: inset 0 -4px #f8b640, 0 5px 0 rgba(var(--amber-rgb),.16);
+  transform: rotate(-7deg);
+}
+.mt-lost-chick::before {
+  content: "";
+  position: absolute;
+  top: 44%;
+  left: 10px;
+  width: 4px;
+  height: 5px;
+  border-radius: 50%;
+  background: #502d16;
+  box-shadow: 16px 0 #502d16;
+}
+.mt-lost-chick::after {
+  content: "?";
+  position: absolute;
+  top: -15px;
+  right: -7px;
+  color: var(--accent);
+  font-size: 17px;
+  font-weight: 850;
+  transform: rotate(23deg);
+}
 .mt-empty-box {
-  padding: 48px 20px;
+  padding: 36px 20px;
   text-align: center;
   color: var(--muted);
   font-size: 14px;
@@ -2480,6 +2560,17 @@ dialog.mt-day-modal::backdrop {
   color: var(--text);
 }
 
+@keyframes mt-peek {
+  0% { transform: translateY(5px) rotate(-6deg); }
+  45% { transform: translateY(-4px) rotate(8deg); }
+  75% { transform: translateY(0) rotate(-10deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mt-lost-chick { animation: mt-peek 440ms ease-out; }
+  #mt-app:not([data-loading]) .mt-camera-controls { animation: controls-in .34s ease-out }
+  @keyframes controls-in { from { opacity:.3; translate:0 7px } }
+  .mt-lane-steps button:not([aria-disabled=true]):active { transform: scale(.94) }
+}
 @media (prefers-reduced-motion: reduce) {
   .mt-card-surface, .mt-card-frame, .mt-num, .mt-card-cap, .mt-card-surface::before, .mt-card-surface::after, .mt-edge-path {
     transition: none !important;
@@ -2514,7 +2605,14 @@ dialog.mt-day-modal::backdrop {
   .mt-minimap-hud { left: 10px; bottom: 58px; width: 196px; padding: 6px 8px; }
   .mt-minimap-legend { display: none; }
   .mt-minimap-track { height: 50px; }
-  .mt-camera-controls { left: 10px; right: 10px; bottom: 10px; justify-content: space-between; }
+  .mt-camera-controls { left: 8px; right: 8px; bottom: 8px; justify-content: space-between; padding: 4px; gap: 1px; }
+  .mt-camera-controls button { min-height: 36px; padding-inline: 4px; }
+  .mt-lane-steps button:not(#mt-center-selected) { min-width: 36px; }
+  .mt-minimap-hud { bottom: 62px; }
+  .mt-minimap-hud.is-collapsed { padding: 0; background: var(--hud-panel-bg); }
+  .mt-minimap-hud.is-collapsed .mt-minimap-title { display: none; }
+  .mt-minimap-hud.is-collapsed .mt-minimap-toggle { min-height: 36px; padding-inline: 9px; border-radius: 11px; }
+  .mt-scroll-readout { padding-left: 4px; }
   dialog.mt-day-modal[open] {
     width: calc(100vw - 16px);
     max-height: 92dvh;
@@ -2949,6 +3047,11 @@ dialog.mt-day-modal::backdrop {
 .mt-channel-pill:hover { border-color: var(--accent); color: var(--accent); background: var(--soft); }
 .mt-channel-pill.is-cafe .icon { color: #13aa64; }
 :root[data-theme="dark"] .mt-channel-pill.is-cafe .icon { color: #34d399; }
+@media (max-width: 379px) {
+  .mt-camera-controls:has(#mt-lane-prev:not([hidden])) .mt-scroll-readout { display: none; }
+  .mt-camera-controls #mt-fit-btn, .mt-camera-controls #mt-center-selected { padding-inline: 2px; }
+  .mt-zoom-readout-btn output { min-width: 34px; }
+}
 @media (max-width: 1460px) {
   .mt-channel-pill { width: 32px; padding: 0; }
   .mt-channel-pill-label { display: none; }
@@ -3048,6 +3151,9 @@ dialog.mt-day-modal::backdrop {
   border-color: var(--amber);
   background: rgba(var(--amber-rgb), 0.22);
 }
+.mt-recap-action-btn.is-pick { min-width: 88px; justify-content: center; }
+.mt-pick-star { display: inline-block; font-size: 16px; line-height: 1; }
+.mt-recap-action-btn[aria-pressed="true"] .mt-pick-star { color: var(--accent); }
 .mt-recap-action-btn.is-preview {
   border-color: rgba(255, 51, 51, 0.55);
   background: var(--yt-soft);
@@ -3310,4 +3416,14 @@ dialog.mt-day-modal.mt-picks-board-modal[open],
   .mt-picks-board-grid { grid-template-columns: 1fr; }
   .mt-edit-row { grid-template-columns: 1fr; }
   .mt-edit-preview-btn { min-height: 32px; }
+}
+
+
+@media (prefers-reduced-motion:no-preference){
+  .mt-nav-tab.is-current{view-transition-name:dayline-tab}
+  ::view-transition-group(dayline-tab){animation-duration:180ms;animation-timing-function:cubic-bezier(.22,.8,.23,1)}
+  ::view-transition-old(root),::view-transition-new(root){animation-duration:120ms}
+}
+@media (prefers-reduced-motion:reduce){
+  ::view-transition-group(*),::view-transition-new(*),::view-transition-old(*){animation:none}
 }

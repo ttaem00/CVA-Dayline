@@ -421,6 +421,7 @@ async function verifyPublicSummaries(batch, request) {
       const content = matched.get(url).value?.content, start = content?.liveOpenDate;
       if (String(content?.videoNo) !== summary.videoNo || content?.channel?.channelId !== CHANNEL ||
         typeof start !== 'string' || !/^20\d{2}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(start) || date(start.slice(0, 10)) !== summary.broadcastDate) invalid('SUMMARY_BROADCAST_DATE');
+      summary.broadcastStartAt = start.replace(' ', 'T') + '+09:00';
     }
   }
 }
@@ -693,7 +694,10 @@ export async function runArchiveOperation(db, input, { action = 'archive-preview
   (batch.summaries || []).forEach((summary, index) => {
     const before = previousSummaries[index], after = { ...summary };
     if (summary.withdrawn === true && !before) return; // No hidden tombstone for a never-qualified VOD.
-    if (before && after.broadcastDate === null) after.broadcastDate = before.broadcastDate;
+    if (before && after.broadcastDate === null) {
+      after.broadcastDate = before.broadcastDate;
+      if (!summary.withdrawn && before.broadcastStartAt) after.broadcastStartAt = before.broadcastStartAt;
+    }
     if (before && summary.withdrawn !== true && summary.searchText === undefined && before.searchText !== undefined) {
       after.searchText = before.searchText; after.searchTextSha256 = before.searchTextSha256;
     }
@@ -2301,6 +2305,32 @@ function isShortArchiveEntry(row, ctx, qTerms) {
   return false;
 }
 
+// Catalogue publication and VOD discovery run independently. Only bridge the gap
+// for a unique collector identity, without overriding an explicit VOD association.
+function summaryClockLinks(records, summaries, videosByKey) {
+  const byStart = new Map(), explicit = new Set(), matches = new Map();
+  for (const record of records) {
+    for (const link of record.links || []) {
+      const no = chzzkVodIdFromUrl(link?.url);
+      if (no) explicit.add(no);
+    }
+    if (record.source !== 'collector' || !record.broadcastId?.startsWith('chzzk:' + CHANNEL + ':') ||
+        record.clockKnown === false || record.uploadDateInferred === true) continue;
+    const ms = Date.parse(record.broadcastStartAt);
+    if (Number.isFinite(ms)) byStart.set(ms, byStart.has(ms) ? null : record);
+  }
+  for (const row of summaries) {
+    if (!row.start_at || row.channel_id !== CHANNEL || explicit.has(row.video_no)) continue;
+    const ms = Date.parse(row.start_at), record = byStart.get(ms);
+    if (!record || row.broadcast_date !== record.broadcastStartAt.slice(0, 10)) continue;
+    const vod = videosByKey.get('chzzk:' + row.video_no);
+    if (vod?.broadcastStartAt && Date.parse(vod.broadcastStartAt) !== ms) continue;
+    const key = 'record:collector:' + record.id;
+    matches.set(key, matches.has(key) ? null : row.video_no);
+  }
+  return matches;
+}
+
 async function broadcastArchive(db, options, queryHash, now, packCtx = resolveArchivePackContext(), discoveryCtxMemo = null) {
   const { q, kind, sort, from, to, limit, cursor, category, activity, videoKind, keyOnly, hasScenes, playableOnly, excludeShort, includeShorts = true } = options;
   const qTerms = buildSearchTerms(q, packCtx);
@@ -2322,13 +2352,15 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
   const matchingCategorySummarySet = category ? new Set(matchingCategorySummaries) : null;
 
   const summariesRes = await db.prepare(
-    `SELECT video_no, broadcast_date, title, metadata_json FROM dayline_archive_summaries
+    `SELECT video_no, channel_id, broadcast_date, title, metadata_json,
+            json_extract(metadata_json,'$.broadcastStartAt') AS start_at FROM dayline_archive_summaries
      WHERE json_type(metadata_json,'$.lokiVersionCode')='integer'
        AND json_extract(metadata_json,'$.lokiVersionCode')>=${MIN_LOKI_VERSION_CODE}
        AND COALESCE(json_extract(metadata_json,'$.withdrawn'),0)<>1`
   ).all();
   const eligibleSummaries = (summariesRes.results || []).filter(s => !ctx.withdrawnKeys.has('chzzk:' + s.video_no));
   const summaryByNo = new Map(eligibleSummaries.map(s => [s.video_no, s]));
+  const clockLinks = summaryClockLinks(ctx.projectedAll, eligibleSummaries, ctx.videosByKey);
 
   const vidsByExactUrl = new Map();
   const vidsByStartMsExact = new Map();
@@ -2384,6 +2416,9 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
     for (const v of vLinks) {
       if (v.platform === 'chzzk' && summaryByNo.has(v.videoId)) sNos.add(v.videoId);
     }
+    const byClock = clockLinks.get(recordKey);
+    if (byClock && !sNos.size && !rLinks.some(l => chzzkVodIdFromUrl(l?.url)) &&
+        !vLinks.some(v => v.platform === 'chzzk')) sNos.add(byClock);
     const summaryRefs = [...sNos].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
     for (const no of summaryRefs) linkedSummaryNos.add(no);
 

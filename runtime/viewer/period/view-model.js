@@ -514,6 +514,19 @@
     const current = viewportFor(data, state), delta = Number.isFinite(deltaMs) ? deltaMs : 0;
     return withViewport(state, clampViewport(domainFor(data), current.start + delta, current.endExclusive + delta, state.customMinSpan || null), true);
   }
+  // A deliberate day range may be shorter than the free-zoom minimum.
+  function selectDateRange(domain, state, start, endExclusive) {
+    const view = clampViewport(domain, start, endExclusive, D.DAY);
+    const next = withViewport(exitMonthScope(state), view);
+    if (view.days * D.DAY < domain.minSpan) next.customMinSpan = view.days * D.DAY;
+    // Keep the source year when the user changes the map inside an older archive.
+    if (next.requestedFrom && next.requestedFrom === next.requestedTo) {
+      next.requestedFrom = "";
+      next.requestedTo = "";
+      if (state.requestedTo === domain.endDate) next.requestedEnd = domain.endDate;
+    }
+    return next;
+  }
   function currentPreset(data, state) {
     const span = viewportFor(data, state).days * D.DAY;
     return D.MONTHS.find(months => Math.abs(D.periodRange(data.defaultEndDate, months).days * D.DAY - span) <= 2) ?? null;
@@ -5050,6 +5063,6 @@
     DEFAULT_REPLAY_KEY_WEIGHT, DEFAULT_EDIT_KEY_WEIGHT, DEFAULT_REPLAY_SCORE_CUTOFF, DEFAULT_EDIT_SCORE_CUTOFF, DEFAULT_EDIT_HIT_WEIGHT, DEFAULT_SHORT_HIT_WEIGHT, DEFAULT_SHORT_SCORE_CUTOFF, MIN_PERIOD_KEY_WEIGHT, normalizeKeyWeight, normalizeScoreCutoff, replayScoreThreshold, editScoreThreshold, shortScoreThreshold, hasCustomReplayWeight, hasCustomEditWeight, effectiveReplayWeight, effectiveEditWeight, effectiveReplayCutoff, effectiveEditCutoff, effectiveShortCutoff, useAllReplaysInScope, useAllEditsInScope,
     resolveWatchpartyFlag, isPlayableGameCategory, isAliasOnlyInDeferredWaitContext, isCategoryPlayInBroadcast, storyRuleMatchesBroadcast, videoMatchesActiveScope, resolveContextualVod, isSurfacedKeyBroadcast, isSurfacedKeyEdit, isSurfacedKeyShort, replayKeyWeight, replayHitTier, editKeyWeight, editScoreBreakdown, shortScoreBreakdown, shortKeyWeight, shortHitTier, expectedEditLikeRate, wilsonLowerBound, editHitTier, hasContentScope, rankActivitiesByPopularity, rankCategoriesByPopularity, softCapPopularityViews, resolveEditDisplayMap,
     isCanonicalCollabEvent, classifyTopicGroup, broadcastSegments, contextualBroadcastCopy,
-    domainFor, clampViewport, viewportFor, presetViewport, zoomViewport, panViewport, currentPreset, exitMonthScope, selectMonth, clearFilters, includeAllMatching, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, isDedicatedReplayThumbEligible, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents, cleanActivityDisplayTitle, resolveMonthlySignatureKeywords };
+    domainFor, clampViewport, viewportFor, selectDateRange, presetViewport, zoomViewport, panViewport, currentPreset, exitMonthScope, selectMonth, clearFilters, includeAllMatching, windowFor, visible, mapContext, selectInContext, resolveSelection, derive, adjacent, listSummary, dateRangeLabel, activityScope, representativeScene, hasNonYoutubeBroadcastThumbnail, isDedicatedReplayThumbEligible, fallbackYoutubeReplayThumbUrl, preferredBroadcastMedia, broadcastLandmarkMedia, sceneLabel, keyDateMarkers, broadcastReplayViewBreakdown, broadcastPureViews, broadcastLayout, editBubbleLayout, combinedMapLayout, missingRanges, relationFor, activityRelationIds, position, axisTicks, eventLayout, compactEvents, cleanActivityDisplayTitle, resolveMonthlySignatureKeywords };
   return apiRef;
 });

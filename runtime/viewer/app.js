@@ -1,17 +1,15 @@
+import { setupLocalCalendar } from './local-calendar.js';
 import './dayline-data-source.mjs';
 import './mast.js';
+import { selectCalendarDate, turnCalendar } from './cells.js';
+import './dayline-install.js';
 import { renderSchedule, closeDayPanel, openDay } from "./render.js";
 import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.js';
 import { enrichRecordWithDayPlan, loadPublishedGameArtwork, setScheduleEventArtwork, visualFor } from './content.js';
 import { calendarLiveState, kstDate, partitionPlans, eventKind, nextBroadcast, observedDateRange, observedOutlookIds, outlookLabel, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
 import { initDayline, registerCalendarDateOpener, registerSearchDayOpener, calendarArchiveLinks, requestCalendarDate, loadCalendarArchive } from './dayline.js';
-import { createDesktopWidgetShell } from './widget-shell.js';
-import { attachLightDismiss } from './dialog-utils.js';
-import { formatKstDateLabel } from './kst-date.js';
-import { meetServiceRoot } from './meet/service-address.js';
 
 initDayline();
-attachLightDismiss();
 
 const pack = globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
 const rawPackBase = typeof pack.basePath === "string" ? pack.basePath.trim() : "";
@@ -21,235 +19,95 @@ const dataSource = globalThis.DaylineDataSource?.createDataSource
   : null;
 const isLoopbackHost = typeof location !== 'undefined' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 const isStaticMode = dataSource?.mode === 'static-json' || (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'static-json';
-const isMetaViewerOnly = Boolean(document?.querySelector?.('meta[name="dayline-viewer-only"][content="true"]'));
-const isViewerPreviewQuery = typeof location !== 'undefined' && new URLSearchParams(location.search).get('viewer') === '1';
-const isViewerOnly = isMetaViewerOnly || isViewerPreviewQuery;
 const isWidgetMode = document?.documentElement?.dataset?.widget === '1';
-// Imported archives may be incomplete. A missing start is not an off-air announcement.
-const evidenceOnly = isStaticMode || dataSource?.mode === 'local-api';
-if (evidenceOnly) {
-  const art=document.querySelector('.hero-art');
-  const sticker=pack.heroSticker;
-  if(art && typeof sticker==='string' && /^\.\/assets\/[\w./-]+$/i.test(sticker) && !sticker.includes('..') && !sticker.endsWith('/cva-logo.svg')){
-    art.src=sticker;
-    art.alt=pack.heroAlt||'';
-  }
-}
-const canSwitchViewerMode = isLoopbackHost && !isStaticMode && !isMetaViewerOnly && !isWidgetMode && dataSource?.mode === 'local-api';
-const localEditing = isLoopbackHost && !isStaticMode && !isViewerOnly && dataSource?.mode === 'local-api';
-if (localEditing && !isWidgetMode) {
-  document.querySelector('#calendar-hint').textContent = '빈 날짜를 눌러 일정을 추가하세요. 방송이 있는 날은 일정과 기록을 볼 수 있어요.';
-}
-const studioChannel = localEditing && typeof BroadcastChannel === 'function'
-  ? new BroadcastChannel('cva-dayline-studio') : null;
-let localClientPromise;
-let quickPlanPromise;
-let quickPlan;
-let suggestionsRequest;
+const hasViewerQuery = typeof location !== 'undefined' && new URLSearchParams(location.search || '').get('viewer') === '1';
+const isViewerOnly = hasViewerQuery || (document?.querySelector?.('meta[name="dayline-viewer-only"]')?.getAttribute('content') || '').trim() === 'true';
 
-function getLocalStudioClient() {
-  localClientPromise ??= import(new URL('./studio-client.js', import.meta.url).href)
-    .then(({ createStudioClient }) => createStudioClient())
-    .catch((error) => {
-      localClientPromise = null;
-      throw error;
-    });
-  return localClientPromise;
-}
-
-async function refreshAfterLocalSave(date) {
-  suggestionsRequest = null;
-  studioChannel?.postMessage({ type: 'mutated' });
-  monthRecordsCache.clear();
-  latestObservationRequest = null;
-  await loadSchedule();
-  if (date && document.activeElement === document.body && monthInput.value === date.slice(0, 7)) {
-    calendar.querySelector(`.mobile-date[data-date="${date}"]`)?.focus({ preventScroll: true });
-  }
-}
-
-async function openCalendarQuickPlan(date, anchor) {
-  try {
-    quickPlanPromise ??= Promise.all([
-      import(new URL('./quick-plan.js', import.meta.url).href),
-      getLocalStudioClient(),
-    ]).then(([{ mountQuickPlan }, client]) => {
-      quickPlan = mountQuickPlan({
-        getSuggestions: () => {
-          suggestionsRequest ??= client.request('overview?view=quick-plan')
-            .then((overview) => overview.quickPlanSuggestions)
-            .catch((error) => {
-              suggestionsRequest = null;
-              throw error;
-            });
-          return suggestionsRequest;
-        },
-        save: ({ date, title, time, status, gameName }) => client.mutate('plan/upsert', {
-          date, title, time: time || null, gameName: gameName ?? '',
-          kind: status === 'rest' ? 'off' : 'broadcast',
-          status: status === 'rest' ? 'confirmed' : status,
-          publish: true,
-        }),
-        onSaved: ({ date }) => refreshAfterLocalSave(date),
-      });
-      return quickPlan;
-    }).catch((error) => {
-      quickPlanPromise = null;
-      throw error;
-    });
-    const editor = await quickPlanPromise;
-    const target = anchor.isConnected ? anchor : calendar.querySelector(`.quick-add-anchor[data-date="${date}"]`);
-    if (target) editor.open(date, target);
-  } catch {
-    scheduleError.hidden = false;
-    scheduleError.textContent = '빠른 등록을 열지 못했습니다. 페이지를 새로고침한 뒤 다시 시도해 주세요.';
-  }
-}
-
-let widgetShell = null;
-if (isWidgetMode) {
-  widgetShell = createDesktopWidgetShell({
-    onPrevMonth: () => moveMonth(-1),
-    onNextMonth: () => moveMonth(1),
-    onOpenDate: openCalendarDateWithFeedback,
-    onToday: showTodayMonth,
-    onSelectMonth: changeCalendarMonth,
-    savePlans: localEditing ? async (items) => (await getLocalStudioClient()).mutate('plan/batch-upsert', { items, publish: true }) : null,
-    onMutated: refreshAfterLocalSave,
-  });
-}
-
-if (canSwitchViewerMode) {
-  const tools = document.querySelector('.preview-header-tools') || document.querySelector('#header');
-  const themeBtn = tools?.querySelector('#theme') || null;
-  if (!isViewerOnly && tools && !document.querySelector('#preview-viewer-toggle')) {
-    const toggleUrl = new URL(location.href);
-    const toggleLink = document.createElement('a');
-    toggleLink.id = 'preview-viewer-toggle';
-    toggleLink.className = 'small';
-    toggleUrl.searchParams.set('viewer', '1');
-    toggleLink.textContent = '시청자 화면';
-    toggleLink.href = toggleUrl.pathname + toggleUrl.search + toggleUrl.hash;
-    if (themeBtn) tools.insertBefore(toggleLink, themeBtn);
-    else tools.prepend(toggleLink);
-  }
-  if (!isViewerOnly && tools && !document.querySelector('#preview-studio-link')) {
+if (!isViewerOnly && isLoopbackHost && !isStaticMode && !isWidgetMode) {
+  const tools = document.querySelector('.preview-header-tools');
+  if (tools && !document.querySelector('#preview-studio-link')) {
     const studioLink = document.createElement('a');
     studioLink.id = 'preview-studio-link';
-    studioLink.className = 'small studio-jump';
+    studioLink.className = 'home-link';
     studioLink.href = './studio/';
     studioLink.textContent = '✏️ 편집 화면';
-    if (themeBtn) tools.insertBefore(studioLink, themeBtn);
-    else tools.prepend(studioLink);
+    tools.prepend(studioLink);
   }
-  if (isViewerOnly) {
-    document.querySelector('#preview-studio-link')?.remove();
-    document.querySelector('#preview-viewer-toggle')?.remove();
-  }
-  if (isViewerPreviewQuery) {
-    for (const sel of ['.brand', '.preview-brand', '#preview-period-nav', '#preview-timeline-nav', '#calendar-period-link', '.archive-open-period']) {
-      const navNode = document.querySelector(sel);
-      const rawHref = navNode?.getAttribute?.('href');
-      if (rawHref && !rawHref.startsWith('#')) {
-        try {
-          const nu = new URL(rawHref, location.href);
-          nu.searchParams.set('viewer', '1');
-          navNode.setAttribute('href', nu.pathname + nu.search + nu.hash);
-        } catch {}
-      }
-    }
-  }
-}
-
-// Only Dayline exports and the local editor have a companion scheduling app.
-if ((localEditing || isStaticMode) && !isWidgetMode) {
-  const link = document.createElement('a');
-  link.className = 'dayline-meet-link';
-  link.href = localEditing ? './meet/' : meetServiceRoot(pack.meetServiceUrl)?.href || './meet/#offline';
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  link.setAttribute('aria-label', 'DAYLINE 합방 열기 (새 창)');
-  link.textContent = '합방 ↗';
-  const tools = document.querySelector('.preview-header-tools') || document.querySelector('#header');
-  const before = tools?.querySelector('.theme-toggle, #theme') || null;
-  if (tools && before) tools.insertBefore(link, before);
-  else tools?.append(link);
-  const share = document.querySelector('#calendar-subscribe-dialog .subscribe-share-heading');
-  if (share) {
-    const open = link.cloneNode(false);
-    open.textContent = '합방 열기 ↗';
-    share.append(open);
-  }
+} else if (isViewerOnly) {
+  document.querySelector('#preview-studio-link')?.remove();
 }
 
 const widgetTopbar = document.querySelector('#widget-topbar');
 const widgetStudioLink = document.querySelector('#widget-edit-studio');
-if (isWidgetMode && widgetTopbar && !widgetShell) {
+if (isWidgetMode && widgetTopbar) {
   widgetTopbar.hidden = false;
   if (widgetStudioLink) {
-    widgetStudioLink.hidden = !localEditing;
+    widgetStudioLink.hidden = !(!isViewerOnly && isLoopbackHost && !isStaticMode);
   }
 }
 
-const notificationGuide = document.querySelector('#notification-guide');
-document.querySelector('.alert-info')?.addEventListener('click', () => notificationGuide?.showModal());
 const subscribeOpenBtn = document.querySelector('#calendar-subscribe-open');
 const subscribeDialog = document.querySelector('#calendar-subscribe-dialog');
 if (subscribeOpenBtn && subscribeDialog) {
   const pageBaseUrl = new URL('./', location.href.split('#')[0].split('?')[0]).href;
-  const rawPublicBase = typeof pack.publicUrl === 'string' && pack.publicUrl.trim()
-    ? pack.publicUrl.trim()
-    : (typeof pack.siteUrl === 'string' ? pack.siteUrl.trim() : '');
-  let externalBaseUrl = pageBaseUrl;
-  if (rawPublicBase) {
-    try {
-      const parsed = new URL(rawPublicBase);
-      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:')
-        && !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
-        externalBaseUrl = parsed.href.endsWith('/') ? parsed.href : parsed.href + '/';
-      }
-    } catch {}
-  }
-  const hasPublicOrigin = !isLoopbackHost || externalBaseUrl !== pageBaseUrl;
-  const icsUrl = new URL('schedule.ics', externalBaseUrl).href;
-  const localIcsUrl = new URL('schedule.ics', pageBaseUrl).href;
-  const localFeedUrl = new URL(isStaticMode ? 'public-schedule.json' : 'api/public-schedule', pageBaseUrl).href;
-  const feedUrl = externalBaseUrl !== pageBaseUrl
-    ? new URL('public-schedule.json', externalBaseUrl).href
-    : localFeedUrl;
+  const icsUrl = new URL('schedule.ics', pageBaseUrl).href;
+  const feedUrl = new URL(isStaticMode ? 'public-schedule.json' : 'api/public-schedule', pageBaseUrl).href;
   const webcalLink = document.querySelector('#subscribe-webcal-link');
   const dlIcsLink = document.querySelector('#subscribe-download-ics');
-  const dlFeedLink = document.querySelector('#subscribe-download-feed');
   const feedUrlInput = document.querySelector('#subscribe-feed-url');
-  const loopbackNote = document.querySelector('#subscribe-loopback-note');
   const subStatus = document.querySelector('#calendar-subscribe-status');
+  const loopbackNote = document.querySelector('#subscribe-loopback-note');
 
-  if (dlIcsLink) dlIcsLink.href = localIcsUrl;
-  if (dlFeedLink) dlFeedLink.href = localFeedUrl;
+  if (dlIcsLink) dlIcsLink.href = icsUrl;
   if (feedUrlInput) feedUrlInput.value = feedUrl;
   if (webcalLink) {
-    webcalLink.href = icsUrl.replace(/^https?:\/\//i, 'webcal://');
-    webcalLink.removeAttribute('download');
+    webcalLink.href = isLoopbackHost ? icsUrl : icsUrl.replace(/^https?:\/\//i, 'webcal://');
+    if (isLoopbackHost) webcalLink.setAttribute('download', 'schedule.ics');
   }
-  if (loopbackNote) loopbackNote.hidden = hasPublicOrigin;
+  if (loopbackNote) loopbackNote.hidden = !isLoopbackHost;
 
   subscribeOpenBtn.addEventListener('click', () => {
     if (subStatus) subStatus.textContent = '';
     subscribeDialog.showModal();
   });
   document.querySelector('#calendar-subscribe-close')?.addEventListener('click', () => subscribeDialog.close());
-  function bindCopy(id, url, okMessage) {
-    document.getElementById(id)?.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard?.writeText?.(url);
-        if (subStatus) subStatus.textContent = okMessage;
-      } catch {
-        if (subStatus) subStatus.textContent = url;
-      }
-    });
-  }
-  bindCopy('subscribe-copy-ics', icsUrl, 'Google 캘린더 구독용 .ics 주소를 복사했습니다.');
-  bindCopy('subscribe-copy-feed', feedUrl, '합방 조율용 공개 일정 URL을 복사했습니다.');
+  subscribeDialog.addEventListener('click', event => {
+    if (event.target !== subscribeDialog) return;
+    const b = subscribeDialog.getBoundingClientRect();
+    if (event.clientX < b.left || event.clientX > b.right || event.clientY < b.top || event.clientY > b.bottom) {
+      subscribeDialog.close();
+    }
+  });
+  document.querySelector('#subscribe-copy-ics')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard?.writeText?.(icsUrl);
+      if (subStatus) subStatus.textContent = 'Google 캘린더 구독용 .ics 주소를 복사했습니다.';
+    } catch {
+      if (subStatus) subStatus.textContent = icsUrl;
+    }
+  });
+  document.querySelector('#subscribe-copy-feed')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard?.writeText?.(feedUrl);
+      if (subStatus) subStatus.textContent = '합방 조율용 공개 일정 URL을 복사했습니다.';
+    } catch {
+      if (subStatus) subStatus.textContent = feedUrl;
+    }
+  });
+}
+
+// Notification guide modal wiring (.alert-info -> #notification-guide)
+const alertInfoBtn = document.querySelector('.alert-info');
+const notificationGuide = document.querySelector('#notification-guide');
+if (alertInfoBtn && notificationGuide) {
+  alertInfoBtn.addEventListener('click', () => notificationGuide.showModal());
+  notificationGuide.addEventListener('click', event => {
+    if (event.target !== notificationGuide) return;
+    const b = notificationGuide.getBoundingClientRect();
+    if (event.clientX < b.left || event.clientX > b.right || event.clientY < b.top || event.clientY > b.bottom) {
+      notificationGuide.close();
+    }
+  });
 }
 const monthInput = document.querySelector("#month");
 const calendar = document.querySelector("#calendar");
@@ -286,36 +144,17 @@ document.querySelector('#test-notification').addEventListener('click',async(even
 });
 // Optional artwork analysis never blocks schedule rendering if the bundle fails.
 let contrastModule;
-let contrastQueued = false;
-const compactCards = matchMedia('(max-width: 760px)');
 function enhanceCardText() {
-  // The narrow layout uses its own static scrim. Never measure hidden desktop cards.
-  if (compactCards.matches || contrastQueued || !calendar.querySelector('.calendar-event:not(.off) .content-image')) return;
-  contrastQueued = true;
-  const analyze = () => {
-    contrastQueued = false;
-    if (compactCards.matches) return;
-    contrastModule ||= import('./card-contrast.js').catch(() => null);
-    void contrastModule.then(module => {
-      if (!compactCards.matches) module?.enhanceCalendar(calendar);
-    }).catch(() => {});
-  };
-  if (window.requestIdleCallback) window.requestIdleCallback(analyze, { timeout: 300 });
-  else requestAnimationFrame(analyze);
+  contrastModule ||= import('./card-contrast.js').catch(()=>null);
+  void contrastModule.then(module=>module?.enhanceCalendar(calendar)).catch(()=>{});
 }
-compactCards.addEventListener('change', enhanceCardText);
-let currentSchedule; // null is a successful load of a channel without published plans.
+let currentSchedule = null;
 let scheduleFailed=false;
 const scheduleError=document.createElement('p');scheduleError.className='calendar-load-error';scheduleError.hidden=true;scheduleError.setAttribute('role','status');document.querySelector('#calendar-section').prepend(scheduleError);
-let scheduleRequest = 0;
 let recordsRequest = 0;
-let paintedMonth;
-let paintedScheduleRequest;
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let renderedMonth;
 let renderedKstDate = kstDate();
 const nextButton=document.querySelector('#next-broadcast');
-const archiveLink = evidenceOnly && document.querySelector('#calendar-period-link');
-const calendarRange = localEditing && globalThis.DaylineDataSource?.calendarWindow?.(location.search);
 let nextEvent=null,openingNext=false;
 function updateNextBroadcast(){
   nextEvent=nextBroadcast(coalesceRedundantScheduleEvents(currentSchedule?.events || []));
@@ -323,115 +162,65 @@ function updateNextBroadcast(){
   nextButton.disabled=!nextEvent || openingNext;
   const meta=document.querySelector('#next-broadcast-meta'),title=document.querySelector('#next-broadcast-title');
   if(!meta||!title)return;
-  if (!nextEvent && !scheduleFailed && archiveLink) {
-    meta.textContent = calendarRange
-      ? calendarRange.from.replaceAll('-', '.') + ' – ' + calendarRange.to.replaceAll('-', '.')
-      : '최근 12개월';
-    title.textContent = '방송 기록 둘러보기';
-    nextButton.disabled = false;
-    nextButton.removeAttribute('title');
-    return;
-  }
   if(!nextEvent){meta.textContent='다음 방송';title.textContent=scheduleFailed?'일정을 불러오지 못했어요':currentSchedule?'아직 예정된 방송이 없어요':'등록된 일정을 기다리고 있어요';nextButton.removeAttribute('title');return;}
-  const date=nextEvent.date===kstDate()?'오늘':formatKstDateLabel(nextEvent.date);
+  const date=nextEvent.date===kstDate()?'오늘':new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',weekday:'short'}).format(new Date(nextEvent.date+'T12:00:00+09:00'));
   const time=nextEvent.startAt ? nextEvent.startAt.slice(11,16) : '시간 미정';
   const status=nextEvent.status==='tentative'?'미확정':'';
   meta.textContent=['다음 방송',date,time,status].filter(Boolean).join(' · ');
   title.textContent=nextEvent.title;nextButton.title=meta.textContent+' · '+nextEvent.title;
 }
-async function openCalendarDateWithFeedback(date) {
-  const opened = await requestCalendarDate(date).catch(() => false);
-  if (opened !== false) return;
-  scheduleError.hidden = false;
-  scheduleError.textContent = '이 날짜를 불러오지 못했습니다. 달을 다시 선택해 주세요.';
+if(nextButton){
+  nextButton.addEventListener('click',async()=>{
+    if(!nextEvent || openingNext)return;
+    const date=nextEvent.date;openingNext=true;nextButton.disabled=true;
+    try{const opened=await requestCalendarDate(date);if(opened===false){scheduleError.hidden=false;scheduleError.textContent='이 날짜를 불러오지 못했습니다. 달을 다시 선택해 주세요.';}
+    }finally{openingNext=false;updateNextBroadcast();}
+  });
 }
+const localCalendar = isLoopbackHost && !isViewerOnly && !isStaticMode && dataSource?.mode === 'local-api'
+  ? setupLocalCalendar({
+      calendar, scheduleError, widget: isWidgetMode,
+      reload: async () => {
+        monthRecordsCache.clear();
+        monthObservationsCache.clear();
+        await loadSchedule();
+      },
+      onPrevMonth: () => moveMonth(-1),
+      onNextMonth: () => moveMonth(1),
+      onOpenDate: date => window.openScheduleDate(date),
+      onToday: () => document.querySelector('#today-month').click(),
+      onSelectMonth: value => {
+        monthInput.value = value;
+        monthInput.dispatchEvent(new Event('change'));
+      },
+    })
+  : null;
 
-if(nextButton) nextButton.addEventListener('click',async()=>{
-  if (!nextEvent && !scheduleFailed && archiveLink) {
-    const target = calendarRange
-      ? `./period/?from=${calendarRange.from}&end=${calendarRange.to}&to=${calendarRange.to}`
-      : archiveLink.href;
-    location.assign(target);
-    return;
-  }
-  if(!nextEvent || openingNext)return;
-  const date=nextEvent.date;openingNext=true;nextButton.disabled=true;
-  try {
-    await openCalendarDateWithFeedback(date);
-  } finally {
-    openingNext=false;
-    updateNextBroadcast();
-  }
-});
 function currentKstMonth() {
-  return kstDate().slice(0, 7);
-}
-
-function selectCalendarMonth(month) {
-  monthInput.value = month;
-  const url = new URL(location.href);
-  if (url.searchParams.get('month') === month) return;
-  url.searchParams.set('month', month);
-  history.replaceState(history.state, '', url);
-}
-
-function changeCalendarMonth(value, focusOnDate = null) {
-  const month = /^20\d{2}-(?:0[1-9]|1[0-2])$/.test(value) ? value : currentKstMonth();
-  const previous = paintedMonth;
-  selectCalendarMonth(month);
-  return render(month < previous ? -1 : 1, focusOnDate);
-}
-
-function showTodayMonth() {
-  const today = kstDate();
-  const month = today.slice(0, 7);
-  if (monthInput.value !== month || paintedMonth !== month) return changeCalendarMonth(month, today);
-  const day = calendar.querySelector(`.mobile-date[data-date="${today}"]`);
-  day?.focus({ preventScroll: true });
-  day?.closest('.calendar-day')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul", year: "numeric", month: "2-digit"
+  }).formatToParts(new Date());
+  const year = parts.find((item) => item.type === "year").value;
+  const month = parts.find((item) => item.type === "month").value;
+  return year + "-" + month;
 }
 
 function moveMonth(offset) {
   const [year, month] = monthInput.value.split("-").map(Number);
   const moved = new Date(Date.UTC(year, month - 1 + offset, 1));
-  selectCalendarMonth(moved.getUTCFullYear() + "-" + String(moved.getUTCMonth() + 1).padStart(2, "0"));
-  render(offset);
+  monthInput.value = moved.getUTCFullYear() + "-" + String(moved.getUTCMonth() + 1).padStart(2, "0");
+  render(true);
 }
-function adjacentDate(date, focusOnly = false) {
-  const month = date.slice(0, 7);
-  const direction = month < monthInput.value ? -1 : 1;
-  selectCalendarMonth(month);
-  if (!focusOnly) calendar.dataset.selectedDate = date;
-  calendar.dataset.keyboardDate = date;
-  render(direction, date);
+function adjacentDate(date) {
+  monthInput.value = date.slice(0,7);
+  selectCalendarDate(calendar, date);
+  render(true);
+  calendar.querySelector(`.mobile-date[data-date="${date}"]`)?.focus();
 }
 
 const MONTH_FETCH_TTL_MS = 30_000;
 const monthRecordsCache = new Map();
-// Each response also carries channel-wide live status. A different month's
-// request supersedes the previous one even when its response is still in flight.
-let latestObservationRequest;
-const widgetRecordsRetry = isWidgetMode ? document.querySelector('#retry-widget-records') : null;
-const widgetRecordsGuide = widgetRecordsRetry?.parentElement;
-
-function setWidgetRecordsRetry(month) {
-  if (!widgetRecordsRetry || !widgetRecordsGuide) return;
-  const returnFocus = !month && document.activeElement === widgetRecordsRetry;
-  if (month) widgetRecordsGuide.dataset.retryRecordsMonth = month;
-  else delete widgetRecordsGuide.dataset.retryRecordsMonth;
-  widgetRecordsRetry.hidden = !month;
-  widgetRecordsRetry.setAttribute('aria-disabled', 'false');
-  if (returnFocus) {
-    const selected = calendar.querySelector('.mobile-date[aria-pressed="true"]');
-    (selected || calendar.querySelector('.mobile-date'))?.focus({ preventScroll: true });
-  }
-}
-
-widgetRecordsRetry?.addEventListener('click', () => {
-  if (widgetRecordsRetry.getAttribute('aria-disabled') === 'true') return;
-  monthRecordsCache.delete(monthInput.value);
-  void render();
-});
+const monthObservationsCache = new Map();
 
 async function loadMonthRecords(month) {
   const entry = monthRecordsCache.get(month);
@@ -450,7 +239,7 @@ async function loadMonthRecords(month) {
     // The Worker returns at most 2,000 rows. A capped result cannot establish absence.
     const complete = result.records.length < 2000 && result.complete !== false &&
       result.partial !== true && result.truncated !== true;
-    return {records:coalesceRestartSplitRecords(projectBroadcastRecords(result.records)),complete,days:result.days};
+    return {records:coalesceRestartSplitRecords(projectBroadcastRecords(result.records)),complete};
   })();
   const recordEntry = { promise, settledAt: null };
   monthRecordsCache.set(month, recordEntry);
@@ -458,19 +247,10 @@ async function loadMonthRecords(month) {
   return promise;
 }
 
-function calendarLiveView(snapshot) {
-  const state = snapshot && calendarLiveState(snapshot);
-  if (!state) return null;
-  const channel = pack.channelId;
-  const liveUrl = snapshot.liveNow?.liveUrl ||
-    (/^[0-9a-f]{32}$/i.test(channel) ? 'https://chzzk.naver.com/live/' + channel : '');
-  return {...snapshot.liveNow, ...state, liveUrl};
-}
-
-function updateLiveNowBanner(liveNow) {
+function updateLiveNowBanner(liveNow, live) {
   const banner = document.querySelector('#live-now-banner');
   if (!banner) return;
-  if (!liveNow) {
+  if (!live) {
     banner.hidden = true;
     banner.replaceChildren();
     return;
@@ -479,7 +259,7 @@ function updateLiveNowBanner(liveNow) {
   banner.hidden = false;
   const badge = document.createElement('span');
   badge.className = 'live-now-badge';
-  badge.textContent = '생방송 중';
+  badge.textContent = '🔴 지금 생방송 중';
   const copy = document.createElement('div');
   copy.className = 'live-now-copy';
   const titleEl = document.createElement('strong');
@@ -508,25 +288,22 @@ function updateLiveNowBanner(liveNow) {
     copy.append(tagRow);
   }
   banner.append(badge, copy);
-  const liveHref = liveNow.liveUrl;
+  const liveHref = liveNow?.liveUrl || (pack.channelId && /^[0-9a-f]{32}$/i.test(pack.channelId) ? `https://chzzk.naver.com/live/${pack.channelId}` : '');
   if (liveHref) {
     const anchor = document.createElement('a');
     anchor.className = 'live-now-link';
     anchor.href = liveHref;
     anchor.target = '_blank';
     anchor.rel = 'noopener noreferrer';
-    anchor.textContent = '시청하기 ↗';
+    anchor.textContent = '방송 보러가기 ↗';
     banner.append(anchor);
   }
 }
 
-async function loadMonthObservations(month, force = false) {
-  if (isStaticMode) {
-    const {days}=await loadMonthRecords(month);
-    return {outcomes:Object.fromEntries((days||[]).map(day=>[day.date,day]))};
-  }
-  const entry = latestObservationRequest;
-  if (entry?.month === month && (entry.settledAt == null || (!force && Date.now() - entry.settledAt < MONTH_FETCH_TTL_MS))) {
+async function loadMonthObservations(month) {
+  if (dataSource?.mode === 'static-json') return {outcomes:{}};
+  const entry = monthObservationsCache.get(month);
+  if (entry && (entry.settledAt == null || Date.now() - entry.settledAt < MONTH_FETCH_TTL_MS)) {
     return entry.promise;
   }
   const promise = (async () => {
@@ -535,31 +312,24 @@ async function loadMonthObservations(month, force = false) {
     const result=await response.json();
     if(result?.month!==month || !Array.isArray(result.days))throw new Error('INVALID_OBSERVATIONS');
     const outcomes=Object.fromEntries(result.days.map(day=>[day.date,day]));
-    if(calendarLiveState(result) && result.current?.status==='OPEN' && Number.isSafeInteger(result.current.openedAtMs) && result.current.openedAtMs>0 && result.current.openedAtMs<=Date.now()){
+    if(result.current?.status==='OPEN' && Number.isSafeInteger(result.current.openedAtMs) && result.current.openedAtMs>0 && result.current.openedAtMs<=Date.now()){
       const date=kstDate(new Date(result.current.openedAtMs));
       if(date.startsWith(month+'-'))outcomes[date]={...outcomes[date],started:true,
         liveStartAtMs:result.current.openedAtMs,liveCheckedAtMs:result.current.checkedAtMs};
     }
     return {outcomes, current:result.current, liveNow:result.liveNow};
   })();
-  const request = { month, promise, settledAt: null };
-  latestObservationRequest = request;
-  promise.then(
-    () => { request.settledAt = Date.now(); },
-    () => { if (latestObservationRequest === request) latestObservationRequest = null; }
-  );
+  const obsEntry = { promise, settledAt: null };
+  monthObservationsCache.set(month, obsEntry);
+  promise.then(() => { obsEntry.settledAt = Date.now(); }, () => { if (monthObservationsCache.get(month) === obsEntry) monthObservationsCache.delete(month); });
   return promise;
 }
 
-function dayEvidenceKey(outcomes) {
-  return JSON.stringify(outcomes,(key,value)=>
-    key==='checkedAtMs' || key==='liveCheckedAtMs' ? undefined : value);
-}
-
 let refreshObservations;
-async function render(direction = 0, focusOnDate = null) {
-  const focusOrigin = document.activeElement;
+async function render(turn = false) {
   const month = monthInput.value, request = ++recordsRequest;
+  const direction = turn && renderedMonth ? month.localeCompare(renderedMonth) : 0;
+  renderedMonth = month;
   renderedKstDate=kstDate();
   const monthEvents = partitionPlans((currentSchedule?.events || []).filter(event => event.date.startsWith(month)),renderedKstDate).upcoming;
   const notices=monthEvents.filter(outlookLabel).length;
@@ -571,143 +341,65 @@ async function render(direction = 0, focusOnDate = null) {
   summary.textContent = monthSummary;
   document.querySelector("#month-title").textContent = `${month.slice(0,4)}년 ${Number(month.slice(5))}월`;
   let monthRecords=[],dayOutcomes={},live=null,recordsComplete=false,observationsReady=false,archiveReady=false;
-  let latest, loading=false;
-  let recordsSettled = false;
-  let pendingPaint, commitPaint, paintFrame;
   const paint=()=>{
     if(request!==recordsRequest)return;
-    paintedMonth = month;
-    paintedScheduleRequest = scheduleRequest;
-    const restReady = Boolean(!scheduleFailed && currentSchedule!==undefined && recordsComplete && observationsReady && archiveReady);
-    const restRange = observedDateRange(dayOutcomes);
-    const inferredRestMode = currentSchedule?.inferredRestMode === 'likely_rest' ? 'likely_rest' : 'rest';
-    const missingMonth=evidenceOnly && restReady && month<currentKstMonth() && !monthRecords.length &&
-      !Object.values(dayOutcomes).some(day=>day.status==='broadcast' || day.status==='observed_off');
-    const coverage=document.querySelector('#calendar-coverage');
-    if(coverage){
-      const first = evidenceOnly && restReady && restRange?.firstRecordedDate;
-      const startsPartway = first && first.startsWith(month+'-') && first.slice(-2)!=='01';
-      coverage.hidden = !(missingMonth || startsPartway);
-      if(!coverage.hidden){
-        const mergedMonthLinks = calendarArchiveLinks(currentSchedule?.linksByDate || {}, month);
-        const hasMonthUploads = Object.entries(mergedMonthLinks).some(([d, list]) => d.startsWith(month + '-') && Array.isArray(list) && list.length > 0);
-        const isBeforeFirstRecord = Boolean(first && month < first.slice(0, 7));
-        const note = startsPartway
-          ? Number(month.slice(5))+'월 '+Number(first.slice(-2))+'일부터 방송 기록이 있어요. 이전 날짜는 휴방 여부를 알 수 없어요.'
-          : (hasMonthUploads
-              ? (isBeforeFirstRecord
-                  ? '이 달은 수집된 방송 기록 이전 구간으로 유튜브 업로드 기록만 표시해요.'
-                  : '이 달은 수집된 방송 기록이 없어 유튜브 업로드 기록만 표시해요. 휴방 여부는 알 수 없어요.')
-              : '이 달은 수집된 방송 기록이 없어 휴방 여부를 알 수 없어요.');
-        if(coverage.textContent!==note)coverage.textContent=note;
-      }
-    }
-    const moveFocus = document.activeElement === focusOrigin ? focusOnDate : null;
-    focusOnDate = null;
-    renderSchedule(calendar,null,currentSchedule,month,monthRecords,{onAdjacentDate:adjacentDate,live,dayOutcomes,restReady,evidenceOnly,
-      restRange, missingMonth, inferredRestMode, onQuickAdd: localEditing && (currentSchedule || !scheduleFailed) ? openCalendarQuickPlan : null});
-    if (direction && recordsSettled) {
-      const grid = calendar.querySelector('.calendar');
-      if (!reducedMotion.matches && grid?.animate) {
-        grid.animate([{opacity:.75,transform:`translateX(${Math.sign(direction)*6}px)`},
-          {opacity:1,transform:'translateX(0)'}],{duration:180,easing:'cubic-bezier(.2,.7,.2,1)'});
-      }
-      direction = 0;
-    }
-    if (moveFocus) {
-      const target = calendar.querySelector(`.mobile-date[data-date="${moveFocus}"]`);
+    const active = document.activeElement;
+    const focusDate = calendar.contains(active) && active.dataset.date;
+    renderSchedule(calendar,null,currentSchedule,month,monthRecords,{onAdjacentDate:adjacentDate,live,dayOutcomes,restReady:Boolean(!scheduleFailed && currentSchedule && recordsComplete && observationsReady && archiveReady),
+      restRange:observedDateRange(dayOutcomes),
+      onQuickAdd: localCalendar && currentSchedule && !scheduleFailed && recordsComplete
+        ? localCalendar.openCalendarQuickPlan : null});
+    localCalendar?.update({ schedule: currentSchedule, month, live, streamerName: currentSchedule?.streamer || pack.name });
+    if (focusDate) {
+      const control = active.classList.contains('parts-switch') ? 'parts-switch' : 'mobile-date';
+      const target = calendar.querySelector(`.${control}[data-date="${focusDate}"]`) || calendar.querySelector(`.mobile-date[data-date="${focusDate}"]`);
       target?.focus({ preventScroll: true });
-      target?.closest('.calendar-day').scrollIntoView({ block:'nearest', inline:'nearest' });
     }
-    quickPlan?.restoreAnchor((date) => calendar.querySelector(`.mobile-date[data-date="${date}"]`));
     enhanceCardText();
-    if (isWidgetMode && widgetShell) {
-      widgetShell.update({
-        schedule: currentSchedule,
-        month,
-        records: monthRecords,
-        dayOutcomes,
-        restReady,
-        restRange,
-        live,
-        streamerName: currentSchedule?.streamer || pack.name || 'DAYLINE',
-        isLoopback: isLoopbackHost,
-        isStaticMode,
-      });
-    }
   };
-  const queuePaint = () => {
-    if (!pendingPaint) {
-      pendingPaint = new Promise((resolve, reject) => {
-        commitPaint = () => {
-          pendingPaint = null;
-          try { paint(); resolve(); } catch (error) { reject(error); }
-        };
-        paintFrame = requestAnimationFrame(commitPaint);
-      });
-    }
-    const done = pendingPaint;
-    if (recordsSettled && observationsReady && archiveReady) {
-      cancelAnimationFrame(paintFrame);
-      commitPaint();
-    }
-    return done;
-  };
-  // Fast local reads usually finish within one frame. Avoid building a blank
-  // interactive month immediately before its records arrive.
-  if (paintedMonth !== month) requestAnimationFrame(() => {
-    if (request === recordsRequest && !recordsSettled) queuePaint();
-  });
-  // Fold early observations into the records paint without waiting for them.
-  refreshObservations=async (force=false)=>{
-    if(request!==recordsRequest || loading)return;
+  paint();
+  // Observation failures never hold up the independent broadcast-record view.
+  let latest, loading=false;
+  refreshObservations=async ()=>{
     if(live && !calendarLiveState(latest)){
       live=null;
-      updateLiveNowBanner(null);
-      window.refreshWeekStatus?.(null);
-      if(recordsSettled)queuePaint();
+      updateLiveNowBanner(null,null);
+      paint();
     }
+    if(loading)return;
     loading=true;
-    const snapshot=await loadMonthObservations(month,force).catch(()=>null);
+    const snapshot=await loadMonthObservations(month).catch(()=>null);
     loading=false;
     if(request!==recordsRequest)return;
-    const next=calendarLiveView(snapshot);
-    const changed=next?.startDate!==live?.startDate || next?.startTime!==live?.startTime ||
-      next?.liveUrl!==live?.liveUrl || next?.title!==live?.title;
-    // Check changes in day evidence even when the live banner stays the same.
-    // New poll timestamps alone must not destroy focus or redraw the grid.
-    const daysChanged=snapshot && (!observationsReady ||
-      dayEvidenceKey(snapshot.outcomes)!==dayEvidenceKey(dayOutcomes));
-    const ended=live && !next && snapshot;
-    latest=snapshot;
-    live=next;
-    if(snapshot){
+    if(snapshot) {
       dayOutcomes=snapshot.outcomes;
-      observationsReady=true;
+      latest=snapshot;
     }
-    updateLiveNowBanner(live);
-    window.refreshWeekStatus?.(live);
+    const next=calendarLiveState(latest);
+    const changed=next?.startDate!==live?.startDate || next?.startTime!==live?.startTime;
+    if(changed || !observationsReady || latest?.liveNow)updateLiveNowBanner(latest?.liveNow,next);
+    if(window.refreshWeekStatus)window.refreshWeekStatus(next);
+    const first=snapshot && !observationsReady;
+    if(snapshot)observationsReady=true;
+    const ended=live && !next;
+    live=next;
     if(ended && month===currentKstMonth()){
       monthRecordsCache.delete(month);
       void render();
-    }else if(recordsSettled && (daysChanged || changed))queuePaint();
+    }else if(first || changed)paint();
   };
   void refreshObservations();
   const recordStatus = document.querySelector("#records-status");
-  if (widgetRecordsGuide?.dataset.retryRecordsMonth === month) {
-    widgetRecordsRetry.setAttribute('aria-disabled', 'true');
-  } else {
-    setWidgetRecordsRetry(null);
-  }
   calendar.setAttribute('aria-busy','true');
   document.querySelector('#content-legend').replaceChildren();
   recordStatus.textContent = "방송기록을 불러오는 중입니다.";
   try {
     const {records,complete} = await loadMonthRecords(month);
     if (request !== recordsRequest) return false;
-    monthRecords=records;
-    recordsComplete=complete;
+    monthRecords=records;recordsComplete=complete;paint();
     if(!scheduleFailed){scheduleError.hidden=true;scheduleError.textContent='';}
+    // Only decorate a user month change after its final data arrives.
+    turnCalendar(calendar, direction);
     const legend=document.querySelector('#content-legend');legend.replaceChildren();
     setScheduleEventArtwork(currentSchedule?.events || []);
     const scheduleByDate = new Map();
@@ -723,53 +415,38 @@ async function render(direction = 0, focusOnDate = null) {
     for(const item of items){if(eventKind(item)==='off')continue;const visual=visualFor(item);const legendKey=visual.key==='game'?'game:'+visual.label:visual.key;if(seen.has(legendKey))continue;seen.add(legendKey);
       const label=document.createElement('span');label.className='content-label tone-'+visual.tone;label.textContent=visual.label;legend.append(label);}
     recordStatus.textContent = `${month.slice(0,4)}년 ${Number(month.slice(5))}월 · 완료 방송기록 ${records.length}개`;
-    if (!complete) {
-      recordStatus.textContent = isWidgetMode ? '일부 방송기록만 표시됩니다.' : '일부 방송기록만 표시됩니다. 달을 다시 선택해 주세요.';
-      setWidgetRecordsRetry(month);
+    if(!complete){
+      recordStatus.textContent = '일부 방송기록만 표시됩니다. 달을 다시 선택해 주세요.';
       setGuideOpen(true);
-    } else {
-      setWidgetRecordsRetry(null);
     }
     summary.textContent = monthSummary + ` · 방송기록 ${records.length}개`;
     return true;
   } catch {
     if (request === recordsRequest) {
-      recordStatus.textContent = isWidgetMode ? '방송기록을 불러오지 못했습니다.' : '방송기록을 불러오지 못했습니다. 달을 다시 선택해 주세요.';
-      setWidgetRecordsRetry(month);
+      recordStatus.textContent = "방송기록을 불러오지 못했습니다. 달을 다시 선택해 주세요.";
       setGuideOpen(true);
     }
     return false;
   } finally {
     if (request === recordsRequest) {
-      recordsSettled = true;
       calendar.setAttribute('aria-busy','false');
-      void loadCalendarArchive(month,currentSchedule,monthRecords).then(loaded=>{
-        if (request !== recordsRequest) return;
-        archiveReady = loaded;
-        queuePaint();
-      });
-      // A date opener needs its records in the DOM. Cached archive and
-      // observation promises can finish before this same frame paints.
-      await queuePaint();
+      void loadCalendarArchive(month,currentSchedule,monthRecords).then(loaded=>{if(request===recordsRequest){archiveReady=loaded;paint();}});
     }
   }
 }
 
 async function loadSchedule() {
-  const request = ++scheduleRequest;
   try {
-    // Artwork is optional. Repaint only if this schedule was already drawn without it.
-    void loadPublishedGameArtwork({ base: BASE }).then(loaded => {
-      if (loaded && request === scheduleRequest && paintedScheduleRequest === request) void render();
-    });
-    const result = await (dataSource ? dataSource.fetchSchedule()
-      : fetch(BASE + "/api/schedule", { cache: "no-store" }).then(res => {
-          if (!res.ok) throw new Error("일정을 불러오지 못했습니다.");
-          return res.json();
-        }));
-    if (request !== scheduleRequest) return;
+    const [result] = await Promise.all([
+      dataSource
+        ? dataSource.fetchSchedule()
+        : fetch(BASE + "/api/schedule", { cache: "no-store" }).then(res => {
+            if (!res.ok) throw new Error("일정을 불러오지 못했습니다.");
+            return res.json();
+          }),
+      loadPublishedGameArtwork({base:BASE})
+    ]);
     currentSchedule = result.schedule;
-    scheduleFailed = false;
     const widgetNameNode = document.querySelector('#widget-streamer-name');
     if (widgetNameNode) {
       widgetNameNode.textContent = currentSchedule?.streamer || pack.name || 'DAYLINE';
@@ -793,11 +470,10 @@ async function loadSchedule() {
     } else {
       summary.textContent = "첫 일정 게시를 기다리고 있습니다.";
     }
-    await render();
+    render();
   } catch {
-    if (request !== scheduleRequest) return;
     scheduleFailed=true;scheduleError.hidden=false;scheduleError.textContent='예정 일정을 불러오지 못했습니다. 확인된 방송기록은 계속 볼 수 있습니다.';
-    await render();
+    updateNextBroadcast();
   }
 }
 
@@ -816,15 +492,32 @@ async function registration() {
   return navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE + "/" });
 }
 
+function showPushFallback(message) {
+  notificationStatus.textContent = message + ' ';
+  if (subscribeDialog) {
+    const linkBtn = document.createElement('button');
+    linkBtn.type = 'button';
+    linkBtn.className = 'inline-subscribe-link';
+    linkBtn.textContent = '달력 구독(.ics) 열기';
+    linkBtn.addEventListener('click', () => subscribeDialog.showModal());
+    notificationStatus.append(linkBtn);
+  }
+  subscribeButton.disabled = true;
+}
+
 async function updateSubscriptionState() {
+  if (isStaticMode) {
+    showPushFallback('정적 공개 모드에서는 실시간 웹 푸시 알림을 지원하지 않아요.');
+    return;
+  }
   if (!pushReady()) {
     notificationStatus.textContent = "이 브라우저에서는 웹 푸시 알림을 사용할 수 없습니다.";
-    notificationForm.querySelector("button[type=submit]").disabled = true;
+    subscribeButton.disabled = true;
     return;
   }
   if (Notification.permission === "denied") {
     notificationStatus.textContent = "브라우저 설정에서 이 사이트의 알림 차단을 해제해 주세요.";
-    notificationForm.querySelector("button[type=submit]").disabled = true;
+    subscribeButton.disabled = true;
     return;
   }
   try {
@@ -876,6 +569,10 @@ notificationForm.addEventListener("submit", async (event) => {
     const permission = await Notification.requestPermission();
     if (permission !== "granted") throw new Error("알림이 허용되지 않았습니다. 브라우저 설정을 확인해 주세요.");
     const keyResponse = await fetch(BASE + "/api/notifications/key");
+    if (keyResponse.status === 404 || keyResponse.status === 503) {
+      showPushFallback("이 서버에서는 아직 웹 푸시 알림이 설정되지 않았어요.");
+      return;
+    }
     if (!keyResponse.ok) throw new Error("알림 기능을 준비 중입니다.");
     const { publicKey } = await keyResponse.json();
     const reg = await registration();
@@ -938,63 +635,28 @@ registerSearchDayOpener(async (item, origin, isCurrent, exact)=>{
     const selected=matching.length===1 ? matching[0] : null;
     const outcomes=snapshot?.outcomes;
     const observed=item.date===kstDate() ? observedOutlookIds(events,records,outcomes?.[item.date],links) : null;
-    const outcome=projectDayOutcome(events,records,item.date,monthRecords,outcomes?.[item.date],{links,evidenceOnly,live:calendarLiveView(snapshot),restReady:Boolean(!scheduleFailed && currentSchedule!==undefined && complete && outcomes && archiveReady),
-      restRange:observedDateRange(outcomes),observedOutlooks:observed,inferredRestMode:currentSchedule?.inferredRestMode==='likely_rest'?'likely_rest':'rest'});
+    const outcome=projectDayOutcome(events,records,item.date,monthRecords,outcomes?.[item.date],{links,restReady:Boolean(!scheduleFailed && currentSchedule && complete && outcomes && archiveReady),
+      restRange:observedDateRange(outcomes),observedOutlooks:observed});
     openDay(item.date,events,records,links,origin,outcome,{exact,id:selected?.id,source:selected?.source},observed);
     return true;
   } catch {return false;}
 });
 registerCalendarDateOpener(async (date,isCurrent)=>{
-  closeDayPanel();
-  const month=date.slice(0,7);
-  const selector='.mobile-date[data-date="'+date+'"]';
-  const hasScheduledContent=currentSchedule?.events.some(event=>event.date===date);
-  selectCalendarMonth(month);
-  let target=hasScheduledContent && paintedMonth===month ? calendar.querySelector(selector) : null;
-
-  // An available plan can open while its month's archive is still loading.
-  if(!target || target.classList.contains('quick-add-anchor')){
-    const rendering = render();
-    const request = recordsRequest;
-    const stillCurrent = () => request === recordsRequest && monthInput.value === month && isCurrent();
-    if (hasScheduledContent) {
-      // The schedule is already known. The first frame builds its clickable
-      // date even when this month's broadcast records are still in flight.
-      await new Promise(resolve => requestAnimationFrame(resolve));
-      if (!stillCurrent()) return null;
-      target = calendar.querySelector(selector);
-    }
-    if (!target || target.classList.contains('quick-add-anchor')) {
-      const loaded = await rendering;
-      if (!stillCurrent()) return null;
-      if (!loaded && !hasScheduledContent) return false;
-      target = calendar.querySelector(selector);
-    }
-  }
+  closeDayPanel();monthInput.value=date.slice(0,7);
+  const rendering=render(),request=recordsRequest,loaded=await rendering;
+  if(request!==recordsRequest || monthInput.value!==date.slice(0,7) || !isCurrent())return null;
+  if(!loaded)return false;
+  const target=calendar.querySelector('.mobile-date[data-date="'+date+'"]');
   if(!target)return false;
-  target.focus({preventScroll:true});
-  target.click();
-  return true;
+  target.focus({preventScroll:true});target.click();return true;
 });
-monthInput.value = currentKstMonth();
-const selectedMonth=new URL(location.href).searchParams.get('month');
-if(/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(selectedMonth||''))monthInput.value=selectedMonth;
-monthInput.addEventListener("change", () => changeCalendarMonth(monthInput.value));
-document.querySelector("#previous-month").addEventListener("click", () => moveMonth(-1));
-document.querySelector("#next-month").addEventListener("click", () => moveMonth(1));
-document.querySelector("#today-month").addEventListener("click", showTodayMonth);
-const startupRequest = recordsRequest;
-void loadMonthRecords(monthInput.value).then(() => {
-  requestAnimationFrame(() => {
-    if (recordsRequest === startupRequest) void render();
-  });
-}).catch(()=>{});
-void loadMonthObservations(monthInput.value).catch(()=>{});
+// Allow weekly ticket/day buttons and #day-YYYY-MM-DD links (e.g. from cafe.html) to open the detail panel.
 window.openScheduleDate = async (date, origin = null) => {
   if (!/^20\d{2}-\d{2}-\d{2}$/.test(date || '')) return false;
   const month = date.slice(0, 7);
+  selectCalendarDate(calendar, date);
   if (monthInput.value !== month) {
-    selectCalendarMonth(month);
+    monthInput.value = month;
     await render();
   }
   const [recordsRes, obsSnap] = await Promise.all([
@@ -1008,17 +670,18 @@ window.openScheduleDate = async (date, origin = null) => {
   const dayLinks = calendarArchiveLinks(currentSchedule?.linksByDate || {}, month)[date] || [];
   const outcomes = obsSnap?.outcomes;
   const observed = date === kstDate() ? observedOutlookIds(dayEvents, dayRecords, outcomes?.[date], dayLinks) : null;
-  const liveState = date === kstDate() && obsSnap ? calendarLiveState(obsSnap) : null;
-  const outcome = liveState
-    ? { status: 'live', label: '방송 중', details: liveState.startDate === date ? liveState.startTime + ' 시작' : '전날부터', startedToday: liveState.startDate === date }
+  const live = date === kstDate() && obsSnap ? calendarLiveState(obsSnap) : null;
+  const outcome = live
+    ? { status: 'live', label: '방송 중', details: live.startDate === date ? live.startTime + ' 시작' : '전날부터', startedToday: live.startDate === date }
     : projectDayOutcome(dayEvents, dayRecords, date, monthRecords, outcomes?.[date], {
         links: dayLinks,
         restReady: Boolean(!scheduleFailed && currentSchedule && recordsRes.complete && outcomes && archiveReady),
         restRange: observedDateRange(outcomes),
         observedOutlooks: observed,
-        inferredRestMode: currentSchedule?.inferredRestMode === 'likely_rest' ? 'likely_rest' : 'rest',
       });
-  openDay(date, dayEvents, dayRecords, dayLinks, origin || document.activeElement, outcome, null, observed);
+  if (calendar.dataset.selectedDate !== date) return false;
+  const source = origin?.isConnected ? origin : document.querySelector(`#week-grid [data-day="${date}"]`);
+  openDay(date, dayEvents, dayRecords, dayLinks, source || document.activeElement, outcome, null, observed);
   return true;
 };
 function openHashDay() {
@@ -1032,42 +695,38 @@ document.addEventListener('dayline-schedule', event => {
     updateNextBroadcast();
   }
 });
-void loadSchedule().then(() => openHashDay());
-// Only the hosted API can register and deliver push notifications.
-if (isStaticMode || dataSource?.mode === 'local-api') {
-  notificationForm.closest('.notification-panel').remove();
-  const footerLink = document.querySelector('footer a[href="#notification-title"]');
-  if (footerLink) {
-    footerLink.href = './schedule.ics';
-    footerLink.download = 'schedule.ics';
-    footerLink.textContent = '일정 파일 받기 (.ics)';
-  }
-} else {
-  updateSubscriptionState();
-}
+monthInput.value = currentKstMonth();
+const selectedMonth=new URL(location.href).searchParams.get('month');
+if(/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(selectedMonth||''))monthInput.value=selectedMonth;
+monthInput.addEventListener("change", () => {if(!/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(monthInput.value))monthInput.value=currentKstMonth();render(true);});
+document.querySelector("#previous-month").addEventListener("click", () => moveMonth(-1));
+document.querySelector("#next-month").addEventListener("click", () => moveMonth(1));
+document.querySelector("#today-month").addEventListener("click", () => { monthInput.value = currentKstMonth(); selectCalendarDate(calendar, kstDate()); render(true); });
+render();
+loadSchedule().then(() => openHashDay());
+updateSubscriptionState();
 
 // Open overnight tabs update at the next KST day without writes or republishing.
-function refreshDay() {
-  if (kstDate() !== renderedKstDate) {
-    suggestionsRequest = null;
-    if (monthInput.value===renderedKstDate.slice(0,7) && monthInput.value!==currentKstMonth()) {
-      selectCalendarMonth(currentKstMonth());
-    }
+function refreshDay(){
+  if(kstDate()!==renderedKstDate){
+    if(monthInput.value===renderedKstDate.slice(0,7))monthInput.value=currentKstMonth();
     void render();
-  } else if (!isStaticMode) void refreshObservations?.(true);
+  }else if(!isStaticMode)void refreshObservations();
 }
 setInterval(()=>{if(!document.hidden){refreshDay();updateNextBroadcast();}},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshDay();updateNextBroadcast();}});
 if (isWidgetMode || (isLoopbackHost && !isStaticMode)) {
   const triggerLiveReload = () => {
-    suggestionsRequest = null;
     monthRecordsCache.clear();
-    latestObservationRequest = null;
+    monthObservationsCache.clear();
     void loadSchedule();
   };
-  studioChannel?.addEventListener('message', (event) => {
-    if (event.data?.type === 'mutated') triggerLiveReload();
-  });
+  if (typeof BroadcastChannel === 'function') {
+    const ch = new BroadcastChannel('cva-dayline-studio');
+    ch.addEventListener('message', (e) => {
+      if (e?.data?.type === 'mutated') triggerLiveReload();
+    });
+  }
   if (isWidgetMode) {
     setInterval(triggerLiveReload, 300_000);
   }

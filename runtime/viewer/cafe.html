@@ -6,18 +6,25 @@
   <meta name="theme-color" content="#ffb44b">
   <meta name="description" content="방송 일정과 다시보기 탐색 뷰어.">
   <title>카페 대문 · Creator 방송 달력 · CVA DAYLINE</title>
-  <link rel="icon" href="./assets/dayline-symbol.svg?v=986a07b184">
+  <link rel="icon" href="./assets/dayline-symbol.svg?v=2fa893810b">
   <meta name="referrer" content="no-referrer">
   <link id="dayline-fonts-css" rel="stylesheet" href="./assets/fonts/fonts.css?v=7e406e2de8" media="print">
-  <link rel="stylesheet" href="./skin.css?v=1023bba6de">
-  <link rel="stylesheet" href="./cells.css?v=2d2a3928a9">
+  <link rel="preload" as="style" href="./style.css">
+  <link rel="preload" as="style" href="./polish.css">
+  <link rel="preload" as="style" href="./editorial.css">
+  <link rel="preload" as="style" href="./visual-props.css">
+  <link rel="preload" as="style" href="./dayline.css">
+  <link rel="preload" as="style" href="./dayline-light.css">
+  <link rel="preload" as="style" href="./dayline-install.css">
+  <link rel="stylesheet" href="./skin.css?v=76cf76f6c2">
+  <link rel="stylesheet" href="./cells.css?v=0dd0f28d6d">
   <link rel="stylesheet" href="./flow.css?v=d33a145e68">
   <link rel="stylesheet" href="./gate.css?v=0162da4347">
   <link rel="stylesheet" href="./shelf.css?v=5a7196c87a">
   <link rel="stylesheet" href="./channel-pack/skin-tokens.css?v=66312b0a7b">
   <script src="./theme.js?v=e978ef70cf" data-calendar-shell></script>
   <script src="./channel-pack/browser-pack.js?v=c0d3bf684d" defer></script>
-  <script src="./cafe.bundle.min.js?v=b6915ddff7" type="module"></script>
+  <script src="./cafe.bundle.min.js?v=e714c11e89" type="module"></script>
 </head>
 <body class="cafe">
   <div class="cafe-shell">
@@ -40,7 +47,7 @@
           <div class="bar">
             <div class="view-modes" role="group" aria-label="일정 보기">
               <button type="button" data-mode="week" aria-pressed="true" aria-controls="week-grid"><span data-icon="week"></span>주간 일정</button>
-              <button type="button" data-mode="month" aria-pressed="false" aria-controls="gate-month">월간 달력</button>
+              <button type="button" data-mode="month" aria-pressed="false" aria-controls="gate-month"><span data-icon="month"></span>월간 달력</button>
               <button type="button" data-mode="find" aria-pressed="false" aria-controls="gate-find"><span data-icon="search"></span>기록 찾기</button>
             </div>
             <div id="week-controls" class="switch-date">
@@ -79,8 +86,8 @@
         </section>
         <div class="gate-extra">
           <div class="gate-pair">
-            <section class="featured" hidden>
-              <div class="gate-heading"><h2><span data-icon="cup"></span><span id="feature-caption"></span></h2><div class="turns" id="event-turn"></div></div>
+            <section class="featured" aria-busy="true">
+              <div class="gate-heading"><h2><span id="feature-caption"></span></h2><div class="turns" id="event-turn"></div></div>
               <div id="feature-info"></div>
             </section>
             <section class="goods" hidden>
@@ -95,7 +102,7 @@
             <div class="gate-heading">
               <div class="view-modes" role="group" aria-label="영상 채널">
                 <button type="button" data-channel="edited" aria-pressed="true"><img src="./assets/youtube-icon.png" alt="">편집 영상</button>
-                <button type="button" data-channel="replays" aria-pressed="false">풀 다시보기</button>
+                <button type="button" data-channel="replays" aria-pressed="false"><span data-icon="video"></span>풀 다시보기</button>
                 <button type="button" data-channel="chzzk" aria-pressed="false"><img src="./assets/chzzk-icon.png" alt="">치지직</button>
               </div>
               <div class="turns" id="film-turn"></div>
@@ -111,7 +118,7 @@
       <aside id="live-now-banner" class="live-now-banner" hidden role="status"></aside>
     </main>
     <footer id="cva-dayline-attribution" class="mast cafe cva-dayline-attribution" aria-label="TTaem CVA 출처">
-      <a class="gate-brand cva-attribution-home" href="https://ttaem.com" target="_blank" rel="noopener noreferrer"><img src="./assets/cva-logo.svg?v=f2079b0e7a" width="20" height="20" alt="" aria-hidden="true"><span>Powered by TTaem CVA · ttaem.com</span></a>
+      <a class="gate-brand cva-attribution-home" href="https://ttaem.com" target="_blank" rel="noopener noreferrer"><img src="./assets/cva-logo.svg?v=4e2760850e" width="20" height="20" alt="" aria-hidden="true"><span>Powered by TTaem CVA · ttaem.com</span></a>
       <nav class="cva-attribution-links sr-only" aria-label="CVA 프로젝트 링크">
         <a href="https://github.com/ttaem00/CVA-Dayline" rel="noopener noreferrer">CVA-Dayline</a>
         <a href="https://github.com/ttaem00/CVA-Loki" rel="noopener noreferrer">CVA-Loki</a>

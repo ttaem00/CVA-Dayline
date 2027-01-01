@@ -865,6 +865,12 @@
         ev?.stopPropagation?.();
         ev?.preventDefault?.();
         toggleRecapPick(meta);
+        const selected = recapPicks.has(meta.id);
+        btn.setAttribute("aria-label", `${meta.label} 결산 픽 ${selected ? "해제" : "담기"}`);
+        if (selected && !reduced()) btn.querySelector(".icon")?.animate?.(
+          [{ transform: "scale(.82)" }, { transform: "scale(1.22)" }, { transform: "scale(1)" }],
+          { duration: 220, easing: "ease-out" }
+        );
       });
       btn.dataset.pickId = meta.id;
       syncPickBtnUi(btn, picked);
@@ -951,7 +957,7 @@
       } else {
         selectStandaloneEdit(pick.item, $("recap-month-bar"), true, { sourceZone: "map" });
       }
-      $("atlas-spotlight")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      $("atlas-spotlight")?.scrollIntoView({ behavior: reduced() ? "auto" : "smooth", block: "center" });
     };
     const stepRecapMonth = (delta) => {
       if (!win?.domain) return;
@@ -970,6 +976,7 @@
       setMonth(months[nextIdx]);
     };
     function renderRecapPicksTray() {
+      $("overview-results").hidden = picksOnlyFilter;
       const tray = $("recap-picks-tray");
       if (!tray) return;
       if (recapPicks.size === 0 && !picksOnlyFilter) {
@@ -1761,7 +1768,9 @@
     const isLoopbackStudio = !hasViewerQuery && !isViewerOnlyMeta && data?.viewerOnly !== true
       && typeof location !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
       && (document?.querySelector?.('meta[name="dayline-data-mode"]')?.getAttribute("content") || "").trim() === "local-api";
-    const reduced=()=>window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const reduced=()=>document.documentElement.dataset.motion
+      ? document.documentElement.dataset.motion !== "full"
+      : window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const relationSelector="[data-relation-source]";
     let relationHover=null,relationInput="pointer",relationPointer=null,hadActiveRelation=false;
     const splitIds=value=>(value||"").split("|").filter(Boolean);
@@ -1996,9 +2005,7 @@
         const start=D.day(fromIso),end=D.day(toIso)+D.DAY;
         if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return;
         cancelGestures();
-        const vp=V.clampViewport(win.domain,start,end,D.DAY);
-        state={...state,monthScope:"",viewStart:vp.start,viewEnd:vp.endExclusive,requestedFrom:"",requestedTo:""};
-        delete state.monthReturnStart;delete state.monthReturnEnd;
+        state=V.selectDateRange(win.domain,state,start,end);
         closeDialog();update(true);
       };
       const domYear=win.period.endDate.slice(0,4);
@@ -2017,9 +2024,7 @@
         const clampedEnd=Math.min(end,win.domain.endExclusive),clampedStart=Math.max(start,win.domain.start);
         if(clampedEnd<=clampedStart)return;
         cancelGestures();
-        const vp=V.clampViewport(win.domain,clampedStart,clampedEnd,D.DAY);
-        state={...state,monthScope:"",viewStart:vp.start,viewEnd:vp.endExclusive};
-        delete state.monthReturnStart;delete state.monthReturnEnd;
+        state=V.selectDateRange(win.domain,state,clampedStart,clampedEnd);
         closeDialog();update(true);
       });
       openDialog("기간 선택 · 날짜로 이동",body,$("date-button"));
@@ -3557,13 +3562,54 @@
       }
       const all=$("atlas-scenes");if(all)all.hidden=true;
     }
-    function renderOverview() {
-      const domain=win.domain,span=domain.endExclusive-domain.start,track=$("overview-track");
-      $("overview-window").style.left=((state.viewStart-domain.start)/span*100)+"%";
-      $("overview-window").style.width=((state.viewEnd-state.viewStart)/span*100)+"%";
-      track.setAttribute("aria-valuenow",String(Math.round(((state.viewStart+state.viewEnd)/2-domain.start)/span*100)));
-      track.setAttribute("aria-valuetext",dateLong(win.period.start)+"–"+dateLong(win.period.end));
-      $("overview-start").textContent=dateLong(domain.start);$("overview-end").textContent=dateLong(domain.end);
+    function buildOverview(domain) {
+      const bars = $("overview-bars");
+      const counts = Array(Math.ceil(domain.days / 7)).fill(0);
+      for (const b of model.catalog) counts[Math.floor((b.time - domain.start) / (7 * D.DAY))]++;
+      const peak = Math.max(1, ...counts);
+      counts.forEach((count, i) => {
+        const bar = el("i");
+        bar.style.setProperty("--index", i);
+        bar.style.height = count / peak * 100 + "%";
+        bar.style.flexGrow = Math.min(7, domain.days - i * 7);
+        bars.append(bar);
+      });
+      const highlight = bars.cloneNode(true);
+      highlight.id = "overview-active";
+      bars.after(highlight);
+      const date = new Date(D.monthStart(domain.start));
+      while (date.getTime() < domain.endExclusive) {
+        const left = Math.max(domain.start, date.getTime());
+        const label = el("span", "", date.getUTCMonth() + 1 + "월");
+        date.setUTCMonth(date.getUTCMonth() + 1);
+        const right = Math.min(domain.endExclusive, date.getTime());
+        if (right - left < 15 * D.DAY) continue;
+        label.style.left = ((left + right) / 2 - domain.start) / (domain.days * D.DAY) * 100 + "%";
+        $("overview-months").append(label);
+      }
+    }
+    function renderOverview(period = win.period) {
+      const {domain} = win;
+      const track = $("overview-track");
+      if (!$("overview-bars").childElementCount) buildOverview(domain);
+      const first = (period.start - domain.start) / D.DAY;
+      const last = first + period.days;
+      track.style.setProperty("--from", first / domain.days * 100 + "%");
+      track.style.setProperty("--to", last / domain.days * 100 + "%");
+      const compact = period.days / domain.days * mapWidth < 110;
+      track.classList.toggle("is-compact", compact);
+      const from = dateLong(period.start), to = dateLong(period.end);
+      $("overview-start").textContent = compact && first + 1 !== last ? from.slice(5) + " – " + to.slice(5) : from.slice(5);
+      $("overview-end").textContent = to.slice(5);
+      const setSlider = (node, min, max, value, text) => {
+        node.setAttribute("aria-valuemin", min);
+        node.setAttribute("aria-valuemax", max);
+        node.setAttribute("aria-valuenow", value);
+        node.setAttribute("aria-valuetext", text);
+      };
+      setSlider($("overview-window"), 1, domain.days - period.days + 1, first + 1, from + " – " + to);
+      setSlider($("overview-from"), 1, last, first + 1, from);
+      setSlider($("overview-to"), first + 1, domain.days, last, to);
     }
     function renderMap() {
       const viewport=win.viewport,showReaction=true,unit="점";
@@ -3812,6 +3858,11 @@
       for(const [date,c]of heatButtons)c.setAttribute("aria-pressed",String(!!selDate&&date===selDate));
       paintRelations();
     }
+    // The selected detail may stay open after a range change. Lists use only the visible dates.
+    function rowsInViewport() {
+      const {start, endExclusive} = win.viewport;
+      return rows.filter(({time}) => time + D.DAY / 2 >= start && time + D.DAY / 2 < endExclusive);
+    }
     function buildUnifiedGroups() {
       const replayItems=[];
       const editItems=[];
@@ -3823,7 +3874,7 @@
       const includeEdits=!unifiedReplayOnly&&(!state.videoKind||state.videoKind==="youtube_edit"||isShortsMode);
 
       if(includeReplays){
-        for(const b of rows){
+        for(const b of rowsInViewport()){
           const copy=viewerCopy(b);
           const verifiedVod=b.links?.vod?.matchStatus==="verified"?b.links.vod:null;
           const activeReplay=(b.links?.youtubeReplays||[]).find(r=>r.matchStatus!=="held"&&r.playbackStatus==="playable"&&r.relationScope!=="same_day_shared"&&isEligibleReplay(r,b)&&(!V.videoMatchesActiveScope||V.videoMatchesActiveScope(r,b,getActiveMediaContext())))
@@ -5547,7 +5598,7 @@
       box.replaceChildren();
       editsBox?.replaceChildren();
 
-      const stableRows = rows.filter(b => b.time + D.DAY / 2 >= win.viewport.start && b.time + D.DAY / 2 < win.viewport.endExclusive);
+      const stableRows = rowsInViewport();
       const isShortsMode = state.videoKind === "youtube_short";
       const broadcastVideos = [];
       if (state.videoKind !== "youtube_edit" && !isShortsMode) {
@@ -6037,7 +6088,7 @@
     const scrollToListSection=(targetId,fallbackMode)=>{
       const elSec=$(targetId);
       if(elSec&&!elSec.hidden){
-        const behavior=window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches?"auto":"smooth";
+        const behavior=reduced()?"auto":"smooth";
         elSec.scrollIntoView({behavior,block:"start"});
         elSec.querySelector(".broadcast-group-heading")?.focus({preventScroll:true});
         return;
@@ -6161,7 +6212,7 @@
       e.preventDefault();e.stopPropagation();
       setHeatFocus(D.iso(Math.max(win.period.start,Math.min(win.period.end,t))),true);
     });
-    function cancelGestures(){if(zoomFrame)cancelAnimationFrame(zoomFrame);zoomFrame=0;queuedZoom=null;clearTimeout(gestureTimer);clearTimeout(viewportSettleTimer);viewportSettleTimer=0;gestureOpen=false;drag=null;for(const id of pointers.keys())if(scroller.hasPointerCapture?.(id))scroller.releasePointerCapture(id);pointers.clear();scroller.classList.remove("is-dragging");if(overviewDrag&&$("overview-track").hasPointerCapture?.(overviewDrag.pointerId))$("overview-track").releasePointerCapture(overviewDrag.pointerId);overviewDrag=null;}
+    function cancelGestures(){if(zoomFrame)cancelAnimationFrame(zoomFrame);zoomFrame=0;queuedZoom=null;clearTimeout(gestureTimer);clearTimeout(viewportSettleTimer);viewportSettleTimer=0;gestureOpen=false;drag=null;for(const id of pointers.keys())if(scroller.hasPointerCapture?.(id))scroller.releasePointerCapture(id);pointers.clear();scroller.classList.remove("is-dragging");if(overviewDrag){const track=$("overview-track");track.classList.remove("is-dragging");if(track.hasPointerCapture?.(overviewDrag.pointerId))track.releasePointerCapture(overviewDrag.pointerId);overviewDrag=null;renderOverview();$("period-label").textContent=$("range-readout").textContent;}}
     function applyViewport(next,gesture=false){if(Math.abs(next.viewStart-state.viewStart)<.5&&Math.abs(next.viewEnd-state.viewEnd)<.5)return;if(gesture&&!gestureOpen){save("push");gestureOpen=true;}state=next;update(!gesture,{viewportOnly:gesture});if(gesture){clearTimeout(viewportSettleTimer);viewportSettleTimer=setTimeout(settleViewportUpdate,120);clearTimeout(gestureTimer);gestureTimer=setTimeout(()=>{if(!drag&&!overviewDrag)gestureOpen=false;},220);}}
     function queueViewport(next){queuedZoom=next;if(zoomFrame)return;zoomFrame=requestAnimationFrame(()=>{const pending=queuedZoom;queuedZoom=null;zoomFrame=0;if(pending)applyViewport(pending,true);});}
     function flushViewport(){if(zoomFrame)cancelAnimationFrame(zoomFrame);zoomFrame=0;const pending=queuedZoom;queuedZoom=null;if(pending)applyViewport(pending,true);}
@@ -6181,11 +6232,85 @@
     function endPointer(e){if(!pointers.has(e.pointerId))return;const moved=drag?.moved;flushViewport();pointers.delete(e.pointerId);if(scroller.hasPointerCapture?.(e.pointerId))scroller.releasePointerCapture(e.pointerId);if(moved)suppressClickUntil=performance.now()+350;if(pointers.size===1){const a=pair()[0];drag={kind:"pan",x:a.x,y:a.y,state:{...state},moved:false};}else if(!pointers.size){drag=null;gestureOpen=false;scroller.classList.remove("is-dragging");}}
     scroller.addEventListener("pointerup",endPointer);scroller.addEventListener("pointercancel",endPointer);scroller.addEventListener("click",e=>{if(performance.now()<suppressClickUntil){e.preventDefault();e.stopImmediatePropagation();}},true);
     const overview=$("overview-track");
-    function overviewMove(x,base,offset=0){const rect=overview.getBoundingClientRect(),ratio=Math.max(0,Math.min(1,(x-rect.left)/Math.max(1,rect.width))),center=win.domain.start+ratio*(win.domain.endExclusive-win.domain.start);return V.panViewport(data,base,center-offset-(base.viewStart+base.viewEnd)/2);}
-    overview.addEventListener("pointerdown",e=>{if(e.button!==0)return;cancelGestures();const rect=overview.getBoundingClientRect(),position=win.domain.start+(e.clientX-rect.left)/Math.max(1,rect.width)*(win.domain.endExclusive-win.domain.start),inside=position>=state.viewStart&&position<=state.viewEnd;overviewDrag={state:{...state},pointerId:e.pointerId,offset:inside?position-(state.viewStart+state.viewEnd)/2:0};overview.setPointerCapture(e.pointerId);applyViewport(overviewMove(e.clientX,overviewDrag.state,overviewDrag.offset),true);e.preventDefault();});
-    overview.addEventListener("pointermove",e=>{if(overviewDrag){e.preventDefault();queueViewport(overviewMove(e.clientX,overviewDrag.state,overviewDrag.offset));}});
-    const endOverview=e=>{if(!overviewDrag)return;flushViewport();overviewDrag=null;gestureOpen=false;if(overview.hasPointerCapture?.(e.pointerId))overview.releasePointerCapture(e.pointerId);};overview.addEventListener("pointerup",endOverview);overview.addEventListener("pointercancel",endOverview);
-    overview.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;e.preventDefault();cancelGestures();applyViewport(V.panViewport(data,state,e.key==="Home"?win.domain.start-state.viewStart:e.key==="End"?win.domain.endExclusive-state.viewEnd:(state.viewEnd-state.viewStart)*(e.key==="ArrowLeft"?-.2:.2)));});
+    function moveRange(base, edge, days) {
+      const {domain} = win;
+      const delta = days * D.DAY;
+      if (edge === "from") {
+        const start = Math.max(domain.start, Math.min(base.end, base.start + delta));
+        return {...base, start, days: (base.end - start) / D.DAY + 1};
+      }
+      if (edge === "to") {
+        const end = Math.min(domain.end, Math.max(base.start, base.end + delta));
+        return {...base, end, days: (end - base.start) / D.DAY + 1};
+      }
+      const shift = Math.max(domain.start - base.start, Math.min(domain.end - base.end, delta));
+      return {...base, start: base.start + shift, end: base.end + shift};
+    }
+    function commitRange(period) {
+      const next = V.selectDateRange(win.domain, state, period.start, period.end + D.DAY);
+      applyViewport(next);
+    }
+    function previewRange(x) {
+      const {base, edge, origin, width, jump} = overviewDrag;
+      const days = Math.round(jump + (x - origin) / width * win.domain.days);
+      const period = moveRange(base, edge, days);
+      overviewDrag.preview = period;
+      renderOverview(period);
+      $("period-label").textContent = dateLong(period.start) + " – " + dateLong(period.end) + " · KST";
+    }
+    overview.addEventListener("pointerdown", e => {
+      if (e.button !== 0 || overviewDrag) return;
+      if (viewportSettleTimer) settleViewportUpdate();
+      cancelGestures();
+      const rect = overview.getBoundingClientRect();
+      const edge = e.target.dataset.edge;
+      const point = win.domain.start + (e.clientX - rect.left) / rect.width * win.domain.days * D.DAY;
+      const base = win.period;
+      // Even the shortest ranges keep a grip between the two spaced handles.
+      const from = $("overview-from").getBoundingClientRect();
+      const to = $("overview-to").getBoundingClientRect();
+      const betweenHandles = e.clientX >= from.left + from.width / 2 && e.clientX <= to.left + to.width / 2;
+      const jump = (edge || betweenHandles || (point >= base.start && point <= base.endExclusive))
+        ? 0 : (point - (base.start + base.endExclusive) / 2) / D.DAY;
+      overviewDrag = {base, edge, jump, origin:e.clientX, width:rect.width, pointerId:e.pointerId};
+      overview.classList.add("is-dragging");
+      (edge ? e.target : $("overview-window")).focus({preventScroll:true});
+      overview.setPointerCapture(e.pointerId);
+      previewRange(e.clientX);
+      e.preventDefault();
+    });
+    overview.addEventListener("pointermove", e => {
+      if (overviewDrag?.pointerId === e.pointerId) previewRange(e.clientX);
+    });
+    function finishRange(e) {
+      if (overviewDrag?.pointerId !== e.pointerId) return;
+      const commit = e.type === "pointerup";
+      if (commit) previewRange(e.clientX);
+      const {preview, base} = overviewDrag;
+      overviewDrag = null;
+      overview.classList.remove("is-dragging");
+      if (commit && (preview.start !== base.start || preview.end !== base.end)) commitRange(preview);
+      else {
+        renderOverview();
+        $("period-label").textContent = $("range-readout").textContent;
+      }
+    }
+    overview.addEventListener("pointerup", finishRange);
+    overview.addEventListener("pointercancel", finishRange);
+    overview.addEventListener("lostpointercapture", finishRange);
+    overview.addEventListener("keydown", e => {
+      const steps = {ArrowLeft:-1, ArrowRight:1, ArrowUp:1, ArrowDown:-1, PageUp:7, PageDown:-7, Home:-win.domain.days, End:win.domain.days};
+      if (!Object.hasOwn(steps, e.key) || overviewDrag) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelGestures();
+      commitRange(moveRange(win.period, e.target.dataset.edge, steps[e.key]));
+    });
+    $("overview-results").addEventListener("click", () => {
+      if (viewportSettleTimer) settleViewportUpdate();
+      $("list-title").focus({preventScroll:true});
+      $("broadcast-browse").scrollIntoView({behavior:reduced() ? "auto" : "smooth", block:"start"});
+    });
     const syncThemeAria = t => {
       $("theme-button").setAttribute("aria-label", t === "light" ? "다크 모드로 전환" : "라이트 모드로 전환");
       $("theme-button").title = t === "light" ? "다크 모드로 전환" : "라이트 모드로 전환";
@@ -6217,9 +6342,9 @@
         const u=new URL(daylineUrl);
         u.search="";
         u.searchParams.set("view","search");
-        const hasSearchOrFilter=Boolean(state.requestedFrom||state.requestedEnd||state.search||state.category||state.event||state.monthScope||state.selected||state.allRecords||state.videoKind||unifiedReplayOnly||state.playableOnly||state.sceneOnly||V.hasCustomReplayWeight(state)||V.hasCustomEditWeight(state));
+        const hasSearchOrFilter=Boolean(win.period.days<win.domain.days||state.requestedFrom||state.requestedEnd||state.search||state.category||state.event||state.monthScope||state.selected||state.allRecords||state.videoKind||unifiedReplayOnly||state.playableOnly||state.sceneOnly||V.hasCustomReplayWeight(state)||V.hasCustomEditWeight(state));
         if(hasSearchOrFilter){
-          if(state.requestedFrom&&state.requestedTo){
+          if(state.requestedFrom&&state.requestedTo&&state.requestedFrom<win.domain.startDate){
             u.searchParams.set("from",state.requestedFrom);
             u.searchParams.set("to",state.requestedTo);
           }else if(win.period?.startDate&&win.period?.endDate){

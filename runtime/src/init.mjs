@@ -490,7 +490,7 @@ export function rewriteViewerHtmlForPack(html, { pack, dataMode = 'local-api', b
       .replace(/<title>[^<]*<\/title>/i, isCafePage
         ? `<title>카페 대문 · ${escapeHtml(name)} 방송 달력 · CVA DAYLINE</title>`
         : `<title>${escapeHtml(name)} 방송 달력 · CVA DAYLINE</title>`);
-    if (!streamer?.heroSkin?.titleImage) {
+    if (isCafePage || !streamer?.heroSkin?.titleImage) {
       const neutralBill = `<div class="bill">\n            <div class="hero-copy"><p class="hero-eyebrow">CVA DAYLINE</p><h1 id="hero-title" class="hero-heading">${escapeHtml(name)}<span>방송 달력</span></h1><p class="hero-desc">${escapeHtml(description)}</p></div>\n          </div>\n          `;
       out = out.replace(/<div class="bill">[\s\S]*?(?=<div class="ticket">)/i, () => neutralBill);
     }
@@ -647,9 +647,9 @@ export function rewriteViewerScriptForPack(relPosix, sourceText, pack, { basePat
   } else if (relPosix === 'calendar.bundle.min.js' || relPosix === 'cafe.bundle.min.js') {
     out = out
       .replace(/,?\s*artwork:\{imageId:["'][^"']+["'][\s\S]*?sourceUrl:["'][^"']+["']\}/g, '')
-      .replaceAll('https://ttaem.com./images/', './images/')
-      .replaceAll('https://ttaem.com./assets/', './assets/')
-      .replaceAll('https://ttaem.com./', './')
+      .replaceAll('./images/', './images/')
+      .replaceAll('./assets/', './assets/')
+      .replaceAll('./', './')
       .replaceAll('', '')
       .replaceAll('./assets/', './assets/')
       .replace('g.startsWith("")?""', 'false?""')

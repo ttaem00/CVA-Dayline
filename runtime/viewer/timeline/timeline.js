@@ -581,7 +581,14 @@
     };
     const syncRecapUi = () => {
       const picksPill = $("mt-picks-pill"), picksCount = $("mt-picks-count"), boardBtn = $("mt-picks-board-btn");
-      if (picksCount) { picksCount.textContent = String(recapPicks.size); picksCount.hidden = recapPicks.size === 0; }
+      if (picksCount) {
+        const changed = picksCount.textContent !== String(recapPicks.size);
+        picksCount.textContent = String(recapPicks.size);
+        picksCount.hidden = recapPicks.size === 0;
+        if (changed && !picksCount.hidden && !reduced()) {
+          picksCount.animate?.({ transform: ["scale(.88)", "scale(1.22)", "scale(1)"] }, 240);
+        }
+      }
       if (picksPill) picksPill.setAttribute("aria-pressed", String(picksOnlyFilter));
       if (boardBtn) boardBtn.hidden = recapPicks.size === 0;
       for (const card of document.querySelectorAll(".mt-card[data-mt-station]")) {
@@ -740,8 +747,11 @@
     const fitBtnEl = $("mt-fit-btn"), overviewToggleEl = $("mt-overview-toggle"), zoomValueEl = $("mt-zoom-value");
     const minimapTrackEl = $("mt-minimap-track"), minimapWindowEl = $("mt-minimap-window");
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-    const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = () => document.documentElement.dataset.motion
+      ? document.documentElement.dataset.motion !== "full"
+      : matchMedia("(prefers-reduced-motion: reduce)").matches;
     const finePointer = () => matchMedia("(hover: hover) and (pointer: fine)").matches;
+    const compactMap = matchMedia("(max-width: 680px)");
 
     function syncLinks(pushHistory = false) {
       if (!win) return;
@@ -1509,15 +1519,33 @@
       return details;
     }
 
-    function openPopover(station, cardEl) {
-      closePopover(false);
-      const targetCardEl = cardEl || ensureStationCardMounted(station.stationKey);
-      targetCardEl?.classList.add("is-active");
-      for (const p of document.querySelectorAll(`.mt-edge-path[data-lane="${CSS.escape(station.laneKey || "")}"]`)) {
-        if (p.dataset.from === station.stationKey || p.dataset.to === station.stationKey) p.classList.add("is-near");
+    // Follow the actual edges of the rendered lane. Cards stacked on one date share a stop.
+    const lanePrev = $("mt-lane-prev"), laneNext = $("mt-lane-next");
+    function laneEdge(stationKey, backwards) {
+      const head = stationByKey.get(stationKey)?.railHead;
+      if (!head || viewLodMode !== "detail") return null;
+      return $("mt-connections")?.querySelector(`[data-${backwards ? "to" : "from"}="${CSS.escape(head)}"]`);
+    }
+    function laneOrigin() {
+      return stationByKey.has(activeStationKey) ? activeStationKey : currentStations.at(-1)?.stationKey;
+    }
+    function syncLaneSteps() {
+      const origin = laneOrigin();
+      const prev = laneEdge(origin, true), next = laneEdge(origin, false);
+      lanePrev.hidden = laneNext.hidden = !prev && !next;
+      lanePrev.setAttribute("aria-disabled", String(!prev));
+      laneNext.setAttribute("aria-disabled", String(!next));
+    }
+    function selectStation(station, card) {
+      for (const prev of document.querySelectorAll(".mt-card.is-selected-highlight, .mt-card.is-active")) {
+        if (prev !== card) prev.classList.remove("is-selected-highlight", "is-active");
       }
-      popReturnEl = targetCardEl;
-      activeStationKey = station.stationKey;
+      for (const edge of document.querySelectorAll(".mt-edge-path.is-near")) edge.classList.remove("is-near");
+      card?.classList.add("is-selected-highlight");
+      selectedHighlightKey = activeStationKey = station.stationKey;
+      laneEdge(activeStationKey, true)?.classList.add("is-near");
+      laneEdge(activeStationKey, false)?.classList.add("is-near");
+      syncLaneSteps();
       const broadcastId = station.broadcast?.id || "";
       const focusedPart = state.selected === broadcastId && /^[1-9]\d*$/.test(state.focusedVideo)
         && station.broadcast?.links?.additionalVods?.some(vod => String(vod.videoId) === state.focusedVideo);
@@ -1526,7 +1554,46 @@
       state.scene = "";
       state.explicitSelected = Boolean(state.selected || state.focusedVideo);
       syncLinks();
+    }
 
+    let arrival = null;
+    function walkLane(backwards, origin = laneOrigin(), focusCard = false) {
+      const edge = laneEdge(origin, backwards);
+      const station = edge && stationByKey.get(backwards ? edge.dataset.from : edge.dataset.to);
+      if (!station) return false;
+      const card = ensureStationCardMounted(station.stationKey);
+      if (!card) return false;
+      selectStation(station, card);
+      focusStation(station.stationKey, true);
+      if (focusCard) card.focus({ preventScroll: true });
+      else $("mt-lane-status").textContent = card.getAttribute("aria-label");
+      renderMini();
+      arrival?.cancel();
+      $("mt-connections").querySelector(".mt-travel")?.remove();
+      if (!reduced() && edge.animate) {
+        const bead = svgEl("path", { class: "mt-travel", d: edge.getAttribute("d") });
+        edge.parentNode.append(bead);
+        const length = edge.getTotalLength();
+        const offsets = ["0px", -length + "px"];
+        const move = bead.animate({ strokeDashoffset: backwards ? offsets.reverse() : offsets },
+          { duration: 465, easing: "cubic-bezier(.3,0,.4,1)" });
+        move.onfinish = () => bead.remove();
+        arrival = card.querySelector(".mt-card-surface").animate(
+          [{ outline: "4px solid var(--amber)", outlineOffset: "2px" },
+           { outline: "0px solid transparent", outlineOffset: "11px" }],
+          { delay: 380, duration: 300, easing: "ease-out" });
+      }
+      return true;
+    }
+    lanePrev.addEventListener("click", () => walkLane(true));
+    laneNext.addEventListener("click", () => walkLane(false));
+
+    function openPopover(station, cardEl) {
+      closePopover(false);
+      const targetCardEl = cardEl || ensureStationCardMounted(station.stationKey);
+      targetCardEl?.classList.add("is-active");
+      popReturnEl = targetCardEl;
+      selectStation(station, targetCardEl);
       popover.replaceChildren();
 
       const orderedIdx = currentStations.findIndex(s => s.stationKey === station.stationKey);
@@ -1761,18 +1828,31 @@
         iframe.referrerPolicy = "strict-origin-when-cross-origin";
         wrap.append(bar, iframe);
         inlinePlayerSlot.append(wrap);
-        inlinePlayerSlot.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        inlinePlayerSlot.scrollIntoView({ behavior: reduced() ? "instant" : "smooth", block: "nearest" });
       };
 
       const recapActionRow = el("div", "mt-recap-actions");
       const stPickId = recapPickIdForStation(station);
       const isPickedNow = recapPicks.has(stPickId) || Boolean(b?.id && recapPicks.has(b.id));
-      const pickBtn = button("mt-recap-action-btn is-pick", isPickedNow ? "★ 픽 담김" : "☆ 결산 픽", () => {
-        const nextPicked = toggleRecapPickStation(station);
-        pickBtn.setAttribute("aria-pressed", String(nextPicked));
-        pickBtn.textContent = nextPicked ? "★ 픽 담김" : "☆ 결산 픽";
+      const pickStar = el("span", "mt-pick-star");
+      pickStar.setAttribute("aria-hidden", "true");
+      const pickLabel = el("span");
+      const updatePick = picked => {
+        pickBtn.setAttribute("aria-pressed", String(picked));
+        pickStar.textContent = picked ? "★" : "☆";
+        pickLabel.textContent = picked ? "픽 담김" : "결산 픽";
+      };
+      const pickBtn = button("mt-recap-action-btn is-pick", null, () => {
+        const picked = toggleRecapPickStation(station);
+        updatePick(picked);
+        if (!reduced()) {
+          pickStar.animate?.({ transform: picked
+            ? ["scale(.8) rotate(-25deg)", "scale(1.42) rotate(12deg)", "scale(1)"]
+            : ["scale(1)", "scale(.72)", "scale(1)"] }, { duration: 240, easing: "ease-out" });
+        }
       });
-      pickBtn.setAttribute("aria-pressed", String(isPickedNow));
+      pickBtn.append(pickStar, pickLabel);
+      updatePick(isPickedNow);
       recapActionRow.append(pickBtn);
 
       const primaryYtPreviewId = station.isEditCard
@@ -2719,7 +2799,14 @@
       }
       syncWeightControls();
       mtCategoryCombo.sync();
+      const focusedPill = document.activeElement?.closest?.(".mt-lane-pill");
       renderLanePills();
+      if (focusedPill) {
+        const { gameCategory, event } = focusedPill.dataset;
+        const selector = gameCategory ? `[data-game-category="${CSS.escape(gameCategory)}"]`
+          : event ? `[data-event="${CSS.escape(event)}"]` : "#mt-lane-pills .mt-lane-pill";
+        document.querySelector(selector)?.focus({ preventScroll: true });
+      }
       syncRecapUi();
 
       const { items } = buildStations();
@@ -2740,10 +2827,19 @@
       setSpotlight("");
       closePopover(false);
 
+      if (opts.refit && hasInitializedCamera && !reduced()) {
+        viewport.animate?.([{ opacity: .62, transform: "translateY(4px)" },
+          { opacity: 1, transform: "none" }], { duration: 175, easing: "ease-out" });
+      }
+      if (!items.length || viewLodMode === "overview") syncLaneSteps();
       if (!items.length) {
         canvas.style.width = "100%";
         minimapState = { canvasW: Math.max(1, viewport.clientWidth || 960), canvasH: 220, minFitScale: 0.28, defaultDetailScale: 0.28, laneMeta: [], dividerY: null };
         const emptyBox = el("div", "mt-empty-box");
+        emptyBox.setAttribute("role", "status");
+        const chick = el("span", "mt-lost-chick");
+        chick.setAttribute("aria-hidden", "true");
+        emptyBox.append(chick);
         const reqFromMs = state.requestedFrom ? D.day(state.requestedFrom) : NaN;
         const isOutOfRange = Number.isFinite(reqFromMs) && Number.isFinite(model?.domain?.start) && reqFromMs < model.domain.start;
         if (state.unmatchedBroadcastKey) {
@@ -3209,12 +3305,6 @@
         const unavailCls = st.isUnplayable ? " is-unplayable" : "";
         const hlCls = selectedHighlightKey && st.stationKey === selectedHighlightKey ? " is-selected-highlight" : "";
         const card = button("mt-card" + hitCls + keyCls + unavailCls + hlCls + (st.stationKey === activeStationKey ? " is-active" : ""), null, () => {
-          selectedHighlightKey = st.stationKey;
-          activeStationKey = st.stationKey;
-          for (const prev of document.querySelectorAll(".mt-card.is-selected-highlight")) {
-            if (prev !== card) prev.classList.remove("is-selected-highlight");
-          }
-          card.classList.add("is-selected-highlight");
           openPopover(st, card);
         });
         card.style.left = st.left + "px";
@@ -3363,6 +3453,7 @@
           const colBaseLeft = colLefts[col] ?? padLeft;
           const maxCardW = Math.max(...group.map(s => s.cardW));
           group.forEach((st, stackIdx) => {
+            st.railHead = group[0].stationKey;
             const rIdx = st.stackRow;
             const subCol = st.subCol;
             const topSt = group[subCol * 2];
@@ -3575,6 +3666,7 @@
           connSvg.append(p);
         }
       }
+      syncLaneSteps();
 
       const vw = Math.max(240, viewport.clientWidth || 960), vh = Math.max(180, viewport.clientHeight || 560);
       const verticalFitScale = clamp((vh - 44) / Math.max(1, canvasH), 0.28, 0.92);
@@ -3634,7 +3726,9 @@
             focusStation(targetStation.stationKey, false, 0.92);
           } else {
             const firstTarget = items.at(-1);
-            if (firstTarget) {
+            if (firstTarget && compactMap.matches) {
+              focusStation(firstTarget.stationKey, false, 0.88);
+            } else if (firstTarget) {
               camera = clampCamera({
                 x: vw - 60 - (firstTarget.left + firstTarget.cardW) * defaultDetailScale,
                 y: canvasH * defaultDetailScale <= vh ? Math.max(10, (vh - canvasH * defaultDetailScale) / 2) : 16,
@@ -3963,7 +4057,7 @@
 
     viewport.addEventListener("pointerdown", e => {
       if (e.button !== 0 && e.pointerType === "mouse") return;
-      if (e.target instanceof Element && e.target.closest("#mt-popover, .mt-seg-pill, .mt-lane-badge, .mt-lane-elio-cta, .mt-ov-node, .mt-ov-lane-head, .mt-ov-arc-label")) return;
+      if (e.target instanceof Element && e.target.closest("#mt-popover, .mt-empty-box, .mt-seg-pill, .mt-lane-badge, .mt-lane-elio-cta, .mt-ov-node, .mt-ov-lane-head, .mt-ov-arc-label")) return;
       clearCardTilt();
       stopMotion();
       drag = {
@@ -4042,14 +4136,9 @@
       if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
         const card = e.target instanceof Element ? e.target.closest(".mt-card") : null;
         if (card && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-          const ordered = [...$("mt-lanes").querySelectorAll(".mt-card")].sort((a, b) => Number(a.style.left.replace("px", "")) - Number(b.style.left.replace("px", "")));
-          const idx = ordered.indexOf(card), next = ordered[idx + (e.key === "ArrowLeft" ? -1 : 1)];
-          if (next) {
-            e.preventDefault();
-            focusStation(next.dataset.mtStation, true);
-            next.focus({ preventScroll: true });
-            return;
-          }
+          e.preventDefault();
+          walkLane(e.key === "ArrowLeft", card.dataset.mtStation, true);
+          return;
         }
         e.preventDefault();
         const step = 96;
@@ -4129,6 +4218,13 @@
         focusStation(chosen.stationKey, true, Math.max(0.92, camera.scale));
       }
       openPopover(chosen, ensureStationCardMounted(chosen.stationKey));
+      if (!reduced()) {
+        popover.animate?.([
+          { opacity: .3, transform: "translateY(24px) rotate(-1.5deg) scale(.955)" },
+          { opacity: 1, transform: "translateY(-2px) rotate(.25deg) scale(1.002)", offset: .74 },
+          { transform: "none" }
+        ], { duration: 350, easing: "cubic-bezier(.2,.7,.3,1)" });
+      }
     });
     $("mt-picks-pill")?.addEventListener("click", () => {
       if (recapPicks.size === 0 && !picksOnlyFilter) {
@@ -4141,9 +4237,7 @@
     });
     $("mt-picks-board-btn")?.addEventListener("click", () => openPicksBoardDialog());
     $("mt-center-selected")?.addEventListener("click", () => {
-      const targetKey = (activeStationKey && currentStations.some(s => s.stationKey === activeStationKey))
-        ? activeStationKey
-        : currentStations.at(-1)?.stationKey;
+      const targetKey = laneOrigin();
       if (targetKey) {
         if (viewLodMode === "overview") {
           savedDetailCamera = null;
@@ -4156,13 +4250,18 @@
     });
 
     // Floating 2D Minimap Collapse & 2D Scrubbing
-    $("mt-minimap-toggle")?.addEventListener("click", () => {
-      const hud = $("mt-minimap-hud");
-      if (!hud) return;
-      const collapsed = hud.classList.toggle("is-collapsed");
-      $("mt-minimap-toggle").setAttribute("aria-expanded", String(!collapsed));
-      $("mt-minimap-toggle").textContent = collapsed ? "지도 펴기" : "접기";
-    });
+    const hud = $("mt-minimap-hud");
+    const mapToggle = $("mt-minimap-toggle");
+    function foldMap(collapsed) {
+      hud.classList.toggle("is-collapsed", collapsed);
+      mapToggle.setAttribute("aria-expanded", String(!collapsed));
+      mapToggle.textContent = collapsed ? "지도 펴기" : "접기";
+    }
+    if (hud && mapToggle) {
+      foldMap(compactMap.matches);
+      compactMap.addEventListener?.("change", e => foldMap(e.matches));
+      mapToggle.addEventListener("click", () => foldMap(!hud.classList.contains("is-collapsed")));
+    }
 
     const mTrack = $("mt-minimap-track");
     const scrubTo = (clientX, clientY) => {
