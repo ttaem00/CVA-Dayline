@@ -6,7 +6,7 @@ import './dayline-install.js';
 import { renderSchedule, closeDayPanel, openDay } from "./render.js";
 import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.js';
 import { enrichRecordWithDayPlan, loadPublishedGameArtwork, setScheduleEventArtwork, visualFor } from './content.js';
-import { calendarLiveState, kstDate, partitionPlans, eventKind, nextBroadcast, observedDateRange, observedOutlookIds, outlookLabel, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
+import { calendarLiveState, kstDate, partitionPlans, eventKind, nextBroadcast, adjacentObservedDays, observedDateRange, observedOutlookIds, outlookLabel, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
 import { initDayline, registerCalendarDateOpener, registerSearchDayOpener, calendarArchiveLinks, requestCalendarDate, loadCalendarArchive } from './dayline.js';
 
 initDayline();
@@ -301,7 +301,13 @@ function updateLiveNowBanner(liveNow, live) {
 }
 
 async function loadMonthObservations(month) {
-  if (dataSource?.mode === 'static-json') return {outcomes:{}};
+  if (dataSource?.mode === 'static-json') {
+    const {records,complete}=await loadMonthRecords(month);
+    if (!complete) return {outcomes:{}};
+    const starts=records.filter(r=>r.clockKnown!==false && !r.uploadDateInferred &&
+      r.date?.startsWith(month+'-') && Number.isFinite(Date.parse(r.startAt)) && kstDate(new Date(r.startAt))===r.date);
+    return {outcomes:Object.fromEntries(starts.map(r=>[r.date,{status:'broadcast',started:true}]))};
+  }
   const entry = monthObservationsCache.get(month);
   if (entry && (entry.settledAt == null || Date.now() - entry.settledAt < MONTH_FETCH_TTL_MS)) {
     return entry.promise;
@@ -323,6 +329,17 @@ async function loadMonthObservations(month) {
   monthObservationsCache.set(month, obsEntry);
   promise.then(() => { obsEntry.settledAt = Date.now(); }, () => { if (monthObservationsCache.get(month) === obsEntry) monthObservationsCache.delete(month); });
   return promise;
+}
+
+// A direct link or a search hit can open outside the visible calendar. Only a
+// still-empty past date needs to wait for its own side of the month boundary.
+async function openedDayOutcome(date,events,records,monthRecords,outcomes,options) {
+  const project=restRange=>projectDayOutcome(events,records,date,monthRecords,outcomes?.[date],{...options,restRange});
+  const result=project(observedDateRange(outcomes));
+  const today=kstDate();
+  if(!options.restReady || date>=today || (result && !['unverified','no_record'].includes(result.status)))return result;
+  const edges=await adjacentObservedDays(date.slice(0,7),outcomes,loadMonthObservations,today,date);
+  return project(observedDateRange({...outcomes,...edges}));
 }
 
 let refreshObservations;
@@ -359,7 +376,7 @@ async function render(turn = false) {
   };
   paint();
   // Observation failures never hold up the independent broadcast-record view.
-  let latest, loading=false;
+  let latest, loading=false, observedEdges={};
   refreshObservations=async ()=>{
     if(live && !calendarLiveState(latest)){
       live=null;
@@ -372,7 +389,7 @@ async function render(turn = false) {
     loading=false;
     if(request!==recordsRequest)return;
     if(snapshot) {
-      dayOutcomes=snapshot.outcomes;
+      dayOutcomes={...snapshot.outcomes,...observedEdges};
       latest=snapshot;
     }
     const next=calendarLiveState(latest);
@@ -381,6 +398,15 @@ async function render(turn = false) {
     if(window.refreshWeekStatus)window.refreshWeekStatus(next);
     const first=snapshot && !observationsReady;
     if(snapshot)observationsReady=true;
+    // Keep live refresh and the initial calendar independent of the adjacent month.
+    if(first && currentSchedule && !scheduleFailed){
+      void adjacentObservedDays(month,snapshot.outcomes,loadMonthObservations,renderedKstDate).then(edges=>{
+        if(request!==recordsRequest || !Object.keys(edges).length)return;
+        observedEdges=edges;
+        dayOutcomes={...latest.outcomes,...edges};
+        if(archiveReady && recordsComplete)paint();
+      });
+    }
     const ended=live && !next;
     live=next;
     if(ended && month===currentKstMonth()){
@@ -635,8 +661,9 @@ registerSearchDayOpener(async (item, origin, isCurrent, exact)=>{
     const selected=matching.length===1 ? matching[0] : null;
     const outcomes=snapshot?.outcomes;
     const observed=item.date===kstDate() ? observedOutlookIds(events,records,outcomes?.[item.date],links) : null;
-    const outcome=projectDayOutcome(events,records,item.date,monthRecords,outcomes?.[item.date],{links,restReady:Boolean(!scheduleFailed && currentSchedule && complete && outcomes && archiveReady),
-      restRange:observedDateRange(outcomes),observedOutlooks:observed});
+    const outcome=await openedDayOutcome(item.date,events,records,monthRecords,outcomes,{
+      links,restReady:Boolean(!scheduleFailed && currentSchedule && complete && outcomes && archiveReady),observedOutlooks:observed});
+    if(!isCurrent())return null;
     openDay(item.date,events,records,links,origin,outcome,{exact,id:selected?.id,source:selected?.source},observed);
     return true;
   } catch {return false;}
@@ -671,15 +698,15 @@ window.openScheduleDate = async (date, origin = null) => {
   const outcomes = obsSnap?.outcomes;
   const observed = date === kstDate() ? observedOutlookIds(dayEvents, dayRecords, outcomes?.[date], dayLinks) : null;
   const live = date === kstDate() && obsSnap ? calendarLiveState(obsSnap) : null;
+  if (monthInput.value !== month || calendar.dataset.selectedDate !== date) return false;
   const outcome = live
     ? { status: 'live', label: '방송 중', details: live.startDate === date ? live.startTime + ' 시작' : '전날부터', startedToday: live.startDate === date }
-    : projectDayOutcome(dayEvents, dayRecords, date, monthRecords, outcomes?.[date], {
+    : await openedDayOutcome(date, dayEvents, dayRecords, monthRecords, outcomes, {
         links: dayLinks,
         restReady: Boolean(!scheduleFailed && currentSchedule && recordsRes.complete && outcomes && archiveReady),
-        restRange: observedDateRange(outcomes),
         observedOutlooks: observed,
       });
-  if (calendar.dataset.selectedDate !== date) return false;
+  if (monthInput.value !== month || calendar.dataset.selectedDate !== date) return false;
   const source = origin?.isConnected ? origin : document.querySelector(`#week-grid [data-day="${date}"]`);
   openDay(date, dayEvents, dayRecords, dayLinks, source || document.activeElement, outcome, null, observed);
   return true;

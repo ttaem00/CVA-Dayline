@@ -1017,6 +1017,8 @@ export function createEmptyChannelPack(overrides = {}) {
     },
     taxonomy: {
       schemaVersion: 1,
+      activityAliases: taxonomyIn.activityAliases && typeof taxonomyIn.activityAliases === 'object'
+        ? structuredClone(taxonomyIn.activityAliases) : {},
       sharedEventHeaderPatterns: Array.isArray(taxonomyIn.sharedEventHeaderPatterns) ? [...taxonomyIn.sharedEventHeaderPatterns] : [],
       canonicalCollabIds: Array.isArray(taxonomyIn.canonicalCollabIds) ? [...taxonomyIn.canonicalCollabIds] : [],
       suppressedMicroCollabIds: Array.isArray(taxonomyIn.suppressedMicroCollabIds) ? [...taxonomyIn.suppressedMicroCollabIds] : [],

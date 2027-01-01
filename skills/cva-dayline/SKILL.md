@@ -1,9 +1,9 @@
 ---
 name: cva-dayline
-description: "치지직 및 유튜브 채널 주소로 1년 방송 달력·연말결산·기간 탐색·타임라인·카페 대문(cafe.html)을 만들고 관리하는 CVA-Dayline 1.2.1 스킬. Use for streamer year-in-review calendars, schedule editors, and broadcast archives."
+description: "치지직 및 유튜브 채널 주소로 1년 방송 달력·연말결산·기간 탐색·타임라인·카페 대문(cafe.html)을 만들고 관리하는 CVA-Dayline 1.2.2 스킬. Use for streamer year-in-review calendars, schedule editors, and broadcast archives."
 ---
 
-# CVA-Dayline 1.2.1
+# CVA-Dayline 1.2.2
 
 채널 주소 하나로 따뜻한 라이트/다크 **방송 달력(`/`)**, **기록 찾기(`/?view=search`)**, **네이버 카페 대문(`/cafe.html`)**, **기간 탐색 · 연말결산 스테이지(`/period/`)**, **연간 타임라인(`/timeline/`)**, **달력 구독(`webcal://`·`.ics`·`public-schedule.json`)**, 선택적 **Dayline Studio(`/studio/`)**와 **Windows 위젯·자동화**를 구성한다.
 
