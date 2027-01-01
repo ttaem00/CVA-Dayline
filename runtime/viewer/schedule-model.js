@@ -88,5 +88,3 @@ export function normalizeSchedule(input) {
   }
   return result;
 }
-
-

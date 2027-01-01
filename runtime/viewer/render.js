@@ -1,5 +1,5 @@
 import { appendTimeline } from './flow.js';
-import { skinCalendar } from './cells.js';
+import { skinCalendar, selectCalendarDate, motionReduced } from './cells.js';
 import { visualFor, recordContents, recordHistoryFor, recordOverview, recordSegmentVisual, usesGenericGameArtwork, setScheduleEventArtwork, enrichRecordWithDayPlan } from './content.js';
 import { kstDate, partitionPlans, dayPlanView, eventKind, isCompetition, observedOutlookIds, outlookLabel, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
 import { replayFor, enhanceVideoLink, groupRecordLinks, decorateDayPanel, requestCalendarDate, calendarArchiveLinks, appendPublicSummaries, archiveDayPreview, archiveUploadPreview, archiveRecordThumbnail, cancelCalendarDateOpening } from './dayline.js';
@@ -263,7 +263,7 @@ export function closeDayPanel(restoreFocus=false) {
   const finish=()=>{if(!panel.isConnected)return;panel.close();panel.remove();
     document.querySelector('.calendar-stage')?.classList.remove('day-panel-open');
     if(restoreFocus && origin?.isConnected)origin.focus({preventScroll:true});panelOrigin=null;};
-  if(restoreFocus && panel.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches && !panel.dataset.closing){
+  if(restoreFocus && panel.animate && !motionReduced() && !panel.dataset.closing){
     panel.dataset.closing='true';panel.inert=true;
     const mobile=panel.matches(':modal');
     const animation=panel.animate([{opacity:1,transform:'none'},{opacity:0,transform:mobile?'translateY(12px)':'translateX(10px)'}],{duration:160,easing:'ease-out',fill:'forwards'});
@@ -294,7 +294,8 @@ export function openDay(date, events, records, links=[], origin=document.activeE
       const liveRow=el('div','day-live-summary');
       liveRow.append(el('strong','',outcome.label));
       if(outcome.details)liveRow.append(el('span','',outcome.details));
-      const href=document.querySelector('#live-now-banner .live-now-link')?.href;
+      const href=document.querySelector('#live-now-banner .live-now-link')?.href
+        || document.querySelector('.cafe #header a[data-live-channel]')?.href;
       if(href){
         const watch=el('a','','방송 보러가기 ↗');
         watch.href=href;watch.target='_blank';watch.rel='noopener noreferrer';
@@ -366,7 +367,10 @@ export function openDay(date, events, records, links=[], origin=document.activeE
     document.addEventListener('keydown',event=>{if(event.key==='Escape' && !dialog.matches(':modal')){event.preventDefault();closeDayPanel(true);}},{signal:controller.signal});
     dialog.addEventListener('close',()=>controller.abort(),{once:true});
     dialog.showModal();
-  }else content.animate?.([{opacity:.6},{opacity:1}],{duration:160,easing:'ease-out'});
+  }else if (!motionReduced()) {
+    content.animate?.([{opacity:.6},{opacity:1}],{duration:160,easing:'ease-out'});
+  }
+  dialog.dispatchEvent(new CustomEvent('dayline:day-panel-rendered', { bubbles: true }));
   decorateDayPanel(dialog,{date,records,links,events,contents:records.map(recordContents)});
   const originalPost=content.querySelector(':scope > .related-links:has(.related-link-cafe)');
   const pastGroup=content.querySelector('details.past-announcements');
@@ -445,13 +449,14 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
   setScheduleEventArtwork(schedule?.events || []);
   const previousPanel=calendarTarget.id==='calendar' ? document.querySelector('#day-details-dialog:not([data-closing])') : null;
   const openedDate=previousPanel?.dataset.fromSearch ? null : previousPanel?.dataset.date;
+  const previousOrigin = panelOrigin;
   const panelScroll=previousPanel?.querySelector('.day-panel-content').scrollTop||0;
   const disclosureState=new Map([...(previousPanel?.querySelectorAll('.record-card')||[])].map(card=>[card.dataset.recordId,card.querySelector('.record-history-details').open]));
   const focusedSummary=document.activeElement?.matches('.record-history-details > summary') ? document.activeElement.closest('.record-card').dataset.recordId : null;
   if(calendarTarget.id==='calendar'&&!previousPanel?.dataset.fromSearch)closeDayPanel();
   // Keep explicit user selection across data arrival, not the empty loading default.
   const selectedDate = calendarTarget.dataset.selectedDate;
-  if (!selectedDate?.startsWith(month)) delete calendarTarget.dataset.selectedDate;
+  if (selectedDate && !selectedDate.startsWith(month)) selectCalendarDate(calendarTarget, '');
   calendarTarget.replaceChildren();
   detailsTarget?.replaceChildren();
   const [year, monthNumber] = month.split("-").map(Number);
@@ -479,8 +484,7 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
   const compact = overview || Boolean(options.compact);
   const selectDay = date => {
     cancelCalendarDateOpening();
-    calendarTarget.dataset.selectedDate=date;
-    grid.querySelectorAll('.mobile-date').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.date===date)));
+    selectCalendarDate(calendarTarget, date);
   };
   const weekCount = String(Math.ceil((firstDay + dayCount) / 7));
   grid.style.setProperty('--week-count', weekCount);
@@ -587,7 +591,13 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
       button.setAttribute('aria-label',`${titleForDate(date)}${outcome?' · '+outcome.label:!dayRecords.length && calendarEvents.some(e=>eventKind(e)==='off')?' · 휴방':''} · 확정 ${upcomingBroadcasts.filter(e=>e.status==='confirmed').length} · 미확정 ${upcomingBroadcasts.filter(e=>e.status==='tentative').length} · 방송기록 ${dayRecords.length}`+(noticeLabels.length?` · ${noticeLabels.join(' · ')}`:'')+(planView.past.length?` · 지난 공지 ${planView.past.length}`:'')+(dayLinks.length?` · ${relatedLinkGroups(dayLinks).map(([heading])=>heading).join(' · ')} ${dayLinks.length}개`:''));
       if(onAir && began)button.setAttribute('aria-label',button.getAttribute('aria-label')+' · '+began);
       if(date===today)button.setAttribute('aria-current','date');
-      button.addEventListener('click',()=>{selectDay(date);openDay(date,dayEvents,dayRecords,dayLinks,document.activeElement,outcome,null,observed);});cell.append(button);
+      if (options.onQuickAdd && !dayEvents.length && !dayRecords.length && !dayLinks.length && !onAir && !outcome) {
+        button.classList.add('quick-add-anchor');
+        cell.classList.add('quick-add-cell');
+        button.setAttribute('aria-label', titleForDate(date) + ' 일정 추가');
+        button.setAttribute('aria-haspopup', 'dialog');
+        button.addEventListener('click', () => { selectDay(date); options.onQuickAdd(date, button); });
+      } else button.addEventListener('click',()=>{selectDay(date);openDay(date,dayEvents,dayRecords,dayLinks,document.activeElement,outcome,null,observed);});cell.append(button);
       if(overnightNote)button.setAttribute('aria-label',button.getAttribute('aria-label')+' · 전날 방송 이어짐');
       if(dayLinks.length) {
         const marker=el('span','day-replay-marker','↗');marker.setAttribute('aria-hidden','true');marker.title=relatedLinkGroups(dayLinks).map(([heading])=>heading).join(' · ');marker.append(el('span','day-replay-label',dayLinks.some(link=>link.kind!=='cafe')?'영상':'일정 원문'));button.append(marker);
@@ -731,7 +741,11 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
   if(openedDate?.startsWith(month)){
     const events=relevant.filter(e=>e.date===openedDate),dayRecords=records.filter(r=>r.date===openedDate);
     const observed=observedFor(openedDate,events,dayRecords);
-    openDay(openedDate,events,dayRecords,linksByDate[openedDate] || [],grid.querySelector('.mobile-date[data-date="'+openedDate+'"]'),outcomeFor(openedDate,events,dayRecords,observed),null,observed);
+    const origin = previousOrigin?.isConnected ? previousOrigin
+      : (previousOrigin?.dataset.day ? document.querySelector(`#week-grid [data-day="${openedDate}"]`) : null)
+        || (previousOrigin?.matches('.parts-switch') ? grid.querySelector(`.parts-switch[data-date="${openedDate}"]`) : null)
+        || grid.querySelector(`.mobile-date[data-date="${openedDate}"]`);
+    openDay(openedDate,events,dayRecords,linksByDate[openedDate] || [],origin,outcomeFor(openedDate,events,dayRecords,observed),null,observed);
     const panel=document.querySelector('#day-details-dialog');
     panel.querySelectorAll('.record-card').forEach(card=>{if(disclosureState.has(card.dataset.recordId))card.querySelector('.record-history-details').open=disclosureState.get(card.dataset.recordId);if(card.dataset.recordId===focusedSummary)card.querySelector('summary').focus({preventScroll:true});});
     panel.querySelector('.day-panel-content').scrollTop=panelScroll;

@@ -6,6 +6,7 @@ import { kstDate, observedDateRange, projectDayOutcome, calendarLiveState } from
 const pack = globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
 const isStaticMode = (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'static-json';
 
+// Both the weekly links and the month grid need the same archive, rest and live evidence.
 export async function cafeMonth(m, today) {
   const data = await boardMonth(m, { today });
   const { schedule, records, observations, items, failures } = data;
@@ -55,12 +56,12 @@ function resolveLiveUrl() {
 
 async function air(obsOverride = null) {
   if (isStaticMode || document.hidden || kstDate(new Date()) !== kstDate()) return;
-  const b = document.querySelector('#live-now-banner');
-  if (!b) return;
   const state = await (obsOverride ? Promise.resolve(obsOverride) : fetchLiveObservations(kstDate().slice(0, 7)))
     .then(data => calendarLiveState(data))
     .catch(() => null);
   window.refreshWeekStatus?.(state);
+  const b = document.querySelector('#live-now-banner');
+  if (!b) return;
   b.hidden = !state;
   if (state) {
     const liveUrl = resolveLiveUrl();

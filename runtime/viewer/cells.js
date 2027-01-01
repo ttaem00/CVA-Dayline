@@ -4,6 +4,29 @@ let layout = 'grid';
 let jumpTo = null;
 let initialized = false;
 
+export function motionReduced() {
+  const choice = document.documentElement?.dataset?.motion;
+  return choice ? choice !== 'full' : matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export function turnCalendar(panel, direction) {
+  if (!direction || !panel?.animate || motionReduced()) return;
+  panel.getAnimations().filter(a => a.id === 'calendar-turn').forEach(a => a.cancel());
+  panel.animate([{ opacity: .75, transform: `translateX(${Math.sign(direction) * 14}px)` },
+    { opacity: 1, transform: 'translateX(0)' }],
+    { id: 'calendar-turn', duration: 240, easing: 'cubic-bezier(.2,.7,.2,1)' });
+}
+
+export function selectCalendarDate(calendar, date) {
+  if (date) calendar.dataset.selectedDate = date;
+  else delete calendar.dataset.selectedDate;
+  calendar.querySelectorAll('.mobile-date').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.date === date));
+    button.classList.toggle?.('picked', button.dataset.date === date);
+  });
+  calendar.dispatchEvent(new CustomEvent('dayline-date', { detail: date }));
+}
+
 function initState() {
   if (initialized || typeof location === 'undefined') return;
   initialized = true;
@@ -21,10 +44,25 @@ function initState() {
         expandAll = !expandAll;
         changes.clear();
       } else {
+        if (layout === toggle.dataset.dayView) return;
         layout = toggle.dataset.dayView;
       }
       const grid = document.querySelector('#calendar .calendar');
-      if (grid) syncGrid(grid);
+      if (!grid) return;
+      syncGrid(grid);
+      if (!grid.closest('body.home')) return;
+      const selected = grid.querySelector('.mobile-date[aria-pressed=true]');
+      if (selected && toggle.dataset.dayView) {
+        selected.focus({ preventScroll: true });
+        selected.scrollIntoView({ block: 'nearest' });
+      }
+      if (toggle.dataset.dayView) turnCalendar(grid, layout === 'list' ? 1 : -1);
+      else if (expandAll && !motionReduced()) {
+        grid.querySelectorAll('.is-open .skin-parts').forEach(parts => {
+          parts.animate?.([{ opacity: .45, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }],
+            { duration: 150, easing: 'ease-out' });
+        });
+      }
     });
   }
 
@@ -34,7 +72,7 @@ function initState() {
       if (date) {
         changes.set(date, true);
         const cell = document.querySelector(`#calendar .can-expand[data-date="${date}"]`);
-        if (cell) syncCell(cell);
+        if (cell) syncGrid(cell.parentElement);
       } else if (location.hash === '#contents') {
         expandAll = true;
         changes.clear();
@@ -63,7 +101,8 @@ function labelName(node, value) {
 function syncCell(cell) {
   const open = changes.get(cell.dataset.date) ?? expandAll;
   cell.classList?.toggle?.('is-open', open);
-  cell.querySelector?.('.parts-switch')?.setAttribute('aria-expanded', String(open));
+  const toggle = cell.querySelector?.('.parts-switch');
+  if (!toggle?.hasAttribute?.('aria-haspopup')) toggle?.setAttribute('aria-expanded', String(open));
   const date = cell.querySelector?.('.mobile-date');
   const parts = cell.querySelector?.('.skin-parts');
   if (date && parts) {
@@ -85,15 +124,13 @@ function competitionTime(event) {
   return Boolean(event?.startAt && globalThis.daylineCompetition?.(event));
 }
 
-function addContents(cell, link, rows, unit) {
-  const date = cell.dataset.date;
-  const list = element('span', 'skin-parts');
-  list.id = 'parts-' + date;
+function fillContents(list, rows) {
   for (const { image, time, name, status } of rows) {
     const item = element('span', 'skin-item');
     if (image) {
       const thumb = element('img', 'skin-thumb');
       thumb.alt = '';
+      thumb.referrerPolicy = 'no-referrer';
       thumb.loading = 'lazy';
       thumb.addEventListener('error', () => thumb.remove(), { once: true });
       thumb.src = image;
@@ -105,6 +142,13 @@ function addContents(cell, link, rows, unit) {
     item.append(info);
     list.append(item);
   }
+}
+
+function addContents(cell, link, rows, unit) {
+  const date = cell.dataset.date;
+  const list = element('span', 'skin-parts');
+  list.id = 'parts-' + date;
+  fillContents(list, rows);
   link.append(list);
   if (rows.length === 1) {
     cell.classList.add('single-content');
@@ -113,12 +157,24 @@ function addContents(cell, link, rows, unit) {
   const count = `${rows.length}${unit}`;
   const btn = element('button', 'parts-switch', count);
   btn.type = 'button';
-  btn.setAttribute('aria-controls', list.id);
-  btn.setAttribute('aria-label', `${Number(date.slice(5, 7))}월 ${Number(date.slice(8))}일 콘텐츠 ${count}`);
-  btn.addEventListener('click', () => {
-    changes.set(date, !cell.classList.contains('is-open'));
-    syncCell(cell);
-  });
+  btn.dataset.date = date;
+  const label = `${Number(date.slice(5, 7))}월 ${Number(date.slice(8))}일 콘텐츠 ${count}`;
+  const dateButton = cell.closest?.('body.home') && cell.querySelector('.mobile-date');
+  if (dateButton) {
+    btn.setAttribute('aria-label', label + ', 이날 상세 보기');
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.addEventListener('click', () => {
+      btn.focus({ preventScroll: true });
+      dateButton.click();
+    });
+  } else {
+    btn.setAttribute('aria-controls', list.id);
+    btn.setAttribute('aria-label', label);
+    btn.addEventListener('click', () => {
+      changes.set(date, btn.getAttribute('aria-expanded') !== 'true');
+      syncGrid(cell.parentElement);
+    });
+  }
   cell.classList?.add?.('can-expand');
   if (typeof cell.insertBefore === 'function') cell.insertBefore(btn, link);
   else cell.append?.(btn);
@@ -128,6 +184,18 @@ export function skinCalendar(grid, records, relevant, today, recordOverview, vis
   initState();
   if (!grid || typeof document === 'undefined') return;
   grid.classList?.add?.('skin-grid');
+  if (grid.closest?.('body.home')) {
+    grid.addEventListener('keydown', event => {
+      if (!event.target.matches('.mobile-date') || event.altKey || event.ctrlKey || event.metaKey) return;
+      const vertical = layout === 'grid' ? 7 : 1;
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -vertical, ArrowDown: vertical }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const dates = grid.querySelectorAll('.mobile-date');
+      const index = Number(event.target.dataset.date.slice(8)) - 1;
+      dates[index + step]?.focus();
+    });
+  }
   for (const cell of grid.querySelectorAll?.('.calendar-day') || []) {
     const date = cell.dataset.date;
     if (!date) continue;

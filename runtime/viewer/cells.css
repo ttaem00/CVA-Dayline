@@ -345,3 +345,38 @@
 @container day (max-width:38px) {
   #calendar .skin-grid .calendar-title .calendar-extra {font-size:9px}
 }
+
+/* Keep the selected date visible when returning from the day dialog. */
+.home #calendar .skin-grid .calendar-day:has(.mobile-date[aria-pressed=true]) {
+  box-shadow:inset 0 0 0 2px #e58a13;
+  border-radius:8px;
+}
+.home #calendar .skin-grid .calendar-day:has(.mobile-date[aria-pressed=true])::after,
+.home #week-grid .wday[aria-pressed=true]::after {
+  content:"";position:absolute;bottom:1px;left:50%;transform:translateX(-50%);
+  width:min(60%,42px);height:4px;background:#ef9516;border-radius:8px;pointer-events:none;
+}
+.home #week-grid .wday[aria-pressed=true]::after {bottom:4px}
+.home #week-grid .wday.now[aria-pressed=true]::after {background:#593100}
+.home #calendar .skin-grid .parts-switch[aria-haspopup=dialog]::after {transform:rotate(-45deg);margin-top:0}
+.home #calendar .skin-grid .calendar-day:has(.mobile-date.picked) .parts-switch {color:#493007;background:var(--yellow)}
+@media (max-width:720px) {
+  .home #calendar .skin-grid .calendar-day:has(.mobile-date[aria-pressed=true]) {padding-bottom:6px}
+}
+@media (max-width:490px) {
+  .home #calendar .skin-grid[data-layout=grid] .can-expand {grid-template-rows:auto auto 1fr}
+}
+@container day (max-width:60px) {
+  .home #calendar .skin-grid[data-layout=grid] .can-expand .mobile-date {grid-area:1/1/2/-1}
+  .home #calendar .skin-grid[data-layout=grid] .can-expand .parts-switch {
+    grid-area:2/1/3/-1;min-height:25px;font-size:11px;margin:0 1px;
+  }
+  .home #calendar .skin-grid[data-layout=grid] .can-expand .calendar-event {grid-area:3/1/4/-1;min-height:64px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .home #calendar .skin-grid .parts-switch {transition:background-color .16s,transform .16s}
+  .home #calendar .skin-grid .parts-switch:active {transform:scale(.94)}
+  .home #calendar .skin-grid .calendar-day:has(.mobile-date.picked)::after,
+  .home #week-grid .wday.picked::after {animation:day-mark .18s ease-out}
+}
+@keyframes day-mark {from {transform:translateX(-50%) scaleX(.35)}}
