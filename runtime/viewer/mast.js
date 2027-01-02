@@ -216,6 +216,7 @@ const mainTitle = r => {
   if (!r) return '확인 중';
   if (r.status === 'empty') return '일정 미정';
   if (r.status === 'unknown') return '기록 미확인';
+  if (r.status === 'off' && r.hasUpload) return '휴방 · 업로드';
   if (r.status === 'broadcast') {
     const linked = r.plans.find(p => p.isCompetition && p.status === 'confirmed');
     return (linked?.title || r.title || '방송 기록').replace('리그 오브 레전드', 'LoL') + names(r);
@@ -358,6 +359,7 @@ function refreshBoard(ev) {
 
 setInterval(refreshBoard, 60000);
 document.addEventListener('visibilitychange', refreshBoard);
+window.addEventListener?.('pageshow', event => { if (event.persisted) refreshBoard(); });
 if ($('#week-grid')) $('#week-grid').setAttribute('aria-busy', 'true');
 if (cafeTitle) { ticket(); drawWeek(); }
 else if ($('#today')) $('#today').textContent = '일정을 불러오는 중…';

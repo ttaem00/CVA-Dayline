@@ -1,7 +1,7 @@
 {
   "name": "cva-dayline",
   "displayName": "CVA-Dayline",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "스트리머의 최근 1년 방송을 DAYLINE 달력으로 엽니다. 기록 찾기, 기간 탐색 연말결산 스테이지, 타임라인, 카페 대문(cafe.html)을 한 번에 구성하고 바탕화면 달력 설치와 자동 갱신은 각각 선택할 수 있습니다.",
   "logo": "runtime/viewer/assets/cva-logo.svg",
   "author": {

@@ -1,7 +1,7 @@
 import { openDay } from './render.js';
 import { boardMonth, fetchLiveObservations } from './board-data.js';
 import { calendarArchiveLinks, loadCalendarArchive } from './dayline.js';
-import { kstDate, observedDateRange, projectDayOutcome, calendarLiveState } from './plan-view.js';
+import { kstDate, projectDayOutcome, calendarLiveState } from './plan-view.js';
 
 const pack = globalThis.DAYLINE_CHANNEL_PACK?.streamer || {};
 const isStaticMode = (document.querySelector('meta[name="dayline-data-mode"]')?.getAttribute('content') || '').trim() === 'static-json';
@@ -11,9 +11,9 @@ export async function cafeMonth(m, today) {
   const data = await boardMonth(m, { today });
   const { schedule, records, observations, items, failures } = data;
   const linked = await loadCalendarArchive(m, schedule, records, failures.includes('archive') ? undefined : items);
-  const dayOutcomes = Object.fromEntries(observations.days.map(o => [o.date, o]));
+  const { outcomes: dayOutcomes, restRange } = data;
   const live = !isStaticMode && today === kstDate(new Date()) && m === today.slice(0, 7) ? calendarLiveState(observations) : null;
-  const options = { dayOutcomes, live, restReady: data.restReady && linked, restRange: observedDateRange(dayOutcomes) };
+  const options = { dayOutcomes, live, restReady: data.restReady && linked, restRange };
   return { ...data, options };
 }
 
