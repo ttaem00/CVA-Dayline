@@ -1,6 +1,7 @@
 import { setupLocalCalendar } from './local-calendar.js';
 import './dayline-data-source.mjs';
 import './mast.js';
+import { observationSnapshot, recordedStarts } from './observed-days.js';
 import { selectCalendarDate, turnCalendar } from './cells.js';
 import './dayline-install.js';
 import { renderSchedule, closeDayPanel, openDay } from "./render.js";
@@ -239,7 +240,7 @@ async function loadMonthRecords(month) {
     // The Worker returns at most 2,000 rows. A capped result cannot establish absence.
     const complete = result.records.length < 2000 && result.complete !== false &&
       result.partial !== true && result.truncated !== true;
-    return {records:coalesceRestartSplitRecords(projectBroadcastRecords(result.records)),complete};
+    return {records:coalesceRestartSplitRecords(projectBroadcastRecords(result.records)),days:result.days,complete};
   })();
   const recordEntry = { promise, settledAt: null };
   monthRecordsCache.set(month, recordEntry);
@@ -302,11 +303,7 @@ function updateLiveNowBanner(liveNow, live) {
 
 async function loadMonthObservations(month) {
   if (dataSource?.mode === 'static-json') {
-    const {records,complete}=await loadMonthRecords(month);
-    if (!complete) return {outcomes:{}};
-    const starts=records.filter(r=>r.clockKnown!==false && !r.uploadDateInferred &&
-      r.date?.startsWith(month+'-') && Number.isFinite(Date.parse(r.startAt)) && kstDate(new Date(r.startAt))===r.date);
-    return {outcomes:Object.fromEntries(starts.map(r=>[r.date,{status:'broadcast',started:true}]))};
+    return recordedStarts(month,await loadMonthRecords(month),kstDate);
   }
   const entry = monthObservationsCache.get(month);
   if (entry && (entry.settledAt == null || Date.now() - entry.settledAt < MONTH_FETCH_TTL_MS)) {
@@ -317,13 +314,14 @@ async function loadMonthObservations(month) {
     if(!response.ok)throw new Error('OBSERVATIONS_UNAVAILABLE');
     const result=await response.json();
     if(result?.month!==month || !Array.isArray(result.days))throw new Error('INVALID_OBSERVATIONS');
-    const outcomes=Object.fromEntries(result.days.map(day=>[day.date,day]));
+    const snapshot=observationSnapshot(month,result);
+    const {outcomes}=snapshot;
     if(result.current?.status==='OPEN' && Number.isSafeInteger(result.current.openedAtMs) && result.current.openedAtMs>0 && result.current.openedAtMs<=Date.now()){
       const date=kstDate(new Date(result.current.openedAtMs));
       if(date.startsWith(month+'-'))outcomes[date]={...outcomes[date],started:true,
         liveStartAtMs:result.current.openedAtMs,liveCheckedAtMs:result.current.checkedAtMs};
     }
-    return {outcomes, current:result.current, liveNow:result.liveNow};
+    return {...snapshot, current:result.current, liveNow:result.liveNow};
   })();
   const obsEntry = { promise, settledAt: null };
   monthObservationsCache.set(month, obsEntry);
@@ -333,12 +331,13 @@ async function loadMonthObservations(month) {
 
 // A direct link or a search hit can open outside the visible calendar. Only a
 // still-empty past date needs to wait for its own side of the month boundary.
-async function openedDayOutcome(date,events,records,monthRecords,outcomes,options) {
+async function openedDayOutcome(date,events,records,monthRecords,snapshot,options) {
+  const outcomes=snapshot?.outcomes;
   const project=restRange=>projectDayOutcome(events,records,date,monthRecords,outcomes?.[date],{...options,restRange});
   const result=project(observedDateRange(outcomes));
   const today=kstDate();
   if(!options.restReady || date>=today || (result && !['unverified','no_record'].includes(result.status)))return result;
-  const edges=await adjacentObservedDays(date.slice(0,7),outcomes,loadMonthObservations,today,date);
+  const edges=await adjacentObservedDays(date.slice(0,7),outcomes,loadMonthObservations,today,date,snapshot.adjacent);
   return project(observedDateRange({...outcomes,...edges}));
 }
 
@@ -376,8 +375,12 @@ async function render(turn = false) {
   };
   paint();
   // Observation failures never hold up the independent broadcast-record view.
-  let latest, loading=false, observedEdges={};
+  let latest, loading=false, observedEdges={}, archiveSettled=false;
   refreshObservations=async ()=>{
+    if(archiveSettled && (!archiveReady || !recordsComplete)){
+      void render();
+      return;
+    }
     if(live && !calendarLiveState(latest)){
       live=null;
       updateLiveNowBanner(null,null);
@@ -388,7 +391,10 @@ async function render(turn = false) {
     const snapshot=await loadMonthObservations(month).catch(()=>null);
     loading=false;
     if(request!==recordsRequest)return;
+    const observationsChanged=snapshot && (snapshot.complete!==observationsReady ||
+      JSON.stringify(snapshot.outcomes)!==JSON.stringify(latest?.outcomes));
     if(snapshot) {
+      if(!snapshot.complete)observedEdges={};
       dayOutcomes={...snapshot.outcomes,...observedEdges};
       latest=snapshot;
     }
@@ -396,14 +402,14 @@ async function render(turn = false) {
     const changed=next?.startDate!==live?.startDate || next?.startTime!==live?.startTime;
     if(changed || !observationsReady || latest?.liveNow)updateLiveNowBanner(latest?.liveNow,next);
     if(window.refreshWeekStatus)window.refreshWeekStatus(next);
-    const first=snapshot && !observationsReady;
-    if(snapshot)observationsReady=true;
-    // Keep live refresh and the initial calendar independent of the adjacent month.
-    if(first && currentSchedule && !scheduleFailed){
-      void adjacentObservedDays(month,snapshot.outcomes,loadMonthObservations,renderedKstDate).then(edges=>{
-        if(request!==recordsRequest || !Object.keys(edges).length)return;
+    if(snapshot)observationsReady=snapshot.complete;
+    // Retry missing boundaries on refresh. Never mix the previous month's
+    // response with a new selection or a newer observation snapshot.
+    if(snapshot?.complete && currentSchedule && !scheduleFailed){
+      void adjacentObservedDays(month,snapshot.outcomes,loadMonthObservations,renderedKstDate,null,snapshot.adjacent).then(edges=>{
+        if(request!==recordsRequest || latest!==snapshot || JSON.stringify(edges)===JSON.stringify(observedEdges))return;
         observedEdges=edges;
-        dayOutcomes={...latest.outcomes,...edges};
+        dayOutcomes={...snapshot.outcomes,...edges};
         if(archiveReady && recordsComplete)paint();
       });
     }
@@ -412,7 +418,7 @@ async function render(turn = false) {
     if(ended && month===currentKstMonth()){
       monthRecordsCache.delete(month);
       void render();
-    }else if(first || changed)paint();
+    }else if(observationsChanged || changed)paint();
   };
   void refreshObservations();
   const recordStatus = document.querySelector("#records-status");
@@ -456,7 +462,7 @@ async function render(turn = false) {
   } finally {
     if (request === recordsRequest) {
       calendar.setAttribute('aria-busy','false');
-      void loadCalendarArchive(month,currentSchedule,monthRecords).then(loaded=>{if(request===recordsRequest){archiveReady=loaded;paint();}});
+      void loadCalendarArchive(month,currentSchedule,monthRecords).then(loaded=>{if(request===recordsRequest){archiveSettled=true;archiveReady=loaded;paint();}});
     }
   }
 }
@@ -473,6 +479,7 @@ async function loadSchedule() {
       loadPublishedGameArtwork({base:BASE})
     ]);
     currentSchedule = result.schedule;
+    scheduleFailed=false;
     const widgetNameNode = document.querySelector('#widget-streamer-name');
     if (widgetNameNode) {
       widgetNameNode.textContent = currentSchedule?.streamer || pack.name || 'DAYLINE';
@@ -661,8 +668,8 @@ registerSearchDayOpener(async (item, origin, isCurrent, exact)=>{
     const selected=matching.length===1 ? matching[0] : null;
     const outcomes=snapshot?.outcomes;
     const observed=item.date===kstDate() ? observedOutlookIds(events,records,outcomes?.[item.date],links) : null;
-    const outcome=await openedDayOutcome(item.date,events,records,monthRecords,outcomes,{
-      links,restReady:Boolean(!scheduleFailed && currentSchedule && complete && outcomes && archiveReady),observedOutlooks:observed});
+    const outcome=await openedDayOutcome(item.date,events,records,monthRecords,snapshot,{
+      links,restReady:Boolean(!scheduleFailed && currentSchedule && complete && snapshot?.complete && archiveReady),observedOutlooks:observed});
     if(!isCurrent())return null;
     openDay(item.date,events,records,links,origin,outcome,{exact,id:selected?.id,source:selected?.source},observed);
     return true;
@@ -701,9 +708,9 @@ window.openScheduleDate = async (date, origin = null) => {
   if (monthInput.value !== month || calendar.dataset.selectedDate !== date) return false;
   const outcome = live
     ? { status: 'live', label: '방송 중', details: live.startDate === date ? live.startTime + ' 시작' : '전날부터', startedToday: live.startDate === date }
-    : await openedDayOutcome(date, dayEvents, dayRecords, monthRecords, outcomes, {
+    : await openedDayOutcome(date, dayEvents, dayRecords, monthRecords, obsSnap, {
         links: dayLinks,
-        restReady: Boolean(!scheduleFailed && currentSchedule && recordsRes.complete && outcomes && archiveReady),
+        restReady: Boolean(!scheduleFailed && currentSchedule && recordsRes.complete && obsSnap?.complete && archiveReady),
         observedOutlooks: observed,
       });
   if (monthInput.value !== month || calendar.dataset.selectedDate !== date) return false;
@@ -718,8 +725,13 @@ function openHashDay() {
 window.addEventListener('hashchange', openHashDay);
 document.addEventListener('dayline-schedule', event => {
   if (event?.detail) {
+    const recover=scheduleFailed || !currentSchedule;
+    const changed=recover || JSON.stringify(currentSchedule.events)!==JSON.stringify(event.detail.events) ||
+      JSON.stringify(currentSchedule.linksByDate)!==JSON.stringify(event.detail.linksByDate);
     currentSchedule = event.detail;
-    updateNextBroadcast();
+    scheduleFailed=false;
+    if(changed)void render();
+    else updateNextBroadcast();
   }
 });
 monthInput.value = currentKstMonth();
@@ -734,12 +746,13 @@ loadSchedule().then(() => openHashDay());
 updateSubscriptionState();
 
 // Open overnight tabs update at the next KST day without writes or republishing.
-function refreshDay(){
+function refreshDay(restored=false){
   if(kstDate()!==renderedKstDate){
     if(monthInput.value===renderedKstDate.slice(0,7))monthInput.value=currentKstMonth();
     void render();
-  }else if(!isStaticMode)void refreshObservations();
+  }else if(restored || !isStaticMode)void refreshObservations();
 }
+window.addEventListener('pageshow',event=>{if(event.persisted)refreshDay(true);});
 setInterval(()=>{if(!document.hidden){refreshDay();updateNextBroadcast();}},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshDay();updateNextBroadcast();}});
 if (isWidgetMode || (isLoopbackHost && !isStaticMode)) {

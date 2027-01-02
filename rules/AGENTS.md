@@ -1,4 +1,4 @@
-# CVA-Dayline 1.2.2
+# CVA-Dayline 1.2.3
 
 1. 이 플러그인의 `skills/cva-dayline/SKILL.md`를 따릅니다. 패키지 안에 `runtime/bin/cva-dayline.mjs`와 `manifest.json`이 함께 있어야 하며, 채널별 작업공간 `W`는 패키지·캐시 밖의 새 폴더로 분리합니다.
 2. **비대화형(Non-TTY) YouTube API 우선 & 5단계 자동 폴백**: `setup-youtube-key --workspace "W" --inspect`로 `gcloud`·저장 동의(`savedConsent`)를 확인하고(미설치 시 `--install-gcloud`), 기존 프로젝트를 건드리지 않는 `cva-dayline-*` 전용 무료 읽기 연결을 우선 안내합니다. 연결 불가·거부·할당량 초과·미수집 잔여 시 자동으로 **`yt-dlp → 내장 스크립트 직접 수집 → 공개 RSS + --auto-resume → LLM 직접 수집`**으로 폴백합니다. (`recap`은 사전 생성된 `.env.local`·`.tools/`·`.gitignore`가 있어도 정상 진행합니다.)

@@ -2,6 +2,7 @@ import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.
 import { setPublishedGameArtwork, setScheduleEventArtwork, visualFor, recordOverview } from './content.js';
 import { kstDate, eventKind, isCompetition, outlookLabel, observedDateRange, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
 import { calendarVideoRelations } from './archive-client.js';
+import { adjacentObservedDays, observationSnapshot, recordedStarts } from './observed-days.js';
 
 export { isCompetition };
 
@@ -157,11 +158,12 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   const loadArtwork = (forceCorpus) => ds
     ? cachedCall(artworkKey, forceCorpus, () => ds.fetchGameArtwork().then(p => checkRows(p, 'games').games), CORPUS_TTL)
     : resource('game-artwork', forceCorpus, p => checkRows(p, 'games').games, CORPUS_TTL);
-  const loadRecords = (forceCorpus) => ds
-    ? cachedCall(recordsKey, forceCorpus, () =>
-        ds.fetchRecords(month).then(p => {
-          const { records } = checkRows(p, 'records', month);
+  const loadRecords = (forceCorpus, requestedMonth = month) => ds
+    ? cachedCall('ds:records:' + requestedMonth, forceCorpus, () =>
+        ds.fetchRecords(requestedMonth).then(p => {
+          const { records, days } = checkRows(p, 'records', requestedMonth);
           return {
+            days,
             records: coalesceRestartSplitRecords(projectBroadcastRecords(records)),
             complete: records.length < 2000 && p.complete !== false && !p.truncated && !p.partial
           };
@@ -214,15 +216,33 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   const records = data.records?.records || [];
   const items = data.archive?.items || [];
   const videos = items.filter(i => i.kind === 'video' && i.video).map(i => i.video);
-  const outcomes = Object.fromEntries(observations.days.map(row => [row.date, row]));
-  const restRange = observedDateRange(outcomes);
-  const restReady = !!(data.schedule && data.records?.complete && !isStatic && data.observations &&
-    data.archive && !data.archive.nextCursor);
+  const snapshot = isStatic && data.records
+    ? recordedStarts(month, data.records, kstDate)
+    : observationSnapshot(month, observations);
+  const { outcomes } = snapshot;
+  const restReady = !!(data.schedule && data.records?.complete && data.observations && snapshot.complete &&
+    data.archive && !data.archive.nextCursor && !data.archive.partial &&
+    !data.archive.truncated && data.archive.complete !== false);
+  const loadNeighbor = async neighbor => isStatic
+    ? recordedStarts(neighbor, await loadRecords(false, neighbor), kstDate)
+    : observationSnapshot(neighbor, await fetchLiveObservations(neighbor));
+  const edges = restReady
+    ? await adjacentObservedDays(month, outcomes, loadNeighbor, today, null, snapshot.adjacent)
+    : {};
+  const restRange = observedDateRange({ ...outcomes, ...edges });
   if (data.artwork?.length) setPublishedGameArtwork(data.artwork);
   if (data.schedule) setScheduleEventArtwork(cleanScheduleEvents);
   const agenda = byDate(cleanScheduleEvents.filter(event => event.date?.startsWith(month + '-')));
   const sessions = byDate(records);
   const replays = replayStarts(videos);
+  const uploads = new Set();
+  for (const video of videos) {
+    if (video.platform !== 'youtube' || !Array.isArray(video.relations) ||
+        video.withdrawn || video.playbackStatus === 'withdrawn') continue;
+    for (const link of calendarVideoRelations(video)) {
+      if (link.relation === 'upload') uploads.add(link.date);
+    }
+  }
   const days = {};
   const [year, number] = month.split('-').map(Number);
   const count = new Date(Date.UTC(year, number, 0)).getUTCDate();
@@ -252,6 +272,8 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
       date,
       status,
       title,
+      hasUpload: uploads.has(date) || !!cleanSchedule.linksByDate?.[date]?.some(link =>
+        link.kind === 'youtube' && link.relation === 'upload'),
       start: time(used[0]?.startAt) || links[0]?.time || '',
       end: time(used.at(-1)?.endAt),
       nextDay: !!used.length && used.at(-1).endAt.slice(0, 10) > date,
@@ -262,5 +284,5 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
       plans
     };
   }
-  return { days, videos, failures, schedule: cleanSchedule, records, observations, items, restReady };
+  return { days, videos, failures, schedule: cleanSchedule, records, observations, items, restReady, restRange, outcomes };
 }

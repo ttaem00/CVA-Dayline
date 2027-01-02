@@ -91,6 +91,10 @@ export function videoKey(link){
   return id?'youtube:'+id:null;
 }
 
+function hasArchiveItems(page){
+  return Array.isArray(page?.items) && !page.partial && !page.truncated && page.complete!==false;
+}
+
 export function createArchiveClient(options = {}){
   const {request=fetch}=options;
   const hasExplicitBase=Object.prototype.hasOwnProperty.call(options,'base');
@@ -128,14 +132,14 @@ export function createArchiveClient(options = {}){
       if(ds && typeof ds.fetchArchiveMonth==='function'){
         try{
           const fast=await ds.fetchArchiveMonth(month,signal);
-          if(Array.isArray(fast?.items))return fast.items;
+          if(hasArchiveItems(fast) && !fast.nextCursor && (!fast.month || fast.month===month))return fast.items;
         }catch(err){
           if(signal?.aborted)throw err;
         }
       }else{
         try{
           const fast=await read('/api/archive/month',{month},signal);
-          if(Array.isArray(fast?.items))return fast.items;
+          if(hasArchiveItems(fast) && !fast.nextCursor && (!fast.month || fast.month===month))return fast.items;
         }catch(err){
           if(signal?.aborted)throw err;
         }
@@ -148,6 +152,7 @@ export function createArchiveClient(options = {}){
       const followedCursors=new Set();
       do{
         const page=ds ? await ds.fetchArchive(params,signal) : await read('/api/archive',params,signal);
+        if(!hasArchiveItems(page))throw new Error('ARCHIVE_UNAVAILABLE');
         items.push(...page.items);
         if(!page.nextCursor)break;
         const cursor=String(page.nextCursor);

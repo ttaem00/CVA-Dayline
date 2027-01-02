@@ -1,7 +1,7 @@
-import { adjacentObservedDays as findEdges, isObservedDay, observedDates } from './observed-days.js';
+import { adjacentObservedDays as findEdges, isObservedDay, observedDates, staticRestDates } from './observed-days.js';
 
-export function adjacentObservedDays(month, outcomes, loadMonth, today=kstDate(), onlyDate=null) {
-  return findEdges(month, outcomes, loadMonth, today, onlyDate);
+export function adjacentObservedDays(month, outcomes, loadMonth, today=kstDate(), onlyDate=null, adjacent) {
+  return findEdges(month, outcomes, loadMonth, today, onlyDate, adjacent);
 }
 
 import { kstTodayDate as kstDate, addDaysIso } from './kst-date.js';
@@ -58,7 +58,11 @@ export function pastDayOutcome(events, records, date, today = kstDate(), observa
   let restDetails;
   if(confirmedOff)restDetails='휴방 공지가 확인됐어요.';
   else if(observation?.status==='observed_off')restDetails='정상 관측에서 이날 시작한 방송이 없었어요.';
-  else if(showEmptyPastRest && (!observation || isObservedDay(observation)))
+  // An announced stream may have no archived VOD. Silence cannot cancel the notice.
+  else if(events.some(event=>eventKind(event)==='broadcast' && event.status==='confirmed'))
+    return {status:'unverified',label:'방송 미확인',details:'방송 예고는 있지만 실제 시작 기록은 확인되지 않았어요.',overnight};
+  else if(showEmptyPastRest && (!observation || isObservedDay(observation) ||
+          (observation.staticSource==='days' && observation.reason==='between_broadcasts')))
     restDetails='확인한 자료에 이 날짜의 방송 시작 기록이 없어 휴방으로 표시했어요.';
   if(restDetails)return {status:'off',label:'휴방',details:restDetails,overnight};
 
@@ -70,10 +74,12 @@ export function pastDayOutcome(events, records, date, today = kstDate(), observa
 
 export function observedDateRange(outcomes) {
   const dates=observedDates(outcomes);
+  const staticDates=staticRestDates(outcomes);
   const firstRecordedDate=Object.keys(outcomes||{}).find(date=>outcomes[date]?.firstRecordedDate===date);
 
-  if(!firstRecordedDate && dates.length<2)return null;
-  return {first:dates[0],last:dates.at(-1),observed:dates,...(firstRecordedDate ? {firstRecordedDate} : {})};
+  if(!staticDates && !firstRecordedDate && dates.length<2)return null;
+  return {first:dates[0],last:dates.at(-1),observed:dates,...(firstRecordedDate ? {firstRecordedDate} : {}),
+    ...(staticDates ? {staticDates} : {})};
 }
 
 const kstClock = new Intl.DateTimeFormat('en-GB', {
@@ -134,8 +140,9 @@ export function projectDayOutcome(events, dayRecords, date, monthRecords, observ
   });
   const outcome=pastDayOutcome(events,dayRecords,date,today,observation,{
     replayStarted,hasCarryover:overnightRecords.length>0,
-    showEmptyPastRest:!evidenceOnly && restReady && Boolean(observation || overnightRecords.length ||
-      (restRange && date>restRange.first && date<restRange.last))
+    showEmptyPastRest:!evidenceOnly && restReady && (restRange?.staticDates
+      ? restRange.staticDates.includes(date)
+      : Boolean(observation || overnightRecords.length || (restRange && date>restRange.first && date<restRange.last)))
   });
   // Do not turn an upload, a failed fetch or an empty archive into confirmed time off.
   if(evidenceOnly && restReady && !events.length && !dayRecords.length &&
