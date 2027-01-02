@@ -1232,7 +1232,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
   // minute-rounded (:00) manual records can bind unambiguous <=60s official VODs.
   const claimedChzzkKeys = new Set();
   for (const record of projected) {
-    for (const ms of record.mergedStartMsList || [Date.parse(record.startAt)]) {
+    for (const ms of record.clockKnown === false ? [] : record.mergedStartMsList || [Date.parse(record.startAt)]) {
       for (const v of videosByStartMs.get(ms) || []) {
         if (v.platform === 'chzzk') claimedChzzkKeys.add(v.key);
       }
@@ -1244,9 +1244,9 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     }
   }
   const minuteAlignedChzzkByRecord = new Map();
-  const projectedStartMsList = projected.map(r => Date.parse(r.startAt)).filter(Number.isFinite);
+  const projectedStartMsList = projected.filter(r=>r.clockKnown!==false).map(r => Date.parse(r.startAt)).filter(Number.isFinite);
   for (const record of projected) {
-    if (record.source !== 'manual' || record.broadcastId) continue;
+    if (record.clockKnown === false || record.source !== 'manual' || record.broadcastId) continue;
     if (!/:00(?:\.000)?(?:Z|[+-]\d{2}:\d{2})$/.test(String(record.startAt || ''))) continue;
     const hasExplicitChzzk = (record.links || []).some(l => l && l.relation !== 'upload' && chzzkVodIdFromUrl(l.url));
     if (hasExplicitChzzk) continue;
@@ -1329,7 +1329,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
       const vid = l && l.relation !== 'upload' ? chzzkVodIdFromUrl(l.url) : null;
       if (vid) vodIds.add(vid);
     }
-    for (const sMs of rec.mergedStartMsList || [Date.parse(rec.startAt)]) {
+    for (const sMs of rec.clockKnown === false ? [] : rec.mergedStartMsList || [Date.parse(rec.startAt)]) {
       for (const v of videosByStartMs.get(sMs) || []) {
         if (v.platform === 'chzzk') vodIds.add(v.videoId);
       }
@@ -1610,7 +1610,7 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
     const linkedVideosMap = new Map();
     const relationScopeByKey = new Map();
     const recordKeySet = new Set([recordKey, record.broadcastId, ...(record.mergedRecordKeys || [])].filter(Boolean));
-    for (const sMs of record.mergedStartMsList || [startMs]) {
+    for (const sMs of record.clockKnown === false ? [] : record.mergedStartMsList || [startMs]) {
       for (const v of videosByStartMs.get(sMs) || []) {
         linkedVideosMap.set(v.key, v);
         if (!relationScopeByKey.has(v.key)) relationScopeByKey.set(v.key, 'exact_start');
@@ -2444,7 +2444,8 @@ export async function publicPeriod(db, params = new URLSearchParams(), now = Dat
           ...(curation.scoreSnapshot.components ? { components: curation.scoreSnapshot.components } : {})
         }
       } : {}),
-      ...(record.clockKnown === false ? { clockKnown: false } : {}),
+      ...(record.clockKnown === false ? { clockKnown: false, durationKnown: false } : {}),
+      ...(record.startApproximate === true ? {startApproximate:true} : {}),
       ...(record.uploadDateInferred === true ? { uploadDateInferred: true } : {}),
       ...(record.recoveredFromDeletedChzzk === true || record.source === 'youtube_replay' ? { reconstructed: true } : {}),
       ...(curation?.isKey ? { selectionReview: { status: 'approved', sceneIds: scenes.map(s => s.id) } } : {}),

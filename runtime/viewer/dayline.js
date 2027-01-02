@@ -1,3 +1,4 @@
+import { hasRecordRange, recordStartLabel } from './record-clock.js';
 import { linkSummary } from './flow.js';
 import { motionReduced } from './cells.js';
 import {archiveVideoLink,calendarVideoRelations,createArchiveClient,durationLabel,videoKey,searchPeriod,thumbnailSource} from './archive-client.js';
@@ -77,7 +78,7 @@ export function enhanceVideoLink(anchor,link){
 }
 function recordStartMsSet(record) {
   const out = new Set();
-  if (!record || typeof record !== 'object') return out;
+  if (!record || typeof record !== 'object' || record.clockKnown === false || record.startApproximate) return out;
   for (const ms of Array.isArray(record.mergedStartMsList) ? record.mergedStartMsList : []) {
     if (Number.isFinite(ms)) out.add(ms);
   }
@@ -1092,7 +1093,7 @@ function resultCard(item){
     const stamp=make('span','summary-result-mark','CVA');
     stamp.prepend(symbol);
     media.append(stamp);detail='';}
-  const meta=make('p','archive-result-meta');meta.append(platformBadge(platform,platform==='record'?'방송':null),document.createTextNode(' · '+(item.date?item.date.replaceAll('-','.'): '날짜 확인 전')+(item.kind==='record'?' · '+item.startAt.slice(11,16)+' 시작':'')));
+  const meta=make('p','archive-result-meta');meta.append(platformBadge(platform,platform==='record'?'방송':null),document.createTextNode(' · '+(item.date?item.date.replaceAll('-','.'): '날짜 확인 전')+(item.kind==='record'?' · '+recordStartLabel(item,' 시작'):'')));
   if(item.kind==='record'&&item.curation?.isKey)meta.append(make('span','archive-key-badge','DAYLINE 추천'));
   const headingNode=make('h3','',heading);headingNode.title=heading;
   const excerpt=make('p','archive-result-content');
@@ -1104,11 +1105,11 @@ function resultCard(item){
     const text=item.match.source==='summary'?item.match.text.replace(/(^|\s)#{1,6}\s+/g,'$1'):item.match.text,at=text.toLocaleLowerCase('ko').indexOf(appliedQuery.toLocaleLowerCase('ko'));
     const videoMatchLabel=item.match.matchedField==='searchText'?'영상 설명·정보':'영상 제목';
     const source=make('span','archive-match-source',item.match.source==='summary'?'공개 요약':item.match.source==='video'?videoMatchLabel:'방송 내용');
-    if(item.date&&item.match.source==='record'&&Number.isFinite(Date.parse(item.match.at))){
+    if(item.date&&item.clockKnown!==false&&item.match.source==='record'&&Number.isFinite(Date.parse(item.match.at))){
       const instant=new Date(item.match.at),date=kstDate(instant);
       const offsetDays=(Date.parse(date)-Date.parse(item.date))/86400000;
       const dayLabel=offsetDays===0?'':offsetDays===1?'다음날 ':date.slice(5).replace('-','/')+' ';
-      const clock=make('time','',dayLabel+matchClock.format(instant));
+      const clock=make('time','',dayLabel+(item.startApproximate&&item.match.at===item.startAt?'약 ':'')+matchClock.format(instant));
       clock.dateTime=item.match.at;
       source.append(' · ',clock);
     }
@@ -1123,7 +1124,7 @@ function resultCard(item){
     excerpt.hidden=true;
   }
   copy.append(meta,headingNode,excerpt);
-  if(item.kind==='record'){
+  if(item.kind==='record'&&hasRecordRange(item)){
     const startMs=Date.parse(item.startAt),endMs=Date.parse(item.endAt);
     const totalSec=Number.isFinite(replay?.durationSeconds)&&replay.durationSeconds>60
       ? replay.durationSeconds
@@ -1155,7 +1156,7 @@ function resultCard(item){
         const span=make('span','inline-timeline-chip is-transition');
         let clockStr='';
         if(chip.at&&Number.isFinite(Date.parse(chip.at))){
-          clockStr=matchClock.format(new Date(chip.at));
+          clockStr=(item.startApproximate&&chip.at===item.startAt?'약 ':'')+matchClock.format(new Date(chip.at));
           const clock=make('time','inline-chip-time',`${clockStr} 전환 관측`);
           clock.dateTime=chip.at;
           span.append(clock);
@@ -1178,7 +1179,7 @@ function resultCard(item){
       if(totalSec&&barPins.length){
         const miniBar=make('div','broadcast-mini-bar');
         miniBar.setAttribute('aria-label','방송 내 구간 위치');
-        const startEdge=make('span','mini-bar-edge',item.startAt?item.startAt.slice(11,16):'0:00');
+        const startEdge=make('span','mini-bar-edge',recordStartLabel(item));
         const track=make('div','mini-bar-track');
         for(const pin of barPins){
           const pct=Math.max(2,Math.min(98,(pin.offsetSec/totalSec)*100));
@@ -1652,14 +1653,19 @@ export function decorateRecordCard(card,record,{index=0,count=1,expanded=true}={
 card.classList.add('archive-record-card');
 const body=card.querySelector('.record-card-body'),session=make('div','archive-session-heading');if(count>1){session.append(make('span','','방송 '+(index+1)));body.prepend(session);}let title=body.querySelector('.record-content-title');
 const heading=make(expanded?'h3':'h4','record-content-title',title.textContent);title.replaceWith(heading);title=heading;
-const time=body.querySelector('.record-time'),minutes=Math.floor((Date.parse(record.endAt)-Date.parse(record.startAt))/60000);
+const time=body.querySelector('.record-time');
+if(!hasRecordRange(record)){
+  time.textContent=recordStartLabel(record);
+}else{
+const minutes=Math.floor((Date.parse(record.endAt)-Date.parse(record.startAt))/60000);
 const clock=make('div','archive-broadcast-clock'),range=make('div','archive-clock-range');
 for(const [endpoint,stamp] of [['시작',record.startAt],['종료',record.endAt]]){
-  const point=make('span','archive-clock-point'),value=make('span','archive-clock-value'),mark=make('time','',stamp.slice(11,16));mark.dateTime=stamp;
+  const point=make('span','archive-clock-point'),value=make('span','archive-clock-value'),mark=make('time','',endpoint==='시작'?recordStartLabel(record):stamp.slice(11,16));mark.dateTime=stamp;
   if(endpoint==='종료'&&stamp.slice(0,10)!==record.startAt.slice(0,10)){const days=Math.round((Date.parse(stamp.slice(0,10))-Date.parse(record.startAt.slice(0,10)))/86400000);value.append(make('span','archive-clock-day',days===1?'다음날':stamp.slice(5,10).replace('-','/')));}
   value.append(mark);point.append(value);range.append(point);if(endpoint==='시작'){const arrow=make('span','archive-clock-arrow','–');arrow.setAttribute('aria-hidden','true');range.append(arrow);}
 }
 clock.append(range);if(Number.isFinite(minutes)&&minutes>=0)clock.append(make('span','archive-session-duration','총 '+(minutes>=60?Math.floor(minutes/60)+'시간 ':'')+(minutes%60)+'분'));time.replaceWith(clock);
+}
 body.querySelector('.content-label')?.remove();
 const ownSummaries=summariesForRecord(record);if(ownSummaries.length){
   body.append(summaryGroup(ownSummaries));

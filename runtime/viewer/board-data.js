@@ -1,3 +1,4 @@
+import { compareDayRecords, hasRecordRange, recordStartLabel, segmentStartLabel } from './record-clock.js';
 import { coalesceRestartSplitRecords, projectBroadcastRecords } from './records.js';
 import { setPublishedGameArtwork, setScheduleEventArtwork, visualFor, recordOverview } from './content.js';
 import { kstDate, eventKind, isCompetition, outlookLabel, observedDateRange, projectDayOutcome, coalesceRedundantScheduleEvents } from './plan-view.js';
@@ -249,7 +250,8 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
   for (let i = 1; i <= count; i++) {
     const date = month + '-' + String(i).padStart(2, '0');
     const events = agenda.get(date) || [];
-    const used = sessions.get(date) || [];
+    const used = (sessions.get(date) || []).sort(compareDayRecords);
+    const showRange = used.length > 0 && used.every(hasRecordRange);
     const links = replays.get(date) || [];
     const plans = events.map(plan).sort((a, b) =>
       Number(b.status === 'confirmed') - Number(a.status === 'confirmed') ||
@@ -262,7 +264,7 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
     const games = (overview?.contents || []).map(row => ({
       name: row.label,
       image: row.image,
-      start: time(row.at),
+      start: segmentStartLabel(used, row.at),
       nextDay: row.at?.slice(0, 10) > date
     }));
     const planned = status === 'confirmed' || status === 'tentative';
@@ -274,9 +276,9 @@ export async function boardMonth(month, { today = kstDate(new Date()), refresh =
       title,
       hasUpload: uploads.has(date) || !!cleanSchedule.linksByDate?.[date]?.some(link =>
         link.kind === 'youtube' && link.relation === 'upload'),
-      start: time(used[0]?.startAt) || links[0]?.time || '',
-      end: time(used.at(-1)?.endAt),
-      nextDay: !!used.length && used.at(-1).endAt.slice(0, 10) > date,
+      start: used.length ? recordStartLabel(used[0]) : links[0]?.time || '',
+      end: showRange ? time(used.at(-1).endAt) : '',
+      nextDay: showRange && used.at(-1).endAt.slice(0, 10) > date,
       eventTime: lead?.time || '',
       isCompetition: lead?.isCompetition || false,
       image: overview?.primary?.image || (planned ? lead.image : ''),

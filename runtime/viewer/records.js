@@ -6,9 +6,14 @@ export function normalizeRecords(records) {
   const seen = new Set();
   return records.map((record) => {
     const source = record.source;
-    if (!["csv", "collector", "manual", "chzzk_vod"].includes(source)) throw new Error("INVALID_RECORD_SOURCE");
+    if (!["csv", "collector", "manual", "chzzk_vod", "history"].includes(source)) throw new Error("INVALID_RECORD_SOURCE");
     const start = parseKst(record.startAt), end = parseKst(record.endAt);
-    if (end <= start) throw new Error("INVALID_RECORD_RANGE");
+    // A verified day with no clock uses the existing zero-width storage convention.
+    // It is not a midnight stream, an interval, or a replay identity.
+    const dayOnly = record.clockKnown === false;
+    if (dayOnly ? !['manual','history'].includes(source) || start !== end || !record.startAt.endsWith('T00:00:00+09:00')
+        || record.broadcastId !== undefined || record.changes !== undefined || record.startApproximate
+        : end <= start) throw new Error("INVALID_RECORD_RANGE");
     const id = new Date(start).toISOString();
     if (seen.has(source + id)) throw new Error("INVALID_RECORD_DUPLICATE");
     seen.add(source + id);
@@ -26,6 +31,9 @@ export function normalizeRecords(records) {
       : undefined;
     return { id, source, startAt: record.startAt, endAt: record.endAt,
       date, title, category,
+      ...(dayOnly ? {clockKnown:false, durationKnown:false,
+        ...(record.continuedNextDay === true ? {continuedNextDay:true} : {})}
+        : record.startApproximate === true ? {startApproximate:true} : {}),
       ...(tags?.length ? {tags} : {}),
       ...(broadcastId===undefined ? {} : {broadcastId,broadcastStartAt}),
       ...(changes===undefined ? {} : {changes}),
@@ -126,6 +134,10 @@ export function coalesceRestartSplitRecords(records) {
       continue;
     }
     const prevLast = prevGroup.at(-1);
+    if ([prevLast,curr].some(item => item.clockKnown === false || item.startApproximate)) {
+      groups.push([curr]);
+      continue;
+    }
     const prevEndMs = Date.parse(prevLast.endAt);
     const currStartMs = Date.parse(curr.startAt);
     const gapSec = (Number.isFinite(prevEndMs) && Number.isFinite(currStartMs))
