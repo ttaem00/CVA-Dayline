@@ -824,6 +824,11 @@ function publicSummary(summary, ctx) {
 }
 
 // The release builder, monthly records and both seed writers share this boundary.
+function recordClock(record) {
+  if (record.clockKnown === false) return {clockKnown:false, durationKnown:false};
+  return record.startApproximate === true ? {startApproximate:true} : {};
+}
+
 export function sanitizePublicRecordDetails(details) {
   const { reconstructionRationale: _privateNote, ...visible } = details;
   return visible;
@@ -1399,7 +1404,7 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
   }
   const claimedChzzkKeys = new Set();
   for (const record of projectedAll) {
-    for (const sMs of record.mergedStartMsList || [Date.parse(record.startAt)]) {
+    for (const sMs of record.clockKnown === false ? [] : record.mergedStartMsList || [Date.parse(record.startAt)]) {
       for (const v of videosByStartMs.get(sMs) || []) {
         if (v.platform === 'chzzk') claimedChzzkKeys.add(v.key);
       }
@@ -1411,9 +1416,9 @@ async function loadDiscoveryContext(db, { includeRecords = false, now = Date.now
     }
   }
   const minuteAlignedVodByRecord = new Map();
-  const projectedStartMsList = projectedAll.map(r => Date.parse(r.startAt)).filter(Number.isFinite);
+  const projectedStartMsList = projectedAll.filter(r=>r.clockKnown!==false).map(r => Date.parse(r.startAt)).filter(Number.isFinite);
   for (const record of projectedAll) {
-    if (record.source !== 'manual' || record.broadcastId) continue;
+    if (record.clockKnown === false || record.source !== 'manual' || record.broadcastId) continue;
     if (!/:00(?:\.000)?(?:Z|[+-]\d{2}:\d{2})$/.test(String(record.startAt || ''))) continue;
     const hasExplicitChzzk = (record.links || []).some(l => l && l.relation !== 'upload' && chzzkVodIdFromUrl(l.url));
     if (hasExplicitChzzk) continue;
@@ -1638,7 +1643,7 @@ function enrichRecordContext(record, ctx, { category, activity, videoKind, keyOn
   const activeLinks = filterActiveLinks(record.links || [], ctx);
   const linkedVideosMap = new Map();
   const startMs = Date.parse(record.startAt);
-  for (const ms of record.mergedStartMsList || [startMs]) {
+  for (const ms of record.clockKnown === false ? [] : record.mergedStartMsList || [startMs]) {
     for (const video of ctx.videosByStartMs.get(ms) || []) {
       linkedVideosMap.set(video.key, video);
     }
@@ -2246,7 +2251,7 @@ function collectRecordFilterState(ctx, options, from, to) {
       projected.push({
         source: record.source, record_id: record.id, local_date: record.date, start_at: record.startAt, end_at: record.endAt,
         title: record.title, category: record.category, visual_json: JSON.stringify(record.visual || {}),
-        details_json: JSON.stringify({ changes: record.changes, links: filterActiveLinks(record.links, ctx), broadcastId: record.broadcastId, broadcastStartAt: record.broadcastStartAt, ...(record.clockKnown === false ? { clockKnown: false } : {}), ...(record.uploadDateInferred === true ? { uploadDateInferred: true } : {}), ...(record.primaryStartAt ? { primaryStartAt: record.primaryStartAt } : {}), ...(record.mergedStartMsList ? { mergedStartMsList: record.mergedStartMsList } : {}), ...(record.mergedRecordKeys ? { mergedRecordKeys: record.mergedRecordKeys } : {}), ...(record.fragmentStartMsList ? { fragmentStartMsList: record.fragmentStartMsList } : {}) }),
+        details_json: JSON.stringify({ changes: record.changes, links: filterActiveLinks(record.links, ctx), broadcastId: record.broadcastId, broadcastStartAt: record.broadcastStartAt, ...recordClock(record), ...(record.uploadDateInferred === true ? { uploadDateInferred: true } : {}), ...(record.primaryStartAt ? { primaryStartAt: record.primaryStartAt } : {}), ...(record.mergedStartMsList ? { mergedStartMsList: record.mergedStartMsList } : {}), ...(record.mergedRecordKeys ? { mergedRecordKeys: record.mergedRecordKeys } : {}), ...(record.fragmentStartMsList ? { fragmentStartMsList: record.fragmentStartMsList } : {}) }),
         near_vod_url: enrichment.minuteAlignedVodUrl || '',
         source_record_count: record.sourceRecordCount || 1,
         passes_filters: enrichment.passesFilters ? 1 : 0
@@ -2387,7 +2392,7 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
     const changes = Array.isArray(details.changes) ? details.changes : [];
     const rLinks = Array.isArray(details.links) ? details.links : [];
     const vLinksMap = new Map();
-    const rStartMsList = Array.isArray(details.mergedStartMsList) && details.mergedStartMsList.length
+    const rStartMsList = details.clockKnown === false ? [] : Array.isArray(details.mergedStartMsList) && details.mergedStartMsList.length
       ? details.mergedStartMsList
       : (r.start_at ? [Date.parse(r.start_at)] : []);
     for (const rStartMs of rStartMsList) {
@@ -2399,7 +2404,7 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
       if (!l || l.relation === 'upload' || !l.url) continue;
       for (const v of vidsByExactUrl.get(l.url) || []) vLinksMap.set(v.key, v);
     }
-    if (r.near_vod_url) {
+    if (r.near_vod_url && details.clockKnown !== false) {
       for (const v of vidsByExactUrl.get(r.near_vod_url) || []) vLinksMap.set(v.key, v);
     }
     const vLinks = [...vLinksMap.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
@@ -2687,7 +2692,7 @@ async function broadcastArchive(db, options, queryHash, now, packCtx = resolveAr
     const item = {
       kind: row.kind, key: row.key, date: row.date, source: row.source, title: row.title, category: row.category,
       startAt: row.startAt, endAt: row.endAt, visual, changes, links: filterActiveLinks(details.links || [], ctx), sourceRecordCount: row.sourceRecordCount,
-      ...(details.clockKnown === false ? { clockKnown: false } : {}),
+      ...recordClock(details),
       ...(details.recoveredFromDeletedChzzk || row.source === 'youtube_replay' ? { reconstructed: true } : {}),
       ...(details.broadcastId === undefined ? {} : { broadcastId: details.broadcastId, broadcastStartAt: details.broadcastStartAt }),
       videos: row.videoRefs.map(key => compactArchiveVideoRef(videos.get(key))).filter(Boolean),
@@ -3039,7 +3044,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
         return attachEnrichment({
           kind: row.kind, key: row.key, date: row.date, source: row.source, title: row.title, category: row.category,
           startAt: row.startAt, endAt: row.endAt, visual, changes: details.changes || [],
-          ...(details.clockKnown === false ? { clockKnown: false } : {}),
+          ...recordClock(details),
           ...(details.recoveredFromDeletedChzzk || row.source === 'youtube_replay' ? { reconstructed: true } : {}),
           links: filterActiveLinks(details.links || [], { withdrawnKeys, withdrawnUrls }),
         }, enrichment, packCtx);
@@ -3200,7 +3205,7 @@ export async function publicArchive(db, params, now = Date.now(), opts = {}) {
     const baseItem = {
       kind: row.kind, key: row.key, date: row.date, source: row.source, title: row.title, category: row.category,
       startAt: row.startAt, endAt: row.endAt, visual: JSON.parse(row.visualJson),
-      ...(baseDetails.clockKnown === false ? { clockKnown: false } : {}),
+      ...recordClock(baseDetails),
       ...(baseDetails.recoveredFromDeletedChzzk || row.source === 'youtube_replay' ? { reconstructed: true } : {}),
       changes: baseDetails.changes || [], links: filterActiveLinks(baseDetails.links || [], ctx)
     };

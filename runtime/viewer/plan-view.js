@@ -1,4 +1,4 @@
-import { adjacentObservedDays as findEdges, isObservedDay, observedDates, staticRestDates } from './observed-days.js';
+import { adjacentObservedDays as findEdges, carriesIntoDay, isObservedDay, observedDates, staticRestDates } from './observed-days.js';
 
 export function adjacentObservedDays(month, outcomes, loadMonth, today=kstDate(), onlyDate=null, adjacent) {
   return findEdges(month, outcomes, loadMonth, today, onlyDate, adjacent);
@@ -131,7 +131,7 @@ export function projectDayOutcome(events, dayRecords, date, monthRecords, observ
     ? {status:'broadcast',label:'방송 확인',details:'이날 시작한 방송이 확인됐어요.'} : null;
   const midnight=Date.parse(date+'T00:00:00+09:00');
   const candidates=observation?.carryovers?.length ? observation.carryovers : monthRecords;
-  const overnightRecords=candidates.filter(record=>record.date<date && Date.parse(record.endAt)>midnight);
+  const overnightRecords=candidates.filter(record=>carriesIntoDay(record,date,midnight));
   const replayStarted=links.some(link=>{
     const replay=link.kind==='chzzk' || (link.kind==='youtube' && link.relation==='broadcast_replay');
     if(!replay || !link.archiveBroadcastStartAt)return false;

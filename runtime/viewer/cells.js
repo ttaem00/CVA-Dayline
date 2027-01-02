@@ -1,3 +1,5 @@
+import { compareDayRecords, recordStartLabel, segmentStartLabel } from './record-clock.js';
+
 const changes = new Map();
 let expandAll = false;
 let layout = 'grid';
@@ -209,7 +211,7 @@ export function skinCalendar(grid, records, relevant, today, recordOverview, vis
     const events = relevant.filter(e => e.date === date);
     const title = link.querySelector('.calendar-title');
     if (link.classList.contains('actual')) {
-      const dayRecords = records.filter(r => r.date === date).sort((a, b) => a.startAt.localeCompare(b.startAt));
+      const dayRecords = records.filter(r => r.date === date).sort(compareDayRecords);
       if (!dayRecords.length) continue;
       const { contents } = recordOverview(dayRecords, events);
       if (title) {
@@ -218,15 +220,15 @@ export function skinCalendar(grid, records, relevant, today, recordOverview, vis
         if (contents.length > 1) {
           title.append(element('span', 'calendar-extra', ' 외 ' + (contents.length - 1) + '종'));
         }
-        title.before?.(element('span', 'calendar-time', dayRecords[0].startAt.slice(11, 16)));
+        title.before?.(element('span', 'calendar-time', recordStartLabel(dayRecords[0])));
       }
       if (contents.length) {
         addContents(cell, link, contents.map(row => ({
           name: row.label,
           image: row.image,
           status: contents.length === 1 ? link.querySelector('.calendar-status')?.textContent : '',
-          time: contents.length === 1 ? dayRecords[0].startAt.slice(11, 16)
-            : (row.at.slice(0, 10) > date ? '다음날 ' : '') + row.at.slice(11, 16)
+          time: contents.length === 1 ? recordStartLabel(dayRecords[0])
+            : (row.at.slice(0, 10) > date ? '다음날 ' : '') + segmentStartLabel(dayRecords, row.at)
         })), '종');
       }
     } else if (date >= today && link.dataset.eventId && !link.classList.contains('off')) {

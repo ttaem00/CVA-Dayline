@@ -12,6 +12,14 @@
   const dateLabel = time => { const d=new Date(time); return `${d.getUTCMonth()+1}.${d.getUTCDate()}`; };
   const dateLong = time => D.iso(time).replaceAll("-", ".");
   const observed = value => D.validTimestamp(value) ? tf.format(new Date(value))+" KST" : "자료 없음";
+  const clockNote = b => {
+    if (b.uploadDateInferred) return "업로드일 추정";
+    if (b.clockKnown === false) return "시각 미확인";
+    return b.startApproximate && b.startedAt ? "약 " + b.startedAt.slice(11, 16) + " 시작" : "";
+  };
+  const broadcastDateLabel = b => ["방송 " + dateLong(b.time), clockNote(b)].filter(Boolean).join(" · ");
+  const unknownClockLast = (a, b) =>
+    Number(a.broadcast?.clockKnown === false) - Number(b.broadcast?.clockKnown === false);
   const compactSeconds = value => {
     if (!Number.isFinite(value) || value < 0) return "";
     const n = Math.floor(value), h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60), s = n % 60;
@@ -374,16 +382,16 @@
     const formatTimeOfDayTitle = (b) => {
       const ds = b?.broadcastDate || (Number.isFinite(b?.time) ? D.iso(b.time) : "");
       const shortDate = ds ? ds.slice(5).replace("-", ".").replace(/^0/, "").replace(/\.0/, ".") : "방송";
-      const isoStart = String(b?.startedAt || b?.startAt || b?.links?.vod?.broadcastStartAt || b?.contentChanges?.[0]?.at || "").trim();
+      const isoStart = b?.clockKnown === false ? "" : String(b?.startedAt || b?.startAt || b?.links?.vod?.broadcastStartAt || b?.contentChanges?.[0]?.at || "").trim();
       const mClock = isoStart.match(/T(\d{2}):(\d{2})/);
       let partOfDay = "";
       let clockStr = "";
       if (mClock) {
         const hh = Number(mClock[1]);
-        clockStr = `${mClock[1]}:${mClock[2]}`;
+        clockStr = (b?.startApproximate ? "약 " : "") + `${mClock[1]}:${mClock[2]}`;
         partOfDay = hh < 6 ? "새벽" : (hh < 12 ? "오전" : (hh < 18 ? "낮" : "저녁"));
       }
-      const durSec = Number(b?.durationSeconds || b?.links?.vod?.durationSeconds || 0);
+      const durSec = b?.durationKnown === false ? 0 : Number(b?.durationSeconds || b?.links?.vod?.durationSeconds || 0);
       const durStr = durSec >= 3600
         ? `${Math.floor(durSec / 3600)}시간${Math.round((durSec % 3600) / 60) > 0 ? ` ${Math.round((durSec % 3600) / 60)}분` : ""}`
         : (durSec >= 60 ? `${Math.round(durSec / 60)}분` : "");
@@ -541,7 +549,7 @@
         const seenFlowTitles = out._seenTitles || (out._seenTitles = new Set());
         if (seenFlowTitles.has(rawTitle)) continue;
         seenFlowTitles.add(rawTitle);
-        const ts = typeof ch?.startOffsetSec === "number" ? compactSeconds(ch.startOffsetSec) : "";
+        const ts = b.clockKnown !== false && typeof ch?.startOffsetSec === "number" ? compactSeconds(ch.startOffsetSec) : "";
         out.push({ title: rawTitle, label: ts ? `${ts} ${rawTitle}` : rawTitle });
         if (out.length >= 6) break;
       }
@@ -549,7 +557,6 @@
     };
     const standaloneEdit = edit => Boolean(edit?.agentStandaloneLocked || edit?.matchStatus === "standalone");
     const inferredEdit = edit => !standaloneEdit(edit) && edit?.matchStatus === "inferred";
-    const inferredBroadcast = b => Boolean(b?.uploadDateInferred);
     const editLabel = (edit, label = "YouTube 편집본") => standaloneEdit(edit)
       ? label + " · 단독 영상"
       : (inferredEdit(edit) ? label + " · 추정 원방송" : label);
@@ -1901,8 +1908,8 @@
         .filter(v=>v?.url&&!hasPlayableChzzkVod(v)).map(v=>v.url));
       sourceLinks(b.sourceIds,sources,unavailableUrls);
       if(sources.querySelector("a"))body.append(sources);
-      const facts=el("details","viewer-detail");facts.append(el("summary","","방송 정보와 시청 반응"),el("p","","방송 시작 · "+observed(b.startedAt)),el("p","small-note","방송 원제 · "+b.title));
-      if(Number.isFinite(b.durationSeconds)&&b.durationSeconds>0)facts.append(el("p","small-note","전체 길이 · "+D.seconds(b.durationSeconds)));
+      const facts=el("details","viewer-detail");facts.append(el("summary","","방송 정보와 시청 반응"),el("p","","방송 시작 · "+(clockNote(b) || observed(b.startedAt))),el("p","small-note","방송 원제 · "+b.title));
+      if(b.durationKnown!==false&&Number.isFinite(b.durationSeconds)&&b.durationSeconds>0)facts.append(el("p","small-note","전체 길이 · "+D.seconds(b.durationSeconds)));
       metricDetails(b,facts);
       if(b.responseScore){
         const momentNote = Number(b.responseScore.tier1MomentScore) > 0 ? ` · 장면/서사 단서 ${nf.format(b.responseScore.tier1MomentScore)}점` : "";
@@ -3896,9 +3903,9 @@
           const storyRule = copy.isWutheringStory ? storyRuleForBroadcast(b) : null;
           const storyShort = storyRule?.shortLabel || "";
           const storyCat = storyRule?.category || primaryStoryCategory;
-          const rowDateSub = inferredBroadcast(b)
-            ? (storyShort && state.category !== storyCat ? `업로드일 추정 · ${storyShort}` : "업로드일 추정")
-            : (storyShort && state.category !== storyCat ? `방송 · ${storyShort}` : "방송일");
+          const rowDateSub = storyShort && state.category !== storyCat
+            ? (clockNote(b) || "방송") + " · " + storyShort
+            : clockNote(b) || "방송일";
           const repScene=V.representativeScene(b,"");
           const rawPlayUrl=(useYoutubeReplay?target?.playbackStatus!=="restricted":isAccessibleChzzkVod(target))?target?.url:null;
           const segSeekSec=Number.isFinite(copy.segmentSeekSec)&&copy.segmentSeekSec>=60?Math.floor(copy.segmentSeekSec):null;
@@ -3930,7 +3937,7 @@
             score:null,
             viewCount:bViews,
             peakCount:Math.max(0,b?.metrics?.peakViewers?.value||0,b?.metrics?.concurrentPeak?.value||0),
-            durationSeconds:Number.isFinite(b.durationSeconds)?b.durationSeconds:null,
+            durationSeconds:b.durationKnown!==false&&Number.isFinite(b.durationSeconds)?b.durationSeconds:null,
             lokiUrl:b.links?.loki?.matchStatus==="verified"?b.links.loki.url:null,
             rankScore:V.replayKeyWeight(b),
             sceneCount:0,
@@ -4098,9 +4105,9 @@
                 broadcast: b,
                 edit: null,
                 time: b.time,
-                dateText: `${dateLabel(b.time)} · 방송일`,
+                dateText: `${dateLabel(b.time)} · ${clockNote(b) || "방송일"}`,
                 dateMain: dateLabel(b.time),
-                dateSub: "방송일",
+                dateSub: clockNote(b) || "방송일",
                 dateSubKind: "broadcast",
                 isoDate: D.iso(b.time),
                 title: rowCleanTitle,
@@ -4116,7 +4123,7 @@
                 score: null,
                 viewCount: bViews,
                 peakCount: Math.max(0, b?.metrics?.peakViewers?.value || 0, b?.metrics?.concurrentPeak?.value || 0),
-                durationSeconds: Number.isFinite(b.durationSeconds) ? b.durationSeconds : null,
+                durationSeconds: b.durationKnown !== false && Number.isFinite(b.durationSeconds) ? b.durationSeconds : null,
                 lokiUrl: b.links?.loki?.matchStatus === "verified" ? b.links.loki.url : null,
                 rankScore: V.replayKeyWeight(b),
                 sceneCount: 0,
@@ -4136,15 +4143,15 @@
             }
           }
         }
-        const pSorter = (a, b) => (a.time - b.time) || a.id.localeCompare(b.id);
+        const pSorter = (a, b) => (a.time - b.time) || unknownClockLast(a, b) || a.id.localeCompare(b.id);
         pickEditRows.sort(pSorter);
         pickReplayRows.sort(pSorter);
         return { editItems: pickEditRows, replayItems: pickReplayRows, total: pickEditRows.length + pickReplayRows.length, totalAll: pickEditRows.length + pickReplayRows.length, sorter: pSorter };
       }
       const sorter=state.sort==="oldest"
-        ? (a,b)=>(a.time-b.time)||(a.kindGroup===b.kindGroup?0:(a.kindGroup==="replay"?-1:1))||a.id.localeCompare(b.id)
+        ? (a,b)=>(a.time-b.time)||unknownClockLast(a,b)||(a.kindGroup===b.kindGroup?0:(a.kindGroup==="replay"?-1:1))||a.id.localeCompare(b.id)
         : state.sort==="date"
-          ? (a,b)=>(b.time-a.time)||(b.viewCount-a.viewCount)||a.id.localeCompare(b.id)
+          ? (a,b)=>(b.time-a.time)||unknownClockLast(a,b)||(b.viewCount-a.viewCount)||a.id.localeCompare(b.id)
           : state.sort==="views"
             ? (a,b)=>(b.viewCount-a.viewCount)||(b.time-a.time)||a.id.localeCompare(b.id)
             : (a,b)=>((b.isPlayable!==false?1:0)-(a.isPlayable!==false?1:0))||(b.rankScore-a.rankScore)||(b.viewCount-a.viewCount)||(b.time-a.time)||a.id.localeCompare(b.id);
@@ -4901,7 +4908,7 @@
       $("selection-label").textContent=scopeLabel()||"살펴보는 방송";
       $("selected-meta").textContent=targetInfo.kind==="youtube_edit"&&activeYtTarget
         ? (V.describeEditDate?V.describeEditDate(activeYtTarget).detailLabel:dateLong(b.time))
-        : [`방송 ${dateLong(b.time)}${inferredBroadcast(b) ? " (업로드일 추정)" : ""}`,primaryCat||actLabel].filter(Boolean).join(" · ");
+        : [broadcastDateLabel(b),primaryCat||actLabel].filter(Boolean).join(" · ");
       const selCleanTitle=(targetInfo.kind==="youtube_edit"&&activeYtTarget?.title)?stripChannelPrefix(activeYtTarget.title):stripChannelPrefix(copy.title);
       $("selected-title").textContent=selCleanTitle;
       const contextWhy=cleanBroadcastWhy(V.conciseWatchContext(b,copy,model.eventMap),selCleanTitle);
@@ -4924,7 +4931,7 @@
       const imageVod=hasPlayableChzzkVod(preferredChzzkVod)?preferredChzzkVod:null;
       const imageTarget=D.externalUrl(activeYtTarget?.url||imageVod?.url),imageLink=$("selected-image-link");
       const videoDuration=activeYtTarget?.durationSeconds??imageVod?.durationSeconds;
-      const targetDurSec=videoDuration??(imageTarget&&additionalVods.length?null:b.durationSeconds);
+      const targetDurSec=videoDuration??(b.durationKnown===false||imageTarget&&additionalVods.length?null:b.durationSeconds);
       const durTxt=Number.isFinite(targetDurSec)&&targetDurSec>0?compactSeconds(targetDurSec):"";
       if(durBadge){durBadge.textContent=durTxt;durBadge.hidden=!(path&&durTxt);}
       relationData(imageLink,[b.id],[],true,[]);relationData($("scene-context"),[b.id],[],true,[]);
@@ -5145,7 +5152,8 @@
             const ul=el("ul","recap-memory-list");
             for(const ch of segItems.slice(0,8)){
               const li=el("li");
-              const tRaw=Number.isFinite(ch.startSeconds)?compactSeconds(ch.startSeconds):(typeof ch.at==="string"&&ch.at.includes("T")?ch.at.slice(11,16):"");
+              const tRaw=b.clockKnown===false ? "" : Number.isFinite(ch.startSeconds) ? compactSeconds(ch.startSeconds)
+                : typeof ch.at==="string"&&ch.at.includes("T") ? (b.startApproximate&&ch.at===b.startedAt?"약 ":"")+ch.at.slice(11,16) : "";
               if(tRaw)li.append(el("span","recap-memory-time",tRaw));
               li.append(el("span","",[ch.category?V.categoryLabel(ch.category):"",ch.title||ch.gameTitle||""].filter(Boolean).join(" · ")||"기록 변경"));
               ul.append(li);
@@ -5342,7 +5350,7 @@
       const selThumb = resolveSelectionThumb(b, V.representativeScene(b, state.scene), targetInfo);
       const displayDur = (segVod && Number.isFinite(segVod.durationSeconds) && segVod.durationSeconds > 0)
         ? segVod.durationSeconds
-        : b.durationSeconds;
+        : b.durationKnown === false ? null : b.durationSeconds;
       if (selThumb?.path) {
         const tw = thumbHref ? link(thumbHref, "", "atlas-spotlight-thumb") : el("div", "atlas-spotlight-thumb");
         const img = el("img"); img.src = V.compactThumbUrl ? V.compactThumbUrl(selThumb.path, "card") : selThumb.path; img.alt = ""; img.referrerPolicy = "no-referrer";
@@ -5368,7 +5376,7 @@
         : "선택한 방송";
       meta.append(
         el("span", "spotlight-kicker" + (copy.contextualSegment?.partIndex ? " is-matched-part" : ""), kickerText),
-        el("span", "", `방송 ${dateLong(b.time)}${inferredBroadcast(b) ? " (업로드일 추정)" : ""}`)
+        el("span", "", broadcastDateLabel(b))
       );
       const ctxCat = (state.category && V.hasCategory(b, state.category))
         ? V.categoryLabel(state.category)

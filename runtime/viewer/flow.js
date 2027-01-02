@@ -1,3 +1,4 @@
+import { hasRecordRange, recordStartLabel } from './record-clock.js';
 import { recordSegmentVisual } from './content.js';
 
 function node(tag, cls, value) {
@@ -9,9 +10,10 @@ function node(tag, cls, value) {
 
 // Reuse the history and visual resolver from each DAYLINE record, including earlier months.
 export function flowEvents(record,history,visual){
+  if (!hasRecordRange(record)) return [];
   const first=Date.parse(record.startAt);
   const labels={start:'방송 시작',content:'콘텐츠 확인',title:'방송 제목 변경',change:'콘텐츠 변경 확인',end:'방송 종료'};
-  const point=(at,kind)=>({at,kind,label:labels[kind],time:at.slice(11,16),
+  const point=(at,kind)=>({at,kind,label:labels[kind],time:at===record.startAt ? recordStartLabel(record) : at.slice(11,16),
     nextDay:at.slice(0,10)>record.startAt.slice(0,10),
     offsetSeconds:Math.floor((Date.parse(at)-first)/1000)});
   let previousContent='',previousTitle='';
@@ -145,6 +147,8 @@ function timelineRow(event, vod, repeatedTitle) {
 
 const dayTitle=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',weekday:'long'});
 export function appendTimeline(card,record,history,visual,vod){
+  card.classList.add('dl-session');
+  if (!hasRecordRange(record)) return;
   const disclosure=node('details','record-history-details dl-history');
   const summary=node('summary','','방송 흐름');
   const list=node('ol','record-content-timeline flow-timeline dl-flow');
@@ -167,7 +171,6 @@ export function appendTimeline(card,record,history,visual,vod){
     list.append(timelineRow(event,vod,duplicate));
   }
   disclosure.append(summary,list);
-  card.classList.add('dl-session');
   card.querySelector('.record-card-body').append(disclosure);
 }
 

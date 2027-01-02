@@ -884,7 +884,7 @@
       if (st.broadcast?.isKey && !st.isEditCard) badgeRow.append(el("span", "mt-ov-badge is-key", "핵심"));
       badgeRow.append(el("span", "mt-ov-badge", cleanServerText(st.arcTitle || CLASS_LABELS[st.classification] || "방송")));
       body.append(badgeRow, el("strong", "mt-ov-preview-title", st.title));
-      const metaParts = [st.longDate || st.dateText, formatViews(st.viewCount), compactSeconds(st.durationSeconds)].filter(Boolean);
+      const metaParts = [st.longDate || st.dateText, formatViews(st.viewCount), st.durationSeconds > 0 && compactSeconds(st.durationSeconds)].filter(Boolean);
       if (metaParts.length) body.append(el("p", "mt-ov-preview-meta", metaParts.join(" · ")));
       body.append(el("span", "mt-ov-preview-hint", "클릭하여 이 시점으로 확대 →"));
       ovPreview.append(body);
@@ -1380,7 +1380,11 @@
 
     function buildClockBlock(b, fallbackDurationSec) {
       const clock = el("div", "archive-broadcast-clock");
-      const hasTimes = D.validTimestamp(b?.startedAt) && D.validTimestamp(b?.endedAt);
+      if (b?.clockKnown === false) {
+        clock.append(el("span", "archive-clock-value", b.uploadDateInferred ? "업로드일 추정" : "시각 미확인"));
+        return clock;
+      }
+      const hasTimes = D.validTimestamp(b?.startedAt) && D.validTimestamp(b?.endedAt) && b.durationKnown !== false;
       if (hasTimes) {
         const range = el("div", "archive-clock-range");
         const startDay = D.kstDay(b.startedAt);
@@ -1392,7 +1396,7 @@
             const dayLabel = stampDay - startDay === D.DAY ? "다음날" : D.iso(stampDay).slice(5).replace("-", "/");
             val.append(el("span", "archive-clock-day", dayLabel));
           }
-          const tEl = el("time", "", kstClock.format(new Date(stamp)));
+          const tEl = el("time", "", (endKind === "시작" && b.startApproximate ? "약 " : "") + kstClock.format(new Date(stamp)));
           tEl.dateTime = stamp;
           val.append(tEl);
           point.append(val);
@@ -1405,7 +1409,10 @@
         }
         clock.append(range);
       }
-      const durText = koreanDuration(b?.durationSeconds || fallbackDurationSec);
+      if (!hasTimes && D.validTimestamp(b?.startedAt)) {
+        clock.append(el("span", "archive-clock-value", (b.startApproximate ? "약 " : "") + kstClock.format(new Date(b.startedAt)) + " 시작"));
+      }
+      const durText = b?.durationKnown === false ? "" : koreanDuration(b?.durationSeconds || fallbackDurationSec);
       if (durText) clock.append(el("span", "archive-session-duration", `총 ${durText}`));
       return clock;
     }
@@ -1465,6 +1472,7 @@
     }
 
     function buildFlowDetails(b) {
+      if (b?.clockKnown === false) return null;
       const changes = Array.isArray(b?.contentChanges) ? b.contentChanges.filter(c => c.at) : [];
       const chapters = Array.isArray(b?.gameChapters) ? b.gameChapters : [];
       if (!changes.length && !chapters.length) return null;
@@ -1491,7 +1499,7 @@
           const elapsedText = mins < 1 ? "시작" : `+${mins >= 60 ? Math.floor(mins / 60) + "시간 " : ""}${mins % 60 ? (mins % 60) + "분" : ""}`.trim();
           const li = el("li", "");
           const clock = el("div", "timeline-clock");
-          const tm = el("time", "", ch.at.slice(11, 16));
+          const tm = el("time", "", (b.startApproximate && ch.at === b.startedAt ? "약 " : "") + ch.at.slice(11, 16));
           tm.dateTime = ch.at;
           clock.append(tm, el("span", "timeline-elapsed", elapsedText));
           const copyBox = el("div", "timeline-copy");
@@ -2051,7 +2059,8 @@
           const ul = el("ul", "mt-memory-change-list");
           for (const ch of segItems.slice(0, 8)) {
             const li = el("li");
-            const timeRaw = Number.isFinite(ch.startSeconds) ? compactSeconds(ch.startSeconds) : (typeof ch.at === "string" && ch.at.includes("T") ? ch.at.slice(11, 16) : "");
+            const timeRaw = b.clockKnown === false ? "" : Number.isFinite(ch.startSeconds) ? compactSeconds(ch.startSeconds)
+              : typeof ch.at === "string" && ch.at.includes("T") ? (b.startApproximate && ch.at === b.startedAt ? "약 " : "") + ch.at.slice(11, 16) : "";
             if (timeRaw) li.append(el("span", "mt-memory-change-time", timeRaw));
             li.append(el("span", "", [ch.category ? V.categoryLabel(ch.category) : "", ch.title || ch.gameTitle || ""].filter(Boolean).join(" · ") || "기록 변경"));
             ul.append(li);
@@ -2209,7 +2218,7 @@
       const hasCategoryOrSearch = Boolean(state.category || state.event || (state.search || "").trim());
       const rawPool = V.visible(win.candidates, { ...state, allRecords: true, videoKind: "" }, data, model.eventMap);
       const isCrashFragment = b =>
-        (b.durationSeconds || 0) > 0 && (b.durationSeconds || 0) < 600 &&
+        b.clockKnown !== false && b.durationKnown !== false && (b.durationSeconds || 0) > 0 && (b.durationSeconds || 0) < 600 &&
         !b.isKey &&
         !(b.links?.edits || []).some(e => e.matchStatus !== "held") &&
         b.links?.loki?.matchStatus !== "verified" &&
@@ -2219,7 +2228,7 @@
       );
       const basePool = rawPool.filter(b => {
         if (isCrashFragment(b)) return false;
-        if (b.id.startsWith("record:") && b.id !== state.selected && !b.links?.vod?.url) {
+        if (b.clockKnown !== false && !b.startApproximate && b.id.startsWith("record:") && b.id !== state.selected && !b.links?.vod?.url) {
           const sig = `${D.iso(b.time)}|${stripChannelPrefix(b.title).toLowerCase()}`;
           if (chzzkDateTitles.has(sig)) return false;
         }
@@ -2357,7 +2366,7 @@
 
             const hasChzzkPlay = verifiedVod?.playbackStatus === "playable";
             const hasYtReplay = Boolean(activeReplay && activeReplay.relationScope !== "same_day_shared");
-            const primaryPlatform = hasChzzkPlay ? "chzzk" : (activeReplay ? "youtube_replay" : (linkedEdits.length ? "youtube" : "chzzk"));
+            const primaryPlatform = hasChzzkPlay ? "chzzk" : (activeReplay ? "youtube_replay" : (linkedEdits.length ? "youtube" : "record"));
             const preferWuwaLane = isWutheringStory && (!state.event || !evId || state.event !== evId);
             out.push({
               stationKey: b.id,
@@ -2376,8 +2385,8 @@
               hasYtReplay,
               hasEdits: linkedEdits.length > 0,
               hasLoki: Boolean(b.links?.loki?.matchStatus === "verified"),
-              kindLabel: hasChzzkPlay ? "치지직 다시보기" : (hasYtReplay ? "YouTube 풀 다시보기" : "다시보기"),
-              durationSeconds: b.durationSeconds || activeReplay?.durationSeconds || 0,
+              kindLabel: hasChzzkPlay ? "치지직 다시보기" : (hasYtReplay ? "YouTube 풀 다시보기" : "방송 기록"),
+              durationSeconds: b.durationKnown === false ? null : b.durationSeconds || activeReplay?.durationSeconds || 0,
               partCount: copy.orderedSegments?.length || 0,
               broadcast: b, edit: null, edits: linkedEdits,
               time: b.time, sortTime: b.startedAt ? Date.parse(b.startedAt) : b.time,
@@ -2487,6 +2496,9 @@
 
       let items = density === "key" ? keyItems : (density === "all" ? allItems : recItems);
 
+      const stationOrder = (a, b) => a.coordDate.localeCompare(b.coordDate)
+        || Number(a.broadcast?.clockKnown === false && !a.isEditCard) - Number(b.broadcast?.clockKnown === false && !b.isEditCard)
+        || a.sortTime - b.sortTime || a.stationKey.localeCompare(b.stationKey);
       const byGroupTitle = new Map();
       for (const st of items) {
         if (st.isEditCard || st.isWutheringStory) continue;
@@ -2496,7 +2508,7 @@
       }
       for (const grp of byGroupTitle.values()) {
         if (grp.length < 2) continue;
-        grp.sort((a, b) => a.sortTime - b.sortTime);
+        grp.sort(stationOrder);
         const byDate = new Map();
         for (const st of grp) {
           if (!byDate.has(st.coordDate)) byDate.set(st.coordDate, []);
@@ -2509,7 +2521,7 @@
           const dayIdx = dateList.indexOf(st.coordDate);
           const prev = idx > 0 ? grp[idx - 1] : null;
           const kstHour = Number((st.broadcast?.startedAt || "").slice(11, 13));
-          const isMidnightCont = Boolean(prev && st.coordDate !== prev.coordDate && Number.isFinite(kstHour) && kstHour >= 0 && kstHour < 6 && (st.sortTime - prev.sortTime) < 36000000);
+          const isMidnightCont = Boolean(prev && st.broadcast?.clockKnown !== false && prev.broadcast?.clockKnown !== false && st.coordDate !== prev.coordDate && Number.isFinite(kstHour) && kstHour >= 0 && kstHour < 6 && (st.sortTime - prev.sortTime) < 36000000);
           if (dateList.length === 1) {
             st.title = `${st.title} (${partIdx + 1}부)`;
           } else if (sameDayList.length > 1) {
@@ -2522,10 +2534,10 @@
         });
       }
 
-      items.sort((a, b) => a.coordDate.localeCompare(b.coordDate) || a.sortTime - b.sortTime || a.stationKey.localeCompare(b.stationKey));
+      items.sort(stationOrder);
       if (picksOnlyFilter && recapPicks.size > 0) {
         const pickedPool = allItems.filter(st => recapPicks.has(recapPickIdForStation(st)) || Boolean(st.broadcast?.id && recapPicks.has(st.broadcast.id)));
-        pickedPool.sort((a, b) => a.coordDate.localeCompare(b.coordDate) || a.sortTime - b.sortTime || a.stationKey.localeCompare(b.stationKey));
+        pickedPool.sort(stationOrder);
         items = pickedPool;
       }
       const verifiedEditsCount = items.filter(st => st.isEditCard).length;
@@ -3378,6 +3390,8 @@
         const platforms = el("span", "mt-card-platforms");
         if (st.isEditCard) {
           platforms.append(makePlatformBadge("youtube", "is-yt", "YouTube"));
+        } else if (st.primaryPlatform === "record") {
+          platforms.append(el("span", "mt-modal-badge", "방송 기록"));
         } else if (st.primaryPlatform === "chzzk") {
           platforms.append(makePlatformBadge("chzzk", "is-chzzk", "치지직 다시보기"));
           if (st.hasYtReplay) platforms.append(makePlatformBadge("youtube", "is-yt-replay", "YouTube 풀 다시보기 있음"));
@@ -3423,7 +3437,10 @@
         const partHint = !st.isEditCard && st.partCount >= 2 ? `외 ${st.partCount - 1}부` : "";
         const likesHint = st.isEditCard ? formatLikesMeta(st.viewCount, st.likeCount) : "";
         const unavailHint = st.isUnplayable ? "비공개·재생 불가" : "";
-        const extraText = [gameHint, partHint, formatViews(st.viewCount), likesHint, unavailHint].filter(Boolean).join(" · ");
+        const clockHint = st.isEditCard ? "" : st.broadcast?.clockKnown === false
+          ? (st.broadcast.uploadDateInferred ? "업로드일 추정" : "시각 미확인")
+          : st.broadcast?.startApproximate && st.broadcast.startedAt ? "약 " + kstClock.format(new Date(st.broadcast.startedAt)) : "";
+        const extraText = [clockHint, gameHint, partHint, formatViews(st.viewCount), likesHint, unavailHint].filter(Boolean).join(" · ");
         if (extraText) meta.append(el("span", "mt-card-extra", ` · ${extraText}`));
         cap.append(meta);
         surface.append(cap);

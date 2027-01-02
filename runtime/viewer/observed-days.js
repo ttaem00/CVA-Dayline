@@ -7,13 +7,28 @@ export function observedDates(outcomes) {
   return Object.keys(outcomes||{}).filter(date=>isObservedDay(outcomes[date])).sort();
 }
 
+// A confirmed date uses a zero-width KST day marker. Neither an upload date
+// nor an older unverified timestamp is enough evidence for a broadcast.
+function confirmedDateOnly(row) {
+  return row.clockKnown === false && !row.uploadDateInferred &&
+    row.startAt === row.date + 'T00:00:00+09:00' && row.startAt === row.endAt;
+}
+
+export function carriesIntoDay(record, date, midnight) {
+  if (!record.date || record.date >= date || record.uploadDateInferred) return false;
+  if (record.clockKnown !== false) return Date.parse(record.endAt) > midnight;
+  return confirmedDateOnly(record) && record.continuedNextDay === true &&
+    Date.parse(record.startAt) + 86_400_000 === midnight;
+}
+
 // Static exports have no observation endpoint. Publication dates are not starts.
 export function recordedStarts(month, { records, days, complete }, kstDate) {
   const exported=Array.isArray(days);
   const outcomes=exported ? observationSnapshot(month,{days}).outcomes : {};
   if(days!==undefined && !exported)complete=false;
   if(complete)for(const row of records){
-    if(row.clockKnown===false || row.uploadDateInferred || !row.date?.startsWith(month+'-'))continue;
+    if(row.uploadDateInferred || !row.date?.startsWith(month+'-'))continue;
+    if(row.clockKnown===false && !confirmedDateOnly(row))continue;
     const start=Date.parse(row.startAt);
     if(!Number.isFinite(start) || kstDate(new Date(start))!==row.date)continue;
     const day={...outcomes[row.date],status:'broadcast',started:true};

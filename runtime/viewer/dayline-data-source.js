@@ -369,7 +369,7 @@
       }
 
       let recordKey = b.recordKey;
-      if (!recordKey && b.startedAt) {
+      if (!recordKey && b.startedAt && b.clockKnown !== false && !b.startApproximate) {
         const ms = Date.parse(b.startedAt);
         if (Number.isFinite(ms)) recordKey = `record:collector:${new Date(ms).toISOString()}`;
       }
@@ -1440,7 +1440,7 @@
                 if ((vk === "chzzk_vod" || vk === "youtube_full_replay") && Number.isFinite(dur) && dur > 0 && dur < 600) {
                   return false;
                 }
-              } else if (it.kind === "record") {
+              } else if (it.kind === "record" && it.clockKnown !== false && it.durationKnown !== false) {
                 const rStart = Date.parse(it.startAt || "");
                 const rEnd = Date.parse(it.endAt || "");
                 const rDur = (Number.isFinite(rStart) && Number.isFinite(rEnd) && rEnd > rStart) ? (rEnd - rStart) / 1000 : 0;
@@ -1482,6 +1482,8 @@
             const db = staticItemDate(b);
             if (!da !== !db) return da ? -1 : 1;
             if (da !== db) return sortDir === "oldest" ? da.localeCompare(db) : db.localeCompare(da);
+            const clockOrder = Number(a.clockKnown === false) - Number(b.clockKnown === false);
+            if (clockOrder) return clockOrder;
             const ka = String(a.key || a.video?.key || "");
             const kb = String(b.key || b.video?.key || "");
             return ka.localeCompare(kb);

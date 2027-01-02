@@ -1,3 +1,4 @@
+import { compareDayRecords, hasRecordRange, recordStartLabel } from './record-clock.js';
 import { appendTimeline } from './flow.js';
 import { skinCalendar, selectCalendarDate, motionReduced } from './cells.js';
 import { visualFor, recordContents, recordHistoryFor, recordOverview, recordSegmentVisual, usesGenericGameArtwork, setScheduleEventArtwork, enrichRecordWithDayPlan } from './content.js';
@@ -182,10 +183,11 @@ function detailGroup(events, status, title, privateImages, archived = false) {
 }
 
 function recordRange(record) {
+  if (!hasRecordRange(record)) return recordStartLabel(record);
   const startDate=record.startAt.slice(0,10),endDate=record.endAt.slice(0,10);
   const delta=Math.round((Date.parse(endDate)-Date.parse(startDate))/86400000);
   const nextDay = delta===1 ? '다음날 ' : delta>1 ? endDate.slice(5).replace('-','/')+' ' : '';
-  return record.startAt.slice(11, 16) + "–" + nextDay + record.endAt.slice(11, 16);
+  return recordStartLabel(record) + "–" + nextDay + record.endAt.slice(11, 16);
 }
 
 function effectiveRecordTitle(record, visual) {
@@ -204,15 +206,14 @@ function recordCard(record, privateImages = false, dayEvents = []) {
   const visual=visualFor(record,privateImages),item=el('li','record-card tone-'+visual.tone),recTitle=effectiveRecordTitle(record,visual);
   item.dataset.recordId=record.id;
   if(record.source)item.dataset.recordSource=record.source;
-  const timeLabel = record.uploadDateInferred
-    ? '업로드일 추정'
-    : (record.clockKnown === false ? '시각 미확인' : recordRange(record));
+  const timeLabel = recordRange(record);
   item.append(privateImages ? artworkImage(visual.image,'content-image') : representativeRecordImage([record],visual,'content-image'),
     el('div','record-card-body'));
   item.lastChild.append(el('h4','record-content-title',visual.label),el('span',record.uploadDateInferred ? 'badge tentative' : 'badge actual',record.uploadDateInferred ? '추정' : '완료'),el('time','record-time',timeLabel),
     el('span','content-label',recordHistoryFor(record).length ? '콘텐츠 '+new Set(recordContents(record).map(row=>row.key==='game'?row.key+':'+row.category:row.key)).size+'종' : visual.type));
+  if(record.clockKnown===false && record.continuedNextDay) item.lastChild.append(el('p','quiet','다음 날까지 이어진 방송이에요.'));
   const history=recordHistoryFor(record);
-  const historyShowsTitle=history.length>1 && history.some(row=>row.title===recTitle);
+  const historyShowsTitle=hasRecordRange(record) && history.length>1 && history.some(row=>row.title===recTitle);
   if(recTitle && recTitle!==visual.label && !historyShowsTitle && !(record.links || []).some(link=>link.label===recTitle))item.lastChild.append(el('p','record-title',recTitle));
   if(Array.isArray(record.tags) && record.tags.length){
     const tagRow=el('div','record-tag-row');
@@ -273,6 +274,7 @@ export function closeDayPanel(restoreFocus=false) {
 export function openDay(date, events, records, links=[], origin=document.activeElement, outcome=null, searchSelection=null, observedOutlooks=null) {
   events = coalesceRedundantScheduleEvents(events);
   ({records,links}=groupRecordLinks(records,links));
+  records.sort(compareDayRecords);
   if(document.querySelector('#day-details-dialog')?.dataset.closing)closeDayPanel();
   panelOrigin=origin;
   let dialog=document.querySelector('#day-details-dialog');
@@ -318,11 +320,12 @@ export function openDay(date, events, records, links=[], origin=document.activeE
     const section=el('div','overnight-details');
     const carryovers=outcome.overnightRecords||[];
     const previousDay=new Date(Date.parse(date+'T00:00:00Z')-86_400_000).toISOString().slice(0,10);
-    if(!carryovers.length)section.append(el('p','','이전 날짜에 시작한 방송이 새벽까지 이어졌어요.'));
+    if(!carryovers.length)section.append(el('p','','이전 날짜에 시작한 방송이 이날까지 이어졌어요.'));
     for(const original of carryovers){
       const prefix=original.date===previousDay?'전날 방송':'이전 방송';
-      const ending=original.endAt.slice(0,10);
-      const endLabel=(ending!==date?titleForDate(ending)+' ':'')+original.endAt.slice(11,16);
+      const ending=original.endAt?.slice(0,10);
+      const endLabel=original.clockKnown===false || !ending ? '이날'
+        : (ending!==date?titleForDate(ending)+' ':'')+original.endAt.slice(11,16);
       const originalDay=shortDateFormat.format(new Date(original.date+'T12:00:00+09:00'));
       const jump=el('button','overnight-origin',originalDay+' 기록 보기 →');
       jump.type='button';jump.addEventListener('click',()=>requestCalendarDate(original.date));
@@ -451,7 +454,7 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
   const openedDate=previousPanel?.dataset.fromSearch ? null : previousPanel?.dataset.date;
   const previousOrigin = panelOrigin;
   const panelScroll=previousPanel?.querySelector('.day-panel-content').scrollTop||0;
-  const disclosureState=new Map([...(previousPanel?.querySelectorAll('.record-card')||[])].map(card=>[card.dataset.recordId,card.querySelector('.record-history-details').open]));
+  const disclosureState=new Map([...(previousPanel?.querySelectorAll('.record-card')||[])].map(card=>[card.dataset.recordId,card.querySelector('.record-history-details')?.open]));
   const focusedSummary=document.activeElement?.matches('.record-history-details > summary') ? document.activeElement.closest('.record-card').dataset.recordId : null;
   if(calendarTarget.id==='calendar'&&!previousPanel?.dataset.fromSearch)closeDayPanel();
   // Keep explicit user selection across data arrival, not the empty loading default.
@@ -518,7 +521,7 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
     cell.append(el("span", "day-number", String(day)));
     if (date === today) { cell.setAttribute("aria-label", "오늘 " + titleForDate(date)); cell.append(el("span", "today-label", "오늘")); }
     // A broadcast belongs to its KST start date, including all of its night segments.
-    const dayRecords = records.filter((r) => r.date === date).sort((a,b)=>a.startAt.localeCompare(b.startAt));
+    const dayRecords = records.filter((r) => r.date === date).sort(compareDayRecords);
     const observed=overview ? observedFor(date,dayEvents,dayRecords) : null;
     const planView=dayPlanView(dayEvents.filter(event=>!observed?.has(event.id)),dayRecords,today);
     const outcome=overview ? outcomeFor(date,dayEvents,dayRecords,observed) : null;
@@ -706,9 +709,7 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
       const recTitle = effectiveRecordTitle(displayRecord, visual);
       const link = el("a", "calendar-event actual tone-"+visual.tone+(first?'':' compact-record')); link.href = (overview?"#day-":"#records-") + date;
       link.dataset.recordId = record.id; link.dataset.recordSource = record.source;
-      const timeLabel = record.uploadDateInferred
-        ? '업로드일 추정'
-        : (record.clockKnown === false ? '시각 미확인' : recordRange(record));
+      const timeLabel = recordRange(record);
       const statusLabel = record.uploadDateInferred ? '추정' : '완료';
       const statusClass = record.uploadDateInferred ? 'calendar-status status-chip tentative' : 'calendar-status status-chip actual';
       link.title = "실제 방송 · " + timeLabel + " · " + recTitle;
@@ -747,7 +748,13 @@ export function renderSchedule(calendarTarget, detailsTarget, schedule, month, r
         || grid.querySelector(`.mobile-date[data-date="${openedDate}"]`);
     openDay(openedDate,events,dayRecords,linksByDate[openedDate] || [],origin,outcomeFor(openedDate,events,dayRecords,observed),null,observed);
     const panel=document.querySelector('#day-details-dialog');
-    panel.querySelectorAll('.record-card').forEach(card=>{if(disclosureState.has(card.dataset.recordId))card.querySelector('.record-history-details').open=disclosureState.get(card.dataset.recordId);if(card.dataset.recordId===focusedSummary)card.querySelector('summary').focus({preventScroll:true});});
+    panel.querySelectorAll('.record-card').forEach(card=>{
+      const history = card.querySelector('.record-history-details');
+      if (!history) return;
+      const wasOpen = disclosureState.get(card.dataset.recordId);
+      if (wasOpen !== undefined) history.open = wasOpen;
+      if (card.dataset.recordId === focusedSummary) history.querySelector('summary')?.focus({preventScroll:true});
+    });
     panel.querySelector('.day-panel-content').scrollTop=panelScroll;
   }
   // ADMIN's draft preview still renders proposed schedules and linked sources.
